@@ -3799,7 +3799,8 @@ extern "C"
         std::strcmp(key, "vc.api.zeroLegacyMaterialVersion") == 0 ||
         std::strcmp(key, "vc.api.retainedOrderedVersion") == 0 ||
         std::strcmp(key, "__remix.lightDefinitions.version") == 0 ||
-        std::strcmp(key, "__remix.lightGobos.apiOverrideVersion") == 0) {
+        std::strcmp(key, "__remix.lightGobos.apiOverrideVersion") == 0 ||
+        std::strcmp(key, "__remix.lightGobos.apiProfileVersion") == 0) {
       value = "1";
     } else if (std::strcmp(key, "vc.api.retainedWorldMapping") == 0) {
       const auto* device = tryAsDxvk();

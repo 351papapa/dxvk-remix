@@ -81,6 +81,20 @@
 
 namespace dxvk {
 
+  // An API client can share a Gobo override by assigning a tagged light hash.
+  // The high 24 bits are the LGB tag, the next byte is a nonzero profile ID,
+  // and the low 32 bits still distinguish the individual light instances.
+  static uint64_t apiLightGoboKey(uint64_t lightHash) {
+    constexpr uint64_t tagMask = 0xffffff0000000000ull;
+    constexpr uint64_t tag = 0x4c47420000000000ull;
+    constexpr uint64_t profileMask = 0x000000ff00000000ull;
+    constexpr uint64_t instanceMask = 0x00000000ffffffffull;
+    if ((lightHash & tagMask) == tag && (lightHash & profileMask) != 0) {
+      return lightHash & ~instanceMask;
+    }
+    return lightHash;
+  }
+
   static uintptr_t lightGoboTraceKey() {
     static const uintptr_t key = [] {
       const std::string value = env::getEnvVar("RTX_LIGHT_GOBO_TRACE_KEY");
@@ -975,7 +989,9 @@ namespace dxvk {
 
   void LightManager::applyExternalLightGobo(remixapi_LightHandle handle, RtLight& light) {
     const auto key = reinterpret_cast<uintptr_t>(handle);
-    const bool trace = key == lightGoboTraceKey();
+    const auto overrideKey = apiLightGoboKey(key);
+    const auto traceKey = lightGoboTraceKey();
+    const bool trace = traceKey != 0 && (key == traceKey || overrideKey == traceKey);
     if (light.getType() != RtLightType::Sphere || !light.getSphereLight().getShaping().getEnabled()) {
       if (trace) {
         Logger::info(str::format("[LightGobo] API light 0x", std::hex, key, " is not a shaped sphere"));
@@ -984,7 +1000,7 @@ namespace dxvk {
     }
 
     auto& sceneManager = device()->getCommon()->getSceneManager();
-    const auto bucket = sceneManager.getAssetReplacer()->getReplacementsForLight(key);
+    const auto bucket = sceneManager.getAssetReplacer()->getReplacementsForLight(overrideKey);
     const Vector3 sceneUp = SceneManager::getSceneUp();
     if (bucket) {
       for (const auto& replacement : bucket->replacements) {
@@ -992,7 +1008,8 @@ namespace dxvk {
             replacement.lightData->applyGoboOverride(light, sceneUp)) {
           if (trace) {
             Logger::info(str::format("[LightGobo] API light 0x", std::hex, key, std::dec,
-              ": applied, replacements=", bucket->replacements.size(), ", strength=", light.getGobo()->strength));
+              ": applied, override key=0x", std::hex, overrideKey, std::dec,
+              ", replacements=", bucket->replacements.size(), ", strength=", light.getGobo()->strength));
           }
           return;
         }
@@ -1078,7 +1095,9 @@ namespace dxvk {
 
     const uintptr_t goboTraceKey = lightGoboTraceKey();
     for (auto&& pair : m_externalLights) {
-      trackGoboTexture(pair.second, reinterpret_cast<uintptr_t>(pair.first) == goboTraceKey);
+      const auto key = reinterpret_cast<uintptr_t>(pair.first);
+      trackGoboTexture(pair.second, goboTraceKey != 0
+        && (key == goboTraceKey || apiLightGoboKey(key) == goboTraceKey));
     }
 
     // Note: An image without flipbook cells wraps or clamps in its sampler, so anisotropic taps past its edge follow its wrap mode.

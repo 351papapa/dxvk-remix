@@ -1,5 +1,12 @@
 # Remix Plus changelog
 
+## 2026-11-24 — Shared API light Gobo profiles
+
+Moving API spot lights can share a USD Gobo while keeping distinct light handles. In the light hash,
+use `0x4C4742` in the top 24 bits, a nonzero profile ID in the next byte, and an instance ID in the
+low 32 bits. The corresponding USD light override uses that hash with the instance bits cleared.
+Clients can query `__remix.lightGobos.apiProfileVersion` before assigning a tagged hash.
+
 ## 2026-11-23 — Preserve D3D9 stream memoization
 
 Hash the vertex stream bindings together and omit the unused buffer policy
