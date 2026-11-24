@@ -145,7 +145,8 @@ struct CompositeArgs {
   // Reuses two SAB padding words: enabled water medium + valid Z-up surface plane.
   uint cameraWaterSurfaceActive;
   float cameraWaterSurfaceHeight;
-  uint alphaBlendSearchPad2;
+  // Converts denoised radiance back to this frame's pre-exposure.
+  float denoiserToFrame;
 
   vec3 nightSkyBackground;
   float nightStarBrightness;
@@ -164,7 +165,7 @@ struct CompositeArgs {
 #ifdef __cplusplus
 static_assert(offsetof(CompositeArgs, cameraWaterSurfaceActive) == offsetof(CompositeArgs, stochasticAlphaBlendAverageSearchMatches) + 4);
 static_assert(offsetof(CompositeArgs, cameraWaterSurfaceHeight) == offsetof(CompositeArgs, stochasticAlphaBlendAverageSearchMatches) + 8);
-static_assert(offsetof(CompositeArgs, alphaBlendSearchPad2) == offsetof(CompositeArgs, stochasticAlphaBlendAverageSearchMatches) + 12);
+static_assert(offsetof(CompositeArgs, denoiserToFrame) == offsetof(CompositeArgs, stochasticAlphaBlendAverageSearchMatches) + 12);
 static_assert(offsetof(CompositeArgs, nightSkyBackground) == offsetof(CompositeArgs, stochasticAlphaBlendAverageSearchMatches) + 16);
 static_assert(offsetof(CompositeArgs, legacyMilkyWayOuterColor) == offsetof(CompositeArgs, nightSkyBackground) + 32);
 static_assert(offsetof(CompositeArgs, legacyMilkyWayCoreColor) == offsetof(CompositeArgs, nightSkyBackground) + 48);

@@ -37,6 +37,7 @@
 #include "rtx_ray_portal_manager.h"
 #include "rtx_terrain_baker.h"
 
+#include "../../util/util_global_time.h"
 #include "rtx_matrix_helpers.h"
 #include "dxvk_scoped_annotation.h"
 
@@ -158,7 +159,7 @@ namespace dxvk {
   namespace {
     template<int RtInstanceSize> struct CheckRtInstanceSize {
       // The second line of the build error should contain the new size of RtInstance in the template argument, i.e. `dxvk::CheckRtInstanceSize<newSize>`
-      static_assert(RtInstanceSize == 856,"RtInstance size has changed.  Fix the copy constructor above this message, then update the expected size.");
+      static_assert(RtInstanceSize == 888,"RtInstance size has changed.  Fix the copy constructor above this message, then update the expected size.");
     };
     CheckRtInstanceSize<sizeof(RtInstance)> _rtInstanceSizeTest;
   }
@@ -187,6 +188,15 @@ namespace dxvk {
     surface.texcoordBufferIndex = geo.texcoordBufferIndex;
     surface.texcoordOffset      = geo.texcoordBuffer.offsetFromSlice();
     surface.texcoordStride      = geo.texcoordBuffer.stride();
+    surface.texcoord1DwordOffset = 0;
+    if (geo.texcoord1Buffer.defined() && geo.texcoordBuffer.defined() && geo.texcoord1Buffer.matches(geo.texcoordBuffer) &&
+        geo.texcoord1Buffer.stride() == geo.texcoordBuffer.stride() &&
+        geo.texcoord1Buffer.offsetFromSlice() > geo.texcoordBuffer.offsetFromSlice()) {
+      const uint32_t byteOffset = uint32_t(geo.texcoord1Buffer.offsetFromSlice() - geo.texcoordBuffer.offsetFromSlice());
+      if (byteOffset % 4 == 0 && byteOffset / 4 <= SURFACE_TEXCOORD1_DWORD_OFFSET_MAX) {
+        surface.texcoord1DwordOffset = byteOffset / 4;
+      }
+    }
     surface.previousPositionBufferIndex = geo.previousPositionBufferIndex;
     surface.indexBufferIndex    = geo.indexBufferIndex;
     surface.indexStride         = geo.indexBuffer.stride();
@@ -984,6 +994,21 @@ namespace dxvk {
 
     // Updates done only once a frame unless overriden due to an explicit state
     if (isFirstUpdateThisFrame || overridePreviousCameraUpdate) {
+      Vector2 textureScrollSpeed(0.f);
+      Vector2 textureScale(1.f);
+      Vector2 textureOffset(0.f);
+      float textureRotation = 0.f;
+
+      // Eyes, animated water and camera-space-normal texgen use only the captured mapping.
+      if (!drawCall.isEye() && legacySurface.texgenMode != TexGenMode::ViewNormals &&
+          !currentInstance.testCategoryFlags(InstanceCategories::AnimatedWater)) {
+        materialData->getTextureTransformData(textureScrollSpeed, textureScale, textureOffset, textureRotation);
+      }
+
+      currentInstance.surface.textureScrollSpeed = textureScrollSpeed;
+      currentInstance.surface.textureScale = textureScale;
+      currentInstance.surface.textureOffset = textureOffset;
+      currentInstance.surface.textureRotation = textureRotation;
 
       if (isFirstUpdateThisFrame) {
         currentInstance.m_materialType = materialData->getType();
@@ -1029,7 +1054,7 @@ namespace dxvk {
         currentInstance.surface.blendModeState = drawCall.getMaterialData().blendMode;
 
         materialData->getSpriteSheetData(currentInstance.surface.spriteSheetRows, currentInstance.surface.spriteSheetCols, currentInstance.surface.spriteSheetFPS);
-        currentInstance.m_isAnimated = currentInstance.surface.spriteSheetFPS != 0;
+        currentInstance.m_isAnimated = currentInstance.surface.spriteSheetFPS != 0 || currentInstance.surface.isTextureScrolling();
         currentInstance.surface.objectPickingValue = drawCall.drawCallID;
         currentInstance.surface.wetnessTag = drawCall.wetnessTag;
         currentInstance.surface.sourceWetnessTag = drawCall.wetnessTag;
@@ -1043,6 +1068,7 @@ namespace dxvk {
           if (currentInstance.m_isWorldSpaceUI) {
             // Here we need to do deep copy and patch the material
             tmpMaterialData = *materialData;
+            tmpMaterialData.markInstancePatched();
             materialData = &tmpMaterialData;
             // For worldspace UI, we want to show the UI (unlit) in the world.  So configure the blend mode if blending is used accordingly.
             tmpMaterialData.getOpaqueMaterialData().setEnableEmission(true);
@@ -1051,6 +1077,7 @@ namespace dxvk {
           } else if (currentInstance.surface.alphaState.emissiveBlend && RtxOptions::enableEmissiveBlendEmissiveOverride() && useLegacyAlphaState) {
             // Here we need to do deep copy and patch the material
             tmpMaterialData = *materialData;
+            tmpMaterialData.markInstancePatched();
             materialData = &tmpMaterialData;
             // If the user has decided to override the legacy alpha state, assume they know what they are doing and allow for explicit emission controls.
             // With rtx.emissiveBlendOverrideScaleByMaterial, a material that enables emission scales the override by its own intensity.
@@ -1161,7 +1188,7 @@ namespace dxvk {
           }
         }
 
-        currentInstance.surface.textureTransform = legacySurface.textureTransform;
+        currentInstance.surface.setCapturedTextureTransform(legacySurface.textureTransform);
 
         currentInstance.surface.isStatic = !(hasTransformChanged || hasPreviousPositions) || currentInstance.m_materialType == MaterialDataType::RayPortal;
 
@@ -1184,7 +1211,10 @@ namespace dxvk {
     currentInstance.isFrontFaceFlipped = (currentInstance.m_vkInstance.flags & VK_GEOMETRY_INSTANCE_TRIANGLE_FLIP_FACING_BIT_KHR) != 0;
 
     // Apply the decal sort index for this instance so we can approximate order correctness on the GPU in AHS
-    if (currentInstance.surface.alphaState.isDecal) {
+    // A frontend's own order wins.
+    if (currentInstance.surface.alphaState.isDecal && drawCall.decalSortOrder.has_value()) {
+      currentInstance.surface.decalSortOrder = *drawCall.decalSortOrder;
+    } else if (currentInstance.surface.alphaState.isDecal) {
       currentInstance.surface.decalSortOrder = m_decalSortOrderCounter++;
 #if !NDEBUG
       if (m_decalSortOrderCounter > 255) {
@@ -2063,8 +2093,14 @@ namespace dxvk {
   }
 
   void InstanceManager::resetSurfaceIndices() {
-    for (auto instance : m_instances)
+    for (auto instance : m_instances) {
+      // An instance that was not in this frame's surface table is not in this frame's TLAS either, so its previous
+      // index must not map a hit on that TLAS next frame.
+      if (instance->m_surfaceIndex == SURFACE_INDEX_INVALID) {
+        instance->m_previousSurfaceIndex = SURFACE_INDEX_INVALID;
+      }
       instance->m_surfaceIndex = SURFACE_INDEX_INVALID;
+    }
   }
 
   inline bool isFpSpecial(float x) {
@@ -2145,6 +2181,8 @@ namespace dxvk {
       return;
 
     const bool hasNonIdentityTextureTransform = instance.surface.textureTransform != Matrix4();
+    const Vector2 textureScrollOffset = instance.surface.getTextureScrollOffset(GlobalTime::get().absoluteTimeUs());
+    const bool hasMaterialTextureAxes = instance.surface.hasMaterialTextureAxes();
     bool bSuccess = true;
     bool areAllBillboardsValidIntersectionCandidates = true;
     uint32_t billboardCount = 0;
@@ -2248,7 +2286,7 @@ namespace dxvk {
       billboard.height = yLength;
       billboard.xAxisUV = xVectorUV * 0.5f;
       billboard.yAxisUV = yVectorUV * 0.5f;
-      billboard.centerUV = centerUV;
+      billboard.centerUV = instance.surface.isTextureScrolling() ? centerUV + textureScrollOffset : centerUV;
       billboard.instance = &instance;
       billboard.vertexColor = vertexColor;
       billboard.instanceMask = computeBillboardIntersectionPrimitiveMask(instance);
@@ -2257,6 +2295,7 @@ namespace dxvk {
       billboard.allowAsIntersectionPrimitive = true;
       billboard.isBeam = false;
       billboard.isCameraFacing = isCameraFacing;
+      billboard.hasMaterialTextureAxes = hasMaterialTextureAxes;
       m_billboards.push_back(billboard);
       ++billboardCount;
     }
@@ -2302,6 +2341,9 @@ namespace dxvk {
     if (!bufferData.indexData || !bufferData.positionData || !bufferData.texcoordData)
       return;
 
+    const bool hasMaterialTextureTransform = instance.surface.hasMaterialTextureTransform();
+    const Matrix4 textureTransform = instance.surface.getTextureTransform(GlobalTime::get().absoluteTimeUs());
+
     // Extract the beams from the triangle strip.
     // Start by loading the first 2 indices.
     uint16_t indices[4];
@@ -2330,6 +2372,9 @@ namespace dxvk {
       for (int i = 0; i < 4; ++i) {
         positions[i] = bufferData.getPosition(indices[i]);
         texcoords[i] = bufferData.getTexCoord(indices[i]);
+        if (hasMaterialTextureTransform) {
+          texcoords[i] = transformTexcoord(textureTransform, texcoords[i]);
+        }
       }
 
       // Load one vertex color - assuming that the entire beam uses the same color
@@ -2367,6 +2412,7 @@ namespace dxvk {
       billboard.allowAsIntersectionPrimitive = true;
       billboard.isBeam = true;
       billboard.isCameraFacing = false;
+      billboard.hasMaterialTextureAxes = instance.surface.hasMaterialTextureAxes();
       m_billboards.push_back(billboard);
 
       // If there are enough vertices left in the strip to fit one more beam, after the separator pair,

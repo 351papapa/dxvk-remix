@@ -25,6 +25,7 @@
 #include <cstring>
 #include <mutex>
 #include <vector>
+#include <unordered_map>
 #include <unordered_set>
 #include <ppl.h>
 #include <intrin.h>
@@ -41,6 +42,7 @@
 #include "rtx_point_instancer_system.h"
 #include "rtx_scene_interface.h"
 
+#include "../../util/util_global_time.h"
 #include "rtx_matrix_helpers.h"
 
 #include "dxvk_scoped_annotation.h"
@@ -50,12 +52,14 @@
 #include "rtx_fork_sccr_shell.h"
 #include "rtx_window_topology_cache.h"
 #include "rtx_window_topology_oracle.h"
+#include "window_authored_roots.h"
 #include "../../util/util_filesys.h"
 
 #include "rtx/pass/instance_definitions.h"
 #include "rtx/concept/billboard.h"
 
 #include "rtx/pass/common_binding_indices.h"
+
 #include "../../util/util_env.h"
 
 namespace dxvk {
@@ -88,6 +92,9 @@ namespace dxvk {
 
   void AccelManager::clear() {
     m_gpuCrashRecorder.clear();
+    for (const Rc<PooledBlas>& blas : m_blasPool) {
+      queueBoundOmmsForRetirement(*blas);
+    }
     m_blasPool.clear();
     // Pending compaction queries refer to BLASes that are gone now; their slots are reset
     // before reuse, so dropping them is enough.
@@ -124,6 +131,22 @@ namespace dxvk {
   void AccelManager::retireActiveDynamicBlas(const Rc<DxvkContext>& ctx, const Rc<PooledBlas>& blas) {
     if (blas.ptr() != nullptr && blas->accelStructure != nullptr) {
       ctx->getCommandList()->trackResource<DxvkAccess::None>(blas->accelStructure);
+      retireBoundOmms(ctx, *blas);
+    }
+  }
+
+  // An in-flight TLAS reaches a BLAS's micromaps by address, and no command list tracks them after the frame that
+  // bound them. The current command list completes after every earlier one, so it keeps them alive long enough.
+  void AccelManager::retireBoundOmms(const Rc<DxvkContext>& ctx, const PooledBlas& blas) {
+    for (const PooledBlas::BoundOmm& omm : blas.boundOmms) {
+      ctx->getCommandList()->trackResource<DxvkAccess::None>(omm.buffers);
+    }
+  }
+
+  // Keeps the micromaps of a BLAS leaving the pool until the next frame's command list can track them.
+  void AccelManager::queueBoundOmmsForRetirement(const PooledBlas& blas) {
+    for (const PooledBlas::BoundOmm& omm : blas.boundOmms) {
+      m_boundOmmsToRetire.push_back(omm.buffers);
     }
   }
 
@@ -228,6 +251,7 @@ namespace dxvk {
       Rc<PooledBlas>& blas = m_blasPool[i];
 
       if (blas->frameLastTouched + numFramesToKeepBLAS < currentFrame) {
+        queueBoundOmmsForRetirement(*blas);
         // Put this BLAS to the end of the vector
         std::swap(blas, m_blasPool.back());
         // Remove the last element
@@ -248,6 +272,7 @@ namespace dxvk {
       Rc<PooledBlas>& blas = m_blasPool[i];
       if (blas->frameLastTouched != kInvalidFrameIndex && blas->frameLastTouched + keepFrames < currentFrame) {
         released += blas->accelStructure != nullptr ? blas->accelStructure->info().size : 0;
+        queueBoundOmmsForRetirement(*blas);
         std::swap(blas, m_blasPool.back());
         m_blasPool.pop_back();
         continue;
@@ -555,7 +580,64 @@ namespace dxvk {
     return m_scratchBuffer;
   }
 
-#include "rtx_blas_storage.inl"
+  namespace {
+    // Vulkan commands and the previous TLAS retain a physical acceleration
+    // structure. Attach its micromaps to that same owner so retiring or reusing
+    // the CPU-side PooledBlas cannot release an in-flight build dependency.
+    struct BlasMicromapOwner {
+      Rc<DxvkResource> micromaps;
+    };
+
+    // Destroy the Vulkan AS before the owner releases its last micromap.
+    class BlasStorage final : private BlasMicromapOwner, public DxvkAccelStructure {
+    public:
+      BlasStorage(DxvkDevice* device, const DxvkBufferCreateInfo& info, const char* name)
+        : DxvkAccelStructure(device, info, device->getCommon()->memoryManager(),
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, name) { }
+
+      using BlasMicromapOwner::micromaps;
+    };
+
+    class BlasMicromapGroup final : public DxvkResource {
+    public:
+      explicit BlasMicromapGroup(const std::vector<PooledBlas::BoundOmm>& bindings) {
+        std::unordered_set<DxvkResource*> seen;
+        for (const auto& binding : bindings) {
+          if (binding.buffers != nullptr && seen.insert(binding.buffers.ptr()).second)
+            m_resources.push_back(binding.buffers);
+        }
+      }
+    private:
+      std::vector<Rc<DxvkResource>> m_resources;
+    };
+
+    BlasStorage& storage(const PooledBlas& blas) {
+      // Initial allocation, compaction and relocation all allocate BlasStorage.
+      return *static_cast<BlasStorage*>(blas.accelStructure.ptr());
+    }
+
+    void replaceBlasMicromaps(const Rc<DxvkContext>& ctx, BlasStorage& blas, Rc<DxvkResource> next) {
+      if (next.ptr() == blas.micromaps.ptr()) return;
+      if (blas.micromaps != nullptr) {
+        // A BUILD recorded now replaces the previous physical generation only
+        // when it executes. Its former inputs survive to this command list's fence.
+        ctx->getCommandList()->trackResource<DxvkAccess::None>(blas.micromaps);
+      }
+      blas.micromaps = std::move(next);
+    }
+
+    void replaceBucketMicromaps(const Rc<DxvkContext>& ctx, PooledBlas& blas,
+                                const std::vector<PooledBlas::BoundOmm>& next) {
+      if (next.size() < 2) {
+        replaceBlasMicromaps(ctx, storage(blas), next.empty() ? nullptr : next.front().buffers);
+        return;
+      }
+      const auto sameBuffer = [](const auto& a, const auto& b) { return a.buffers.ptr() == b.buffers.ptr(); };
+      if (next.size() == blas.boundOmms.size() && std::equal(next.begin(), next.end(), blas.boundOmms.begin(), sameBuffer))
+        return;
+      replaceBlasMicromaps(ctx, storage(blas), new BlasMicromapGroup(next));
+    }
+  }
 
   Rc<PooledBlas> AccelManager::createPooledBlas(size_t bufferSize, const char* name) const {
     auto newBlas = new PooledBlas();
@@ -872,6 +954,11 @@ namespace dxvk {
 
     m_buildStats.frames++;
     m_blasBuiltThisFrame = false;
+
+    for (const Rc<DxvkResource>& omm : m_boundOmmsToRetire) {
+      ctx->getCommandList()->trackResource<DxvkAccess::None>(omm);
+    }
+    m_boundOmmsToRetire.clear();
 
     // [PerfCpu] prep.merge.* sub-phases
     std::fill(std::begin(m_mergeSubMs), std::end(m_mergeSubMs), 0.0);
@@ -1543,15 +1630,6 @@ namespace dxvk {
     }
     m_pendingClusterMerges.clear();
 
-    // Sample the ownership decisions of this routing pass without adding a full-scene scan.
-    static const bool logRoutes = env::getEnvVar("RTX_TLAS_ROUTING_STATS") == "1";
-    const bool sampleRoutes = logRoutes && currentFrame % 120 == 0;
-    struct RouteCounts {
-      uint32_t merged = 0, settledMerged = 0, separate = 0, smallSeparate = 0;
-      uint32_t pointInstancer = 0, skinned = 0, deforming = 0, moved = 0, toggled = 0, chronic = 0;
-      uint32_t shared = 0, tooLarge = 0, existing = 0, other = 0;
-    } routes;
-
     // Index loop: cluster routing appends pulled-in members.
     for (size_t routeIndex = 0; routeIndex < routeItems.size(); ++routeIndex) {
       RtInstance* instance = routeItems[routeIndex].instance;
@@ -1702,28 +1780,7 @@ namespace dxvk {
                                     optForceMergeAllMeshes) &&                                          // Setting to force all meshes into the merged BLAS
                                       instance->surface.instancesToObject == nullptr;                              // Never merge point instancer geometry
 
-      const bool separate = (requestDynamicBlas || promoteToOwnBlas) && !forceMergedBlas;
-      if (sampleRoutes) {
-        if (!separate) {
-          ++routes.merged;
-          routes.settledMerged += mergeSettledD3d9;
-        } else {
-          ++routes.separate;
-          routes.smallSeparate += blasPrims < minPrimsInDynamicBLAS;
-          // Assign each routed instance to one reason, in this order.
-          if (instance->surface.instancesToObject != nullptr) ++routes.pointInstancer;
-          else if (blasEntry->input.getSkinningState().numBones != 0) ++routes.skinned;
-          else if (promoteDeforming) ++routes.deforming;
-          else if (promoteMoved) ++routes.moved;
-          else if (promoteToggled) ++routes.toggled;
-          else if (promoteChronic) ++routes.chronic;
-          else if (blasEntry->getLinkedInstances().size() > 1) ++routes.shared;
-          else if (blasPrims > maxPrimsForMergedBLAS) ++routes.tooLarge;
-          else if (blasEntry->dynamicBlas != nullptr) ++routes.existing;
-          else ++routes.other;
-        }
-      }
-      if (separate) {
+      if ((requestDynamicBlas || promoteToOwnBlas) && !forceMergedBlas) {
         if (promoteToOwnBlas && !requestDynamicBlas) {
           if (promoteMoved) {
             m_buildStats.promotedMoved++;
@@ -1835,15 +1892,6 @@ namespace dxvk {
         m_pendingClusterMerges.push_back(PendingClusterMerge { bucketKey, instance, blasPrims, transformDeviceAddress });
         trackBlasBuildResources(ctx, execBarriers, blasEntry, true, !batchBarriers);
       }
-    }
-
-    if (sampleRoutes) {
-      Logger::info(str::format("[AccelRoutes] frame=", currentFrame, " sceneInstances=", instances.size(),
-        " routed=", routeItems.size(), " merged=", routes.merged, " settledMerged=", routes.settledMerged, " separate=", routes.separate,
-        " smallSeparate=", routes.smallSeparate, " pointInstancer=", routes.pointInstancer,
-        " skinned=", routes.skinned, " deforming=", routes.deforming, " moved=", routes.moved,
-        " toggled=", routes.toggled, " chronic=", routes.chronic, " shared=", routes.shared,
-        " tooLarge=", routes.tooLarge, " existing=", routes.existing, " other=", routes.other));
     }
 
     // Fill the buckets of every key routed this frame in (key, instance
@@ -2221,6 +2269,16 @@ namespace dxvk {
         build = true;
       }
 
+      // rtx.maxBlasRefitsBeforeRebuild: after this many consecutive refits the BLAS is rebuilt to restore trace
+      // quality. The rebuild goes into a fresh BLAS below, like every full build. The previous frame's TLAS still
+      // references the current one, and ray tracing traverses that TLAS this frame, so no full build may land in it.
+      const uint32_t maxRefits = optMaxBlasRefitsBeforeRebuild;
+      if (update && !build && maxRefits != 0 && selectedBlas->refitCount >= maxRefits) {
+        update = false;
+        build = true;
+        m_buildStats.refitLimitRebuilds++;
+      }
+
       // There is no such BLAS - create one
       if (build) {
         if (selectedBlas.ptr()) {
@@ -2234,15 +2292,6 @@ namespace dxvk {
       assert(selectedBlas.ptr());
       selectedBlas->frameLastTouched = currentFrame;
       blasEntry->dynamicBlas->opacityMicromapSourceHash = boundOpacityMicromapHash;
-
-      // rtx.maxBlasRefitsBeforeRebuild: after N consecutive refits, rebuild in place (same
-      // buffer, same size, since the build info is unchanged) to restore trace quality.
-      const uint32_t maxRefits = optMaxBlasRefitsBeforeRebuild;
-      if (update && !build && maxRefits != 0 && selectedBlas->refitCount >= maxRefits) {
-        update = false;
-        build = true; // no new BLAS: selectedBlas was already chosen above
-        m_buildStats.refitLimitRebuilds++;
-      }
 
       if (update || build) {
         if (update && !build) {
@@ -3122,6 +3171,7 @@ namespace dxvk {
       }
 
       // There is no such BLAS - create one and put it into the pool
+      const bool freshBlas = selectedBlas == nullptr;
       if (!selectedBlas) {
         auto newBlas = createPooledBlas(sizeInfo.accelerationStructureSize, "BLAS Merged");
 
@@ -3130,6 +3180,16 @@ namespace dxvk {
         m_blasPool.push_back(std::move(newBlas));
       }
       assert(selectedBlas);
+      // Self-check (rtx.accelIncrementalSelfCheckFrames): the previous frame's TLAS is traversed this frame, so a
+      // BLAS it references must not take a full build. The pool search above keeps such a BLAS out by its last
+      // touched frame. This names any that slipped through, with the frame the stamp claims it was last used.
+      if (!freshBlas && !m_previousTlasBlasReferences.empty() &&
+          buildInfo.mode == VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR &&
+          m_previousTlasBlasReferences.count(selectedBlas->accelerationStructureReference) != 0) {
+        Logger::warn(str::format("[AccelGuard] frame ", currentFrame, ": a merged bucket takes a full build into BLAS 0x",
+          std::hex, selectedBlas->accelerationStructureReference, std::dec, " (", selectedBlas->accelStructure->info().size,
+          " bytes) that the previous frame's TLAS references; its last touched frame is ", selectedBlas->frameLastTouched));
+      }
       selectedBlas->frameLastTouched = currentFrame;
       selectedBlas->topologyHash = newTopologyHash;
 
@@ -3219,12 +3279,10 @@ namespace dxvk {
           // A refit keeps whatever the structure was built with: keep holding its micromaps
           // (rtx.ommHoldBoundMicromaps) and its OMM flag, and add any bound now.
           selectedBlas->hasOmm = selectedBlas->hasOmm || bucket->hasOmmInstances;
-          if (!bucket->boundOmms.empty()) {
-            auto combined = selectedBlas->boundOmms;
-            combined.insert(combined.end(), bucket->boundOmms.begin(), bucket->boundOmms.end());
-            replaceBucketMicromaps(ctx, *selectedBlas, combined);
-            selectedBlas->boundOmms = std::move(combined);
-          }
+          auto combined = selectedBlas->boundOmms;
+          combined.insert(combined.end(), bucket->boundOmms.begin(), bucket->boundOmms.end());
+          replaceBucketMicromaps(ctx, *selectedBlas, combined);
+          selectedBlas->boundOmms = std::move(combined);
         } else {
           selectedBlas->hasOmm = bucket->hasOmmInstances;
           replaceBucketMicromaps(ctx, *selectedBlas, bucket->boundOmms);
@@ -3351,6 +3409,9 @@ namespace dxvk {
         }
         if (billboard.isCameraFacing) {
           memory.flags |= billboardFlagIsCameraFacing;
+        }
+        if (billboard.hasMaterialTextureAxes) {
+          memory.flags |= billboardFlagHasMaterialTextureAxes;
         }
 
         // TLAS instance
@@ -3762,6 +3823,7 @@ namespace dxvk {
     const SccrShellManager& sccrShell = m_device->getCommon()->metaSccrShell();
     unsigned char* gpuData = surfacesGPUData.data();
     const unsigned char* uploadedData = m_uploadedSurfaceData.data();
+    const uint64_t textureScrollTimeUs = GlobalTime::get().absoluteTimeUs();
 
     constexpr uint32_t kChunk = 512;
     const uint32_t chunkCount = (surfaceCount + kChunk - 1) / kChunk;
@@ -3795,7 +3857,7 @@ namespace dxvk {
           flags |= kSlotGpuOwned;
         } else {
           size_t offset = size_t(i) * kSurfaceGPUSize;
-          surface.writeGPUData(gpuData, offset, i, firstIndexOffsets[i]);
+          surface.writeGPUData(gpuData, offset, i, firstIndexOffsets[i], textureScrollTimeUs);
           // data15.w. The lookup is read-only, so it is safe on the workers.
           sccrShell.patchSurfaceRecord(gpuData + size_t(i) * kSurfaceGPUSize, instance);
           patchWindowSurfaceRecord(gpuData + size_t(i) * kSurfaceGPUSize, i, instance);
@@ -3898,7 +3960,7 @@ namespace dxvk {
         RtSurface& surface = surfaces[i]->surface;
         size_t offset = 0;
         surface.firstIndex += firstIndexOffsets[i];
-        surface.writeGPUData(record.data(), offset, i);
+        surface.writeGPUData(record.data(), offset, i, 0, textureScrollTimeUs);
         surface.firstIndex -= firstIndexOffsets[i];
         sccrShell.patchSurfaceRecord(record.data(), *surfaces[i]);
         patchWindowSurfaceRecord(record.data(), i, *surfaces[i]);
@@ -3986,15 +4048,24 @@ namespace dxvk {
       m_uploadedSurfaceData.clear();
     }
 
-    // Previous -> current surface index mapping, written in slot order.
+    // Previous -> current surface index mapping, written in slot order. An index counts only when the previous
+    // frame's table held this instance there. A stored index goes stale while an instance is out of the table, and
+    // would otherwise take over the entry of the instance the previous frame's TLAS has at that index.
     surfaceIndexMapping.resize(maxPreviousSurfaceIndex + 1);
     std::fill(surfaceIndexMapping.begin(), surfaceIndexMapping.end(), SURFACE_INDEX_INVALID);
+    uint32_t staleMappings = 0;
     for (uint32_t i = 0; i < surfaceCount; ++i) {
       const uint32_t prev = slotPrevIndex[i];
-      if (prev != SURFACE_INDEX_INVALID) {
+      if (prev == SURFACE_INDEX_INVALID) {
+        continue;
+      }
+      if (previousSurfaceSlotHeldBy(prev, m_reorderedSurfaces[i])) {
         surfaceIndexMapping[prev] = i;
+      } else {
+        ++staleMappings;
       }
     }
+    noteStaleSurfaceMappings(staleMappings);
 
     // [PerfCpu] prep.merge.surfaceUpload.gpuData: the parallel pass (everything before the ordered part).
     m_mergeSubMs[8] += std::chrono::duration<double, std::milli>(gpuDataStart - passStart).count();
@@ -4145,7 +4216,46 @@ namespace dxvk {
     const bool enabled = WindowLightOptions::enabled();
     m_windowSurfaceRecords.clear();
     std::vector<uint32_t> ids;
+    static const bool share = env::getEnvVar("RTX_VC_WINDOW_SHARE_SLICES") != "0";
+    static const bool verifySlices = env::getEnvVar("RTX_VC_WINDOW_VERIFY_SLICES") == "1";
+    struct SliceKey {
+      const BlasEntry* blas;
+      uint32_t firstTriangle;
+
+      bool operator==(const SliceKey& other) const {
+        return blas == other.blas && firstTriangle == other.firstTriangle;
+      }
+    };
+    struct SliceKeyHash {
+      size_t operator()(const SliceKey& key) const {
+        return std::hash<const BlasEntry*>{}(key.blas) ^ (size_t(key.firstTriangle) * 0x9e3779b1u);
+      }
+    };
+    struct Slice {
+      uint32_t base;
+      uint32_t count;
+      uint64_t contentKey;
+    };
+    std::unordered_map<SliceKey, Slice, SliceKeyHash> slices;
+    uint64_t reusedIds = 0;
+    uint64_t verifiedIds = 0;
+    uint32_t reusedSurfaces = 0;
     if (enabled) {
+      static const auto authoredGroups = [] {
+        const auto path = util::RtxFileSys::isInitialized()
+          ? util::RtxFileSys::path(util::RtxFileSys::Mods) / L"RTXVC/window-light-groups.bin"
+          : std::filesystem::path(L"rtx-remix/mods/RTXVC/window-light-groups.bin");
+        std::string error;
+        auto table = window_authored::GroupTable::load(path, error);
+        if (!error.empty())
+          Logger::warn(str::format("[WindowAuthoredData] invalid data, using UV fallback: ", error));
+        else if (table.size())
+          Logger::info(str::format("[WindowAuthoredData] loaded records=", table.size()));
+        return table;
+      }();
+      if (share) {
+        slices.reserve(m_reorderedSurfaces.size() / 8);
+      }
       m_windowSurfaceRecords.resize(m_reorderedSurfaces.size());
       auto readSpan = [](const auto& buffer) -> WindowByteSpan {
         if (!buffer.defined() || buffer.offsetFromSlice() >= buffer.length() || buffer.isPendingGpuWrite()) {
@@ -4159,6 +4269,42 @@ namespace dxvk {
         BlasEntry* blas = instance.getBlas();
         if (!blas || instance.surface.windowLightClass != 1 || instance.surface.eyeParams) {
           continue;
+        }
+        const uint32_t sourceBase = m_reorderedSurfacesFirstIndexOffset[slot] / 3;
+        const SliceKey sliceKey { blas, sourceBase };
+        auto& record = m_windowSurfaceRecords[slot];
+        // The shader uses base only to address the ID array. All surfaces of this
+        // BLAS and primitive offset have the same ID sequence in this frame.
+        if (share) {
+          const auto range = slices.find(sliceKey);
+          if (range != slices.end()) {
+            const Slice& slice = range->second;
+            record.base = slice.base;
+            const uint64_t geometryHash = instance.surface.associatedGeometryHash != kEmptyHash
+              ? instance.surface.associatedGeometryHash : slice.contentKey;
+            record.hash = uint32_t(geometryHash ^ (geometryHash >> 32));
+            if (verifySlices) {
+              uint32_t expectedCount = 0;
+              for (const auto& range : blas->buildRanges) {
+                expectedCount += range.primitiveCount;
+              }
+              if (expectedCount != slice.count || size_t(slice.base) + slice.count > ids.size()) {
+                throw DxvkError("Window island slice differs from the unshared range");
+              }
+              for (uint32_t primitive = 0; primitive < expectedCount; ++primitive) {
+                const uint64_t source = uint64_t(sourceBase) + primitive;
+                const uint32_t expected = source < blas->windowIslandRoots.size()
+                  ? blas->windowIslandRoots[source] : uint32_t(source);
+                if (ids[slice.base + primitive] != expected) {
+                  throw DxvkError("Window island slice differs from the unshared ID sequence");
+                }
+              }
+              verifiedIds += expectedCount;
+            }
+            reusedIds += slice.count;
+            ++reusedSurfaces;
+            continue;
+          }
         }
         const auto& geometry = blas->input.getGeometryData();
         WindowTopologyInput input;
@@ -4201,6 +4347,11 @@ namespace dxvk {
         if (!blas->windowIslandRootsValid || blas->windowIslandRootsHash != key) {
           WindowTopologyDiagnostics diagnostics;
           const bool built = prepareWindowRoots(cache, input, blas->windowIslandRoots, diagnostics, stats);
+          const auto authored = authoredGroups.apply(input, blas->windowIslandRoots);
+          if (authored.asset) {
+            Logger::info(str::format("[WindowAuthored] ", authored.asset, " groups=", authored.groups,
+              " primitives=", input.triangleCount, " draw=", instance.surface.associatedGeometryHash));
+          }
           if (input.topology == WindowPrimitiveTopology::Unsupported) {
             diagnostics.status = WindowTopologyStatus::UnsupportedLayout;
           }
@@ -4225,12 +4376,13 @@ namespace dxvk {
         for (const auto& range : blas->buildRanges) {
           count += range.primitiveCount;
         }
-        auto& record = m_windowSurfaceRecords[slot];
         record.base = uint32_t(ids.size());
+        if (share) {
+          slices.emplace(sliceKey, Slice { record.base, count, contentKey });
+        }
         const uint64_t geometryHash = instance.surface.associatedGeometryHash != kEmptyHash
           ? instance.surface.associatedGeometryHash : contentKey;
         record.hash = uint32_t(geometryHash ^ (geometryHash >> 32));
-        const uint32_t sourceBase = m_reorderedSurfacesFirstIndexOffset[slot] / 3;
         for (uint32_t primitive = 0; primitive < count; ++primitive) {
           const uint64_t source = uint64_t(sourceBase) + primitive;
           ids.push_back(source < blas->windowIslandRoots.size() ? blas->windowIslandRoots[source] : uint32_t(source));
@@ -4241,6 +4393,12 @@ namespace dxvk {
       ids.push_back(0); // A valid descriptor even with the feature disabled or no matching surfaces.
     }
     if (stats) {
+      const uint32_t frame = m_device->getCurrentFrameId();
+      if (frame % 120 == 0) {
+        Logger::info(str::format("[WindowSliceShare] frame=", frame, " enabled=", share,
+          " ids=", ids.size(), " reusedIds=", reusedIds, " reusedSurfaces=", reusedSurfaces,
+          " verifiedIds=", verifiedIds));
+      }
       stats->largestPayload = std::max(stats->largestPayload, ids.size() * sizeof(uint32_t));
     }
     if (m_windowIslandBuffer.ptr() && ids == m_uploadedWindowIslandIds) {
@@ -4323,6 +4481,7 @@ namespace dxvk {
     // Writes each record's SCCR shell slot. SceneManager::prepareSceneData already ran the shell manager's frame.
     const SccrShellManager& sccrShell = m_device->getCommon()->metaSccrShell();
 
+    const uint64_t textureScrollTimeUs = GlobalTime::get().absoluteTimeUs();
     for (uint32_t i = 0; i < m_reorderedSurfaces.size(); ++i) {
       const auto& currentInstance = *m_reorderedSurfaces[i];
       RtSurface& currentSurface = m_reorderedSurfaces[i]->surface;
@@ -4334,7 +4493,7 @@ namespace dxvk {
       } else {
         // Split instance geometry need to have their first index offset set in their corresponding surface instances
         currentSurface.firstIndex += m_reorderedSurfacesFirstIndexOffset[i];
-        currentSurface.writeGPUData(surfacesGPUData.data(), dataOffset, i);
+        currentSurface.writeGPUData(surfacesGPUData.data(), dataOffset, i, 0, textureScrollTimeUs);
         currentSurface.firstIndex -= m_reorderedSurfacesFirstIndexOffset[i];
         sccrShell.patchSurfaceRecord(surfacesGPUData.data() + dataOffset - kSurfaceGPUSize, currentInstance);
         patchWindowSurfaceRecord(surfacesGPUData.data() + dataOffset - kSurfaceGPUSize, i, currentInstance);
@@ -4437,7 +4596,21 @@ namespace dxvk {
     // Allocate and initialize the surface mapping buffer
     surfaceIndexMapping.resize(maxPreviousSurfaceIndex + 1);
     std::fill(surfaceIndexMapping.begin(), surfaceIndexMapping.end(), SURFACE_INDEX_INVALID);
-    
+
+    // A previous index counts only when the previous frame's table held this instance there (see the parallel path).
+    uint32_t staleMappings = 0;
+    const auto mapPreviousSurface = [&](const RtInstance& instance, uint32_t surfaceIndex) {
+      const uint32_t prev = instance.getPreviousSurfaceIndex();
+      if (prev == SURFACE_INDEX_INVALID) {
+        return;
+      }
+      if (previousSurfaceSlotHeldBy(prev, &instance)) {
+        surfaceIndexMapping[prev] = surfaceIndex;
+      } else {
+        ++staleMappings;
+      }
+    };
+
     // Assign surface indices to instances that don't have one yet (i.e. those that
     // entered m_reorderedSurfaces via addBlas or bucket insertion rather than the
     // early setSurfaceIndex path for zero-mask OMM/billboard instances).
@@ -4451,20 +4624,17 @@ namespace dxvk {
         // For PointInstancers, all instances share a single surface entry
         if (surface.surface.instancesToObject) {
           assert(surfaceIndex == surface.surface.surfaceIndexOfFirstInstance);
-          if (surface.getPreviousSurfaceIndex() != SURFACE_INDEX_INVALID) {
-            surfaceIndexMapping[surface.getPreviousSurfaceIndex()] = surfaceIndex;
-          }
+          mapPreviousSurface(surface, surfaceIndex);
           surface.setPreviousSurfaceIndex(surfaceIndex);
         }
       }
 
       if (surface.getBillboardCount() == 0 && !surface.surface.instancesToObject) {
-        if (surface.getPreviousSurfaceIndex() != SURFACE_INDEX_INVALID) {
-          surfaceIndexMapping[surface.getPreviousSurfaceIndex()] = surfaceIndex;
-        }
+        mapPreviousSurface(surface, surfaceIndex);
         surface.setPreviousSurfaceIndex(surfaceIndex);
       }
     }
+    noteStaleSurfaceMappings(staleMappings);
     } // !rtx.parallelSurfaceUpload
 
     if (RtxOptions::trackParticleObjects()) {
@@ -4496,6 +4666,22 @@ namespace dxvk {
 
       ctx->writeToBuffer(m_surfaceMappingBuffer, 0, surfaceIndexMapping.size() * sizeof(surfaceIndexMapping[0]), surfaceIndexMapping.data());
     }
+
+    // This frame's table, which next frame's mapping is checked against.
+    m_previousFrameSurfaces.assign(m_reorderedSurfaces.begin(), m_reorderedSurfaces.end());
+  }
+
+  // [SurfaceMappingCheck] (rtx.accelIncrementalSelfCheckFrames): stored previous surface indices that the previous
+  // frame's table does not confirm. Each would have sent the previous frame's TLAS hits at that index to the wrong
+  // instance's surface and material records. The entries are dropped from the mapping either way.
+  void AccelManager::noteStaleSurfaceMappings(uint32_t count) {
+    if (count == 0 || RtxOptions::accelIncrementalSelfCheckFrames() == 0) {
+      return;
+    }
+    m_surfaceMappingCheckMismatches += count;
+    Logger::warn(str::format("[SurfaceMappingCheck] frame ", m_device->getCurrentFrameId(), ": ", count,
+      " stored previous surface indices are not held by their instance in the previous frame's table and were dropped "
+      "from the mapping. Total so far ", m_surfaceMappingCheckMismatches, "."));
   }
 
   void AccelManager::buildBlases(Rc<DxvkContext> ctx,
@@ -4691,11 +4877,27 @@ namespace dxvk {
       m_tlasRefit[Tlas::SSS].valid = false;
     }
 
+    // Ray tracing and ray queries in compute shaders read the TLAS after its build.
     ctx->emitMemoryBarrier(0,
       VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
       VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
-      VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+      VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
       VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR);
+
+    // Self-check (rtx.accelIncrementalSelfCheckFrames): the BLASes this frame's TLASes reference.
+    // Next frame they are the previous TLASes, which ray tracing still traverses, so createBlasBuffersAndInstances
+    // reports a full build into any of them.
+    m_previousTlasBlasReferences.clear();
+    if (RtxOptions::accelIncrementalSelfCheckFrames() != 0) {
+      for (const auto& list : m_mergedInstances) {
+        for (const VkAccelerationStructureInstanceKHR& instance : list) {
+          m_previousTlasBlasReferences.insert(instance.accelerationStructureReference);
+        }
+      }
+      for (const PointInstancerBatch& batch : m_pointInstancerBatches) {
+        m_previousTlasBlasReferences.insert(batch.blasReference);
+      }
+    }
 
     m_scratchRequiredThisFrame = std::max(m_scratchRequiredThisFrame, VkDeviceSize(totalScratchSize));
     m_scratchRequiredLastFrame = m_scratchRequiredThisFrame;
@@ -5105,10 +5307,6 @@ namespace dxvk {
     // the command lists that used them).
     for (size_t i = 0; i < m_retiredAccelStructures.size();) {
       if (m_retiredAccelStructures[i].second + kRetireFrames <= currentFrame) {
-        // The previous TLAS may have been traced by submissions recorded after
-        // the copy. Release the old VA and its micromaps after those GPU reads,
-        // even if the host has advanced eight frames before the queue completes.
-        ctx->getCommandList()->trackResource<DxvkAccess::None>(m_retiredAccelStructures[i].first);
         m_retiredAccelStructures[i] = std::move(m_retiredAccelStructures.back());
         m_retiredAccelStructures.pop_back();
         continue;

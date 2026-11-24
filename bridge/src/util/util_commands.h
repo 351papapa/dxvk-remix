@@ -475,6 +475,7 @@ namespace Commands {
     RemixApi_RetainedUpsertV3,
     RemixApi_RetainedSetVisibility,
     RemixApi_SubmitLocalStarbursts,
+    RemixApi_SubmitDofFocus,
   };
 
   // Maybe this will be useful...  
@@ -525,6 +526,7 @@ namespace Commands {
     case RemixApi_RetainedGetInterfaceV3: return "RemixApi_RetainedGetInterfaceV3";
     case RemixApi_RetainedUpsertV3: return "RemixApi_RetainedUpsertV3";
     case RemixApi_SubmitLocalStarbursts: return "RemixApi_SubmitLocalStarbursts";
+    case RemixApi_SubmitDofFocus: return "RemixApi_SubmitDofFocus";
     case RemixApi_RetainedSetVisibility: return "RemixApi_RetainedSetVisibility";
     case RemixApi_GetTextureHash: return "RemixApi_GetTextureHash";
 

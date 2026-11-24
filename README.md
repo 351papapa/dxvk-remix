@@ -131,7 +131,7 @@ option is listed in [`RtxOptions.md`](RtxOptions.md).
 ### Also in Remix Plus
 
 Carried over from the first Remix Plus release: RemixFX post-processing effects in an ordered stack (with HDR depth of
-field and NTSC/VHS looks), FSR 3 upscaling and frame generation, DLSS-NR, the froxel radiance cache for
+field and NTSC/VHS looks), AMD FSR upscaling and frame generation, DLSS-NR, the froxel radiance cache for
 particles and decals while volumetrics are off, and the Remix API extensions for batched meshes and lights, texture
 hash categories, game values and VRAM control.
 
@@ -160,6 +160,10 @@ NVIDIA-only features (DLSS, Ray Reconstruction, DLSS-NR).
 
 The runtime loads many DLLs that ship beside `d3d9.dll`, so a partial copy fails to load. Remix mods go in
 `rtx-remix/mods/`; see [`documentation/RemixModsForPlayers.md`](documentation/RemixModsForPlayers.md).
+
+The x64 package's `d3d11-forwarders` folder holds `d3d11.dll` and `dxgi.dll` for Remix API plugins that render a
+D3D11 game. Copy them next to `d3d9.dll` only when a plugin's instructions say so: any D3D11 game that finds them in
+its folder runs its D3D11 calls through Remix, without path tracing.
 
 ## Graphics presets
 
@@ -195,6 +199,8 @@ keeps every setting as you set it.
 
 ## For modders and API developers
 
+- [Remix API plugin guide](documentation/RemixApi-Plugin-Guide.md): writing a game plugin or wrapper step by step,
+  from loading the runtime to a first frame, with a complete [example](examples/remixapi/first_frame.c).
 - [Remix API reference](docs/RemixApi.md), with the [SDK setup](documentation/RemixSDK.md) and the
   [generated API surface](RemixApiSurface.md).
 - [Migrating to the Remix Plus API](docs/RemixApi-Migration.md) from the previous Remix Plus release: what changed,
@@ -208,12 +214,13 @@ keeps every setting as you set it.
 - [Remix API changelog](documentation/RemixApiChangelog.md) and the [Remix Plus changelog](docs/CHANGELOG.md).
 - [Remix Sky API](docs/RemixSkyAPI.md): weather presets, game weather and the NUMOS settings.
 - [RemixFX post-processing effects](docs/RemixFx.md) and the [post-processing stack](docs/PostProcessingStack.md).
+- [Light gobos](docs/LightGobos.md): projecting textures from spot lights, with step-by-step setup for mods.
 - For mod authors: [mod order](documentation/RemixModOrder.md), [mod packaging](documentation/RemixModPackaging.md),
   [Remix Config](documentation/RemixConfig.md) and [Remix Logic](documentation/RemixLogic.md).
 - How features work: [SHaRC](documentation/SharcRadianceCache.md),
   [SCCR displacement](documentation/SccrDisplacement.md), [opacity micromaps](documentation/OpacityMicromap.md),
-  [anti-culling](documentation/AntiCullingSystem.md), [terrain](documentation/TerrainSystem.md) and the
-  [frame rate limit](documentation/FrameRateLimit.md).
+  [anti-culling](documentation/AntiCullingSystem.md), [terrain](documentation/TerrainSystem.md),
+  [light gobos](documentation/LightGobos.md) and the [frame rate limit](documentation/FrameRateLimit.md).
 - [RtxOptions.md](RtxOptions.md): every runtime option, generated from the code.
 
 ## Build from source
@@ -226,6 +233,7 @@ keeps every setting as you set it.
 - [Windows SDK 10.0.19041.0](https://developer.microsoft.com/en-us/windows/downloads/sdk-archive/) or newer.
 - [Meson 1.8.2+](https://mesonbuild.com/) and Ninja (`pip install --user meson ninja`).
 - [Vulkan SDK 1.4.313.2+](https://vulkan.lunarg.com/sdk/home#windows).
+- CMake 3.30+, to build NRD from its submodule. The one in Visual Studio works. The first configure downloads NRD's pinned dependencies.
 - [Python 3.9+](https://www.python.org/downloads/) (not the Microsoft Store version).
 - Internet access for the first configure, which downloads the prebuilt dependencies listed in
   `packman-external.xml` into `external/`.
@@ -281,7 +289,7 @@ Open an issue in this repository. The **Open Log Folder** button in the Alt+X me
 
 Remix Plus is built on:
 
-- [DXVK](https://github.com/doitsujin/dxvk) by Philip Rebohle and Joshua Ashton (zlib, [`LICENSE`](LICENSE)).
+- [DXVK](https://github.com/doitsujin/dxvk) by Philip Rebohle, Joshua Ashton and Robin Kertels (zlib, [`LICENSE`](LICENSE)).
 - [NVIDIA RTX Remix `dxvk-remix`](https://github.com/NVIDIAGameWorks/dxvk-remix) (MIT,
   [`LICENSE-MIT`](LICENSE-MIT)).
 - [NUMOS (numos-sky)](https://github.com/Kim2091/numos-sky), the sky, atmosphere, cloud and weather renderer, a
@@ -294,6 +302,7 @@ With code and ideas from:
 | Tone curve and color grade | TheGreatHmmmmm | MIT |
 | Prism, which inspired the tone curve | Jon (OopyDoopy / KickFister), for RenoDX; shoulder curve by Musa Haji | MIT |
 | Auto-exposure meter, from the halocedlaart Halo CE path-tracer addon | TheGreatHmmmmm | MIT |
+| HDR10 output | TheGreatHmmmmm | MIT |
 | Retained instance table | doodlum (`doodlum/dxvk-remix`) | MIT |
 | Host world origin | CattaRappa (sambow23, BetaRT) | MIT |
 | Underwater look | Mochabeanproto (`Mochabeanproto/dxvk-remix`) | MIT, used with permission |

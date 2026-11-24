@@ -21,12 +21,12 @@
 */
 
 // UI for the FSR upscaler, the shared post-upscale sharpening slider and the frame-generation backend selector.
-// The menus draw showFrameGenerationOptions in place of ImGUI::showDLFGOptions.
 
 #include "rtx_fork_hooks.h"
 #include "rtx_fork_fsr.h"
 #include "rtx_fork_fsr_framegen.h"
 #include "rtx_fork_rcas.h"
+#include "rtx_frame_generation_status.h"
 #include "rtx_options.h"
 #include "rtx_imgui.h"
 #include "rtx_dlfg.h"
@@ -91,7 +91,7 @@ namespace dxvk {
   namespace fork_hooks {
 
     bool anyFrameGenerationEnabled() {
-      return DxvkDLFG::enable() || DxvkFSRFrameGen::enable();
+      return RtxOptions::frameGenerationType() != FrameGenerationType::None;
     }
 
     bool anyFrameGenerationSupported(const Rc<DxvkContext>& ctx, bool isDlfgSupported) {
@@ -99,24 +99,15 @@ namespace dxvk {
     }
 
     void applyFrameGenerationType(DxvkDevice* device) {
-      // The dropdown is the enable control. Selecting a backend enables it and disables the other.
-      // This runs as the option's onChange, so it also holds for rtx.conf, DXVK_FRAMEGEN_TYPE and SetConfigVariable.
-      const FrameGenerationType type = RtxOptions::frameGenerationType();
-      const bool wantDlfg = (type == FrameGenerationType::DLSS);
-      const bool wantFsrFg = (type == FrameGenerationType::FSR);
-
-      DxvkDLFG::enable.setDeferred(wantDlfg);
-      DxvkFSRFrameGen::enable.setDeferred(wantFsrFg);
-
-      // Enabling DLSS-G sets Reflex to Low Latency, like upstream's DLFG checkbox.
-      if (wantDlfg) {
+      // Selecting DLSS Frame Generation sets Reflex to Low Latency, like upstream's DLFG checkbox.
+      if (RtxOptions::frameGenerationType() == FrameGenerationType::DLSS) {
         RtxOptions::reflexMode.setDeferred(ReflexMode::LowLatency);
       }
     }
 
     namespace {
 
-      // These match the dev menu's other status text colours.
+      // These match the dev menu's other status text colors.
       constexpr ImVec4 kStatusActive { 0.45f, 0.85f, 0.45f, 1.0f };
       constexpr ImVec4 kStatusOff    { 0.70f, 0.70f, 0.70f, 1.0f };
       constexpr ImVec4 kStatusFault  { 250 / 255.f, 176 / 255.f, 50 / 255.f, 1.0f };
@@ -134,57 +125,41 @@ namespace dxvk {
           ". HDR: ", s.hdr ? "on" : "off", ". Format: ", static_cast<int>(s.backBufferFormat), ".").c_str());
       }
 
-      void showFrameGenerationStatus(const Rc<DxvkContext>& ctx, bool isDlfgSupported) {
-        switch (RtxOptions::frameGenerationType()) {
-          case FrameGenerationType::None:
-            ImGui::TextColored(kStatusOff, "Status: off - rendering every frame.");
-            break;
+      void showFrameGenerationStatus(const Rc<DxvkContext>& ctx) {
+        const FrameGenerationStatus::Info status = ctx->getCommonObjects()->metaFrameGenerationStatus().update();
 
-          case FrameGenerationType::DLSS:
-            if (!isDlfgSupported) {
-              ImGui::TextColored(kStatusFault, "Status: unavailable - DLSS Frame Generation is not supported here.");
-              const auto& reason = ctx->getCommonObjects()->metaNGXContext().getDLFGNotSupportedReason();
-              if (reason.size()) {
-                ImGui::TextWrapped(reason.c_str());
-              }
-            } else if (!DxvkDLFG::enable()) {
-              ImGui::TextColored(kStatusFault, "Status: selected but inactive.");
-            } else {
-              const uint32_t frames = std::max(DxvkDLFG::maxInterpolatedFrames(), 1u);
-              ImGui::TextColored(kStatusActive,
-                str::format("Status: active - DLSS Frame Generation, ", frames + 1, "x, preset ", DxvkDLFG::getPresetName(), ".").c_str());
-            }
+        ImVec4 color = kStatusFault;
+        switch (status.state) {
+          case FrameGenerationStatus::State::Active:
+            color = kStatusActive;
             break;
+          case FrameGenerationStatus::State::Off:
+          case FrameGenerationStatus::State::Starting:
+          case FrameGenerationStatus::State::Paused:
+            color = kStatusOff;
+            break;
+          case FrameGenerationStatus::State::Unavailable:
+          case FrameGenerationStatus::State::Failed:
+            color = kStatusFault;
+            break;
+        }
+        ImGui::TextColored(color, "%s", str::format("Status: ", status.summary).c_str());
+        if (!status.reason.empty()) {
+          ImGui::TextWrapped("%s", status.reason.c_str());
+        }
 
-          case FrameGenerationType::FSR:
-            if (!fsrFrameGen(ctx).supportsFSRFrameGen()) {
-              ImGui::TextColored(kStatusFault, "Status: unavailable - FSR Frame Generation is not supported here.");
-              if (!fsrRuntimeAvailable()) {
-                ImGui::TextWrapped("amd_fidelityfx_vk.dll was not found next to d3d9.dll.");
-              }
-            } else if (!DxvkFSRFrameGen::enable()) {
-              ImGui::TextColored(kStatusFault, "Status: selected but inactive.");
-            } else {
-              ImGui::TextColored(kStatusActive, "Status: active - FSR Frame Generation, 2x.");
-              showFsrFrameGenerationReadout(ctx);
-            }
-            break;
+        if (status.state == FrameGenerationStatus::State::Active && RtxOptions::frameGenerationType() == FrameGenerationType::FSR) {
+          const DxvkFSRFrameGen::Stats stats = fsrFrameGen(ctx).getStats();
+          if (ffxVersionMajor(stats.versionName) < kFfxFirstMlMajorVersion) {
+            ImGui::TextWrapped("The ML version needs an AMD Radeon RX 9000 Series GPU or later.");
+          }
+          showFsrFrameGenerationReadout(ctx);
         }
       }
 
     } // namespace
 
     void showFrameGenerationOptions(const Rc<DxvkContext>& ctx, bool isDlfgSupported) {
-      // A config can enable a backend without setting a type.
-      // The enabled backend is adopted so the dropdown shows what is running.
-      if (RtxOptions::frameGenerationType() == FrameGenerationType::None) {
-        if (DxvkDLFG::enable()) {
-          RtxOptions::frameGenerationType.setDeferred(FrameGenerationType::DLSS);
-        } else if (DxvkFSRFrameGen::enable()) {
-          RtxOptions::frameGenerationType.setDeferred(FrameGenerationType::FSR);
-        }
-      }
-
       if (isDlfgSupported) {
         g_frameGenTypeCombo.getKey(&RtxOptions::frameGenerationTypeObject());
       } else {
@@ -198,7 +173,7 @@ namespace dxvk {
         "Selecting a technology enables frame generation; selecting Off disables it. "
         "V-Sync is turned off automatically while frame generation is active.");
 
-      showFrameGenerationStatus(ctx, isDlfgSupported);
+      showFrameGenerationStatus(ctx);
 
       // Per-backend extras draw no enable toggle because the dropdown above is the enable control.
       if (RtxOptions::frameGenerationType() == FrameGenerationType::DLSS && isDlfgSupported) {
@@ -226,6 +201,48 @@ namespace dxvk {
     }
 
     void showFsrUpscalerSettings(const Rc<DxvkContext>& ctx) {
+      const DxvkFSR& fsr = ctx->getCommonObjects()->metaFSR();
+
+      // The status says what the single FSR entry runs on this GPU, and why it is not the ML version.
+      if (!fsrUpscalerAvailable()) {
+        ImGui::TextColored(kStatusFault, "Status: unavailable - the image is not upscaled.");
+        ImGui::TextWrapped("%s", str::format(fsrMissingDll(false), " was not found next to d3d9.dll.").c_str());
+        return;
+      }
+
+      switch (fsr.getStatus()) {
+        case DxvkFSR::Status::Failed:
+          ImGui::TextColored(kStatusFault, "Status: unavailable - the image is not upscaled.");
+          ImGui::TextWrapped("AMD FSR Upscaling could not start on this GPU. The log has the reason.");
+          return;
+        case DxvkFSR::Status::Pending:
+          ImGui::TextColored(kStatusOff, "Status: starting.");
+          break;
+        case DxvkFSR::Status::MachineLearning:
+          ImGui::TextColored(kStatusActive, "Status: active - AMD FSR Upscaling (ML).");
+          break;
+        case DxvkFSR::Status::NonMachineLearning: {
+          ImGui::TextColored(kStatusActive, "Status: active - AMD FSR Upscaling (non-ML).");
+          const uint32_t vendorId = ctx->getDevice()->adapter()->deviceProperties().vendorID;
+          if (fsr.hasMlVersion()) {
+            if (!DxvkFSR::FSROptions::forceNonMl()) {
+              ImGui::TextWrapped("The ML version did not start on this GPU. The log has the reason.");
+            }
+          } else if (vendorId == static_cast<uint32_t>(DxvkGpuVendor::Amd)) {
+            ImGui::TextWrapped("This AMD GPU or driver does not offer the ML version.");
+          } else {
+            ImGui::TextWrapped("The ML version needs a supported AMD Radeon GPU.");
+          }
+          break;
+        }
+      }
+
+      if (fsr.hasMlVersion()) {
+        RemixGui::Checkbox("Use Non-ML AMD FSR Upscaling", &DxvkFSR::FSROptions::forceNonMlObject());
+        RemixGui::SetTooltipToLastWidgetOnHover(
+          "Uses the non-ML version on this GPU even though it supports the ML version.");
+      }
+
       g_fsrPresetCombo.getKey(&DxvkFSR::FSROptions::presetObject());
 
       if (DxvkFSR::FSROptions::preset() == FSRPreset::Custom) {
@@ -234,7 +251,7 @@ namespace dxvk {
 
       uint32_t inputWidth = 0;
       uint32_t inputHeight = 0;
-      ctx->getCommonObjects()->metaFSR().getInputSize(inputWidth, inputHeight);
+      fsr.getInputSize(inputWidth, inputHeight);
       ImGui::TextWrapped(str::format("Render Resolution: ", inputWidth, "x", inputHeight).c_str());
     }
 

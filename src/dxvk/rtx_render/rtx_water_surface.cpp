@@ -81,9 +81,28 @@ class WaterSurfaceHullShader : public ManagedShader {
     STRUCTURED_BUFFER(225)
     STRUCTURED_BUFFER(226)
     STRUCTURED_BUFFER(227)
+    STRUCTURED_BUFFER(WATER_SURFACE_HULL_CAPS)
   END_PARAMETER()
 };
 }
+
+void prewarmStartupWaterSurfacePipelines() {
+  if (!WaterSystem::enabled() || !WaterSystem::gpuSurface() || !RtxOptions::zUp()) {
+    return;
+  }
+
+  WaterSurfaceShader::getShader();
+  if (WaterSystem::beachWaves()) {
+    WaterSurfaceShoreShader::getShader();
+  }
+  if (WaterSystem::gpuSimulation()) {
+    WaterSurfaceSimulationShader::getShader();
+    if (WaterSystem::hullWaves()) {
+      WaterSurfaceHullShader::getShader();
+    }
+  }
+}
+
 WaterGpuSurface::~WaterGpuSurface() {
   if (m_shared) { UnmapViewOfFile(m_shared); }
   if (m_mapping) { CloseHandle(m_mapping); }
@@ -326,6 +345,7 @@ void WaterGpuSurface::submit(const Rc<DxvkContext>& ctx, bool enabled, bool simu
       if(m_simulation->hullActive()) {
         ctx->bindResourceBuffer(226,DxvkBufferSlice(m_simulation->hullHeights()));
         ctx->bindResourceBuffer(227,DxvkBufferSlice(m_simulation->hullDomain()));
+        ctx->bindResourceBuffer(WATER_SURFACE_HULL_CAPS,DxvkBufferSlice(m_simulation->hullCaps()));
         ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT,WaterSurfaceHullShader::getShader());
       } else { ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, WaterSurfaceSimulationShader::getShader()); }
     } else {

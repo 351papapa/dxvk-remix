@@ -99,7 +99,7 @@ Each of these shows up as a specific symptom.
 | Re-creating a mesh handle to update it | The update never appears; the host still paid the copy | Use `MeshInfoRefreshGeometryEXT`. |
 | Synchronous `CreateMesh` from the game thread | Rare crashes inside the runtime's command stream | Use `CreateMeshBatched`. |
 | Writing into a texture after importing it | A full copy per texture on the first write (copy-on-write) | Import textures whose content is final. Re-import or `ReplaceD3D11TextureEx` on real changes. |
-| Lights never marked dynamic | Lights freeze after about 50 updates, for example a light attached to the player stays behind | Mark lights that move or change as dynamic. |
+| Destroying and re-creating a light to change it | Lost temporal history; within one frame, the light disappears, because the destroy applies at the end of the frame, after the create | Use `UpdateLightDefinition`. API lights have no static-light sleep, so every update applies. |
 | Gating work on raw driver VRAM usage | Loading stops for good; the game's own renderer shows through | Use `remixapi_GetMemoryPressure`. The runtime discounts free space inside its allocator chunks. |
 
 ## Compatibility and fallback
@@ -108,7 +108,7 @@ Detect each feature at startup and fall back to the old path when it is missing.
 
 - **Look up every new export with `GetProcAddress`** on the runtime DLL (`remixapi_CreateRetainedInstance`, `remixapi_RenderD3D11`, `remixapi_ImportD3D11TextureEx` and the rest). Null means that runtime does not have it: use the old call.
 - **`CreateMeshBatched`** sits in the interface table. Check the pointer for null and fall back to `CreateMesh`.
-- **Versioned extensions** have a version query export: `remixapi_GetInstanceMaterialOverrideVersion`, `remixapi_GetMaterialAlbedoTintVersion`, `remixapi_GetSpecGlossMaterialVersion`. Chain the matching `pNext` struct only when the query exists and returns a version you support.
+- **Versioned extensions** have a version query export: `remixapi_GetInstanceMaterialOverrideVersion`, `remixapi_GetMaterialAlbedoTintVersion`, `remixapi_GetSpecGlossMaterialVersion`, `remixapi_GetSecondaryTexcoordVersion`, `remixapi_GetClearCoatMaterialVersion`. Chain the matching `pNext` struct only when the query exists and returns a version you support.
 - **Keep the old path compiled in, behind a setting.** It is the fallback for other runtimes, and the visual reference when checking the new path.
 - **One frame, one order, one thread where possible:** `SetupCamera`, updates, `DrawRetainedInstances`, per-frame `DrawInstance`s, then `RenderD3D11` (or `Present` on D3D9). Every call takes the API mutex and the device context lock.
 

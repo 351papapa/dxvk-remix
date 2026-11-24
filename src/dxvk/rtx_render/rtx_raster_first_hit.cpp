@@ -957,11 +957,13 @@ namespace dxvk {
     if (reason == nullptr && !computeFrontFace(raytraceArgs.camera, frontFace)) {
       reason = "the camera projection is not a perspective projection";
     }
+    if (reason != m_loggedReason) {
+      Logger::info(reason != nullptr
+        ? str::format("[RasterFirstHit] off this frame: ", reason, ".")
+        : std::string("[RasterFirstHit] on."));
+      m_loggedReason = reason;
+    }
     if (reason != nullptr) {
-      if (reason != m_loggedReason) {
-        Logger::info(str::format("[RasterFirstHit] off this frame: ", reason, "."));
-        m_loggedReason = reason;
-      }
       return;
     }
 
@@ -1045,10 +1047,6 @@ namespace dxvk {
     m_visibilityParity ^= 1;
 
     m_active = true;
-    if (m_loggedReason != nullptr) {
-      Logger::info("[RasterFirstHit] on.");
-      m_loggedReason = nullptr;
-    }
     logLine(ctx.getDevice()->getCurrentFrameId());
   }
 

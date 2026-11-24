@@ -33,6 +33,7 @@
 #include "rtx_asset_replacer.h"
 #include "rtx_fork_material_derivation.h"
 #include "rtx_frontend_interface.h"
+#include "rtx_paired_legacy_draw.h"
 #include "rtx_game_lights.h"
 #include "rtx_options.h"
 #include "rtx_retained_scene.h"
@@ -322,6 +323,14 @@ namespace dxvk {
         return;
       }
       auto& compat = m_ctx.getSceneManager().retainedScene().compat();
+      if (paired_legacy_draw::observing(&m_ctx)) {
+        // A paired draw must have a concrete result in this command. A
+        // retained compatibility submission may only enqueue publication.
+        if (!compat.hasLegacy(*instance.m_state)) {
+          m_ctx.getSceneManager().submitExternalDraw(&m_ctx, std::move(instance.m_state));
+        }
+        return;
+      }
       if (compat.hasLegacy(*instance.m_state)) {
         compat.drawImmediate(&m_ctx, std::move(instance.m_state));
         return;
@@ -488,6 +497,7 @@ namespace dxvk {
       }
     }
 
+
     CameraQuery SceneInterface::camera(CameraView view) const {
       const CameraType::Enum type = toCameraType(view);
       const CameraManager& cameras = m_ctx.getSceneManager().getCameraManager();
@@ -611,6 +621,7 @@ namespace dxvk {
       vertex(geometry.positionBuffer);
       vertex(geometry.normalBuffer);
       vertex(geometry.texcoordBuffer);
+      vertex(geometry.texcoord1Buffer);
       vertex(geometry.color0Buffer);
       vertex(geometry.blendWeightBuffer);
       vertex(geometry.blendIndicesBuffer);
@@ -717,3 +728,16 @@ namespace dxvk {
 
   } // namespace frontend
 } // namespace dxvk
+
+bool dxvk::paired_legacy_draw::submit(RtxContext& context, frontend::PreparedInstance&& instance) {
+  if (activeAdmission != nullptr || !RtxOptions::enableRaytracing()) {
+    return false;
+  }
+  Admission admission { &context };
+  struct ResetAdmission {
+    ~ResetAdmission() { activeAdmission = nullptr; }
+  } reset;
+  activeAdmission = &admission;
+  frontend::SceneInterface { context }.drawInstance(std::move(instance));
+  return admission.admitted;
+}

@@ -1,0 +1,45 @@
+#pragma once
+
+groupshared float4 solarSource;
+
+float4 sampleVisibleSun() {
+  // Sample the actual refracted image, so a cloud or geometry covering the sun lowers the halo.
+  const float2 center = float2(cb.sunU, cb.sunV);
+  const float2 step = float2(0.009f / cb.aspect, 0.009f);
+  float4 brightest = float4(0.0f);
+  [unroll] for (int y = -1; y <= 1; ++y) {
+    [unroll] for (int x = -1; x <= 1; ++x) {
+      const float2 uv = center + float2(x, y) * step;
+      if (all(uv >= 0.0f) && all(uv <= 1.0f)) {
+        const float3 radiance = max(InColorBuffer.SampleLevel(uv, 0).rgb, 0.0f);
+        const float luma = calcBt709Luminance(radiance);
+        if (luma > brightest.w && !isinf(luma)) {
+          brightest = float4(radiance, luma);
+        }
+      }
+    }
+  }
+  return brightest;
+}
+
+float3 underwaterSolarHalo(float2 uv) {
+  const float2 offset = (uv - float2(cb.sunU, cb.sunV)) * float2(cb.aspect, 1.0f);
+  const float r2 = dot(offset, offset) / (cb.radius * cb.radius);
+  const float inner = 1.0f - smoothstep(0.0f, 0.045f, r2);
+  const float outer = 1.0f - smoothstep(0.0f, 1.0f, r2);
+  const float sourceLuma = solarSource.w;
+  const float low = max(0.65f, cb.threshold * 1.5f);
+  const float high = max(2.0f, cb.threshold * 5.0f);
+  const float visibility = smoothstep(low, high, sourceLuma);
+  const float strength = cb.gain * visibility * min(64.0f, 9.0f * sqrt(max(sourceLuma - low, 0.0f)));
+  // Water controls energy through the actual HDR sample. Its hue is a smaller contribution to the halo.
+  const float3 sunlight = float3(cb.sunRed, cb.sunGreen, cb.sunBlue);
+  const float3 throughWater = min(solarSource.rgb / max(sourceLuma, 0.01f), float3(4.0f));
+  const float3 haloColor = lerp(sunlight, throughWater, 0.18f);
+
+  // A compact lens veil follows the refracted highlight and preserves more of its cyan fringe.
+  const float veil = 1.0f - smoothstep(0.002f, 0.038f, r2);
+  const float3 veilColor = lerp(sunlight, throughWater, 0.65f);
+  return strength * (haloColor * (0.28f * inner + 0.34f * outer * outer)
+                     + veilColor * veil * cb.flareGain * 0.75f);
+}

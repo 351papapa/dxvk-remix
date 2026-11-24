@@ -84,6 +84,10 @@ namespace dxvk {
 
     void prewarmShaders(DxvkPipelineManager& pipelineManager) const;
 
+    // True when Ray Query mode traces the ray query kernel as a ray generation shader: NVIDIA GPUs with
+    // rtx.integrateIndirect.rayQueryComputeKernel off.
+    bool rayQueryUsesRaygen() const;
+
     // Requires current GBuffer, sparse mask, direct-generated rays and NEE cache.
     // Produces primary indirect lobes and raw radiance retained for secondary demodulation.
     void dispatchLighting(class RtxContext* ctx, const Resources::RaytracingOutput& rtOutput);
@@ -164,14 +168,14 @@ namespace dxvk {
     void noteSlimLevel(const SlimPass pass, const SlimLevel level) { m_frameSlimLevels[(uint32_t) pass] = (int32_t) level; }
     void logSlimLevels(const uint32_t frameId);
     // Logs once that Ray Query mode runs through ray generation shaders on this GPU.
-    bool rayQueryUsesRaygen() const;
     void logRayQueryRaygenOnce();
-    bool m_rayQueryRaygenLogged = false;
     // Adds the performance mode counters of an earlier frame to the sum, copies this frame's to host memory and clears them.
     // Runs after the last pass that counts.
     void collectPtPerformanceCounters(RtxContext* ctx, const bool enabled);
 
     IntegrateIndirectMode m_integrateIndirectMode;
+    // The ray generation routing of Ray Query mode is logged once.
+    bool m_rayQueryRaygenLogged = false;
     std::array<int32_t, (uint32_t) SlimPass::Count> m_frameSlimLevels = { -1, -1, -1 };
     std::array<int32_t, (uint32_t) SlimPass::Count> m_loggedSlimLevels = { -1, -1, -1 };
     uint32_t m_lastSlimLogFrame = UINT32_MAX;

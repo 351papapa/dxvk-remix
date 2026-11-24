@@ -71,6 +71,8 @@ namespace dxvk {
       const float frameTimeMilliseconds,
       const bool cameraCutDetected);
 
+    void setDofFocus(uint32_t frame, uint64_t sceneEpoch, Vector3 position, uint32_t flags);
+
     // Lens effects phase (chromatic aberration + vignette). Runs after tonemapping
     // so it operates on post-tonemap LDR data — these are display-space lens artifacts.
     // Reads and writes m_finalOutput in place.
@@ -332,6 +334,11 @@ namespace dxvk {
     Resources::Resource m_dofTile;           // rg = (max |CoC| radius, max near radius)
     VkExtent3D m_dofHalfExtent = { 0, 0, 0 };
     bool m_dofFocusStateReset = true;
+    uint64_t m_dofFocusStateEpoch = 0;
+    Vector3 m_dofFocusPosition = Vector3(0.0f);
+    uint64_t m_dofFocusSceneEpoch = 0;
+    uint32_t m_dofFocusFrame = 0;
+    uint32_t m_dofFocusFlags = 0;
 
     ScreenLensDropState m_screenLensDrops;
     float m_lensRainAmount = 0.0f;

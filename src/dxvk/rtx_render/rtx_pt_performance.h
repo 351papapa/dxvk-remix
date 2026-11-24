@@ -55,8 +55,7 @@ namespace dxvk {
                     "switch it on, and Ultra and High switch it off.",
                     args.flags = RtxOptionFlags::UserSetting);
 
-    // Vice City can lose the Vulkan device during Auto's raster measurement. Start on the traced path.
-    RTX_OPTION("rtx.ptPerformance", PtPerformanceFirstHit, firstHit, PtPerformanceFirstHit::Trace,
+    RTX_OPTION("rtx.ptPerformance", PtPerformanceFirstHit, firstHit, PtPerformanceFirstHit::Auto,
                "How performance mode finds the first surface of each camera ray. 0: Trace, camera rays are traced. 1: Raster, the "
                "scene is rasterized into a visibility buffer and the G-buffer pass evaluates the materials of the "
                "surfaces it holds, so surfaces look the same. 2: Auto, which measures the GPU time of both for about "

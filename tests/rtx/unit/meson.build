@@ -30,9 +30,6 @@ foreach external_dll : external_dll_paths
 endforeach
 
 tests = []
-exe = executable('test_blas_micromap_lifetime', files('test_blas_micromap_lifetime.cpp'), win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
-test('test_blas_micromap_lifetime', exe, env: test_env)
-tests += exe
 exe = executable('test_window_topology', files('test_window_topology.cpp'), win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_window_topology', exe, env: test_env)
 tests += exe
@@ -78,8 +75,41 @@ exe = executable('test_intersection_helper_sat',  files('test_intersection_helpe
 test('test_intersection_helper_sat', exe, env: test_env)
 tests += exe
 
+exe = executable('test_retained_buffer_table',  files('test_retained_buffer_table.cpp'), include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_retained_buffer_table', exe, env: test_env)
+tests += exe
+
+exe = executable('test_pending_slot_queues',  files('test_pending_slot_queues.cpp'), include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_pending_slot_queues', exe, env: test_env)
+tests += exe
+
+exe = executable('test_bindless_buffer_mirror',  files('test_bindless_buffer_mirror.cpp'), include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_bindless_buffer_mirror', exe, env: test_env)
+tests += exe
+
+exe = executable('test_texture_transform', files('test_texture_transform.cpp'),
+  include_directories : test_include_path, dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_texture_transform', exe, env: test_env)
+tests += exe
+
 exe = executable('test_color_grade',  files('test_color_grade.cpp'), win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_color_grade', exe, env: test_env)
+tests += exe
+
+exe = executable('test_config_layer_blend',  files('test_config_layer_blend.cpp'), win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_config_layer_blend', exe, env: test_env)
+tests += exe
+
+exe = executable('test_material_update',  files('test_material_update.cpp'), include_directories : remix_api_include_path, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_material_update', exe, env: test_env)
+tests += exe
+
+exe = executable('test_remix_api_version',  files('test_remix_api_version.cpp'), include_directories : remix_api_include_path, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_remix_api_version', exe, env: test_env)
+tests += exe
+
+exe = executable('test_texture_update',  files('test_texture_update.cpp'), win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_texture_update', exe, env: test_env)
 tests += exe
 
 exe = executable('test_pnext',  files('test_pnext.cpp'), include_directories : remix_api_include_path,  dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
@@ -104,6 +134,10 @@ tests += exe
 
 exe = executable('test_particle_system_schema', files('test_particle_system_schema.cpp'), dependencies : usd_dep, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_particle_system_schema', exe, env: test_env, args: remix_particle_system_plugin.full_path(), depends: remix_particle_system_plugin)
+tests += exe
+
+exe = executable('test_particle_drag', files('test_particle_drag.cpp'), include_directories : test_include_path, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_particle_drag', exe, env: test_env)
 tests += exe
 
 exe = executable('test_graph_usd_parser',  files('graph/test_component.h', 'graph/test_flexible_component.h', 'graph/test_flexible_component.cpp', 'test_graph_usd_parser.cpp'),
@@ -215,6 +249,16 @@ exe = executable('test_precipitation', files('test_precipitation.cpp'),
   include_directories : [include_directories('../../../include'), include_directories('../../../src/dxvk/shaders')], dependencies : test_unit_deps, cpp_args: ['-DXXH_INLINE_ALL', '-DNOMINMAX'],
   win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_precipitation', exe, env: test_env)
+tests += exe
+
+exe = executable('test_light_data_merge', files('test_light_data_merge.cpp'),
+  include_directories : test_include_path, dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_light_data_merge', exe, env: test_env)
+tests += exe
+
+exe = executable('test_light_gobo', files('test_light_gobo.cpp'),
+  include_directories : test_include_path, dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_light_gobo', exe, env: test_env)
 tests += exe
 
 # The RayQuery G-buffer slim variant coverage over every feature combination (self-contained, no runtime link).

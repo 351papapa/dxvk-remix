@@ -416,8 +416,8 @@ namespace dxvk {
     if ((requirements & kNeedsDlfg) && !common->metaDLFG().supportsDLFG()) {
       return "DLSS frame generation is not available";
     }
-    if ((requirements & kNeedsFsr) && !fork_hooks::fsrRuntimeAvailable()) {
-      return "the FidelityFX runtime is not installed";
+    if ((requirements & kNeedsFsr) && !fork_hooks::fsrUpscalerAvailable()) {
+      return "the AMD FSR DLLs are not installed";
     }
     if ((requirements & kNeedsFsrFrameGen) && !common->metaFSRFrameGen().supportsFSRFrameGen()) {
       return "FSR frame generation is not available";
@@ -706,7 +706,9 @@ namespace dxvk {
     const uint32_t stepNumber = static_cast<uint32_t>(m_stepIndex + 1);
 
     if (!m_stepReady) {
-      const uint32_t compiles = ctx.getCommonObjects()->pipelineManager().remixShaderCompilationCount();
+      // Background compiles count too, so a step measures with every pass its settings run.
+      const DxvkPipelineManager& pipelineManager = ctx.getCommonObjects()->pipelineManager();
+      const uint32_t compiles = pipelineManager.remixShaderCompilationCount() + pipelineManager.backgroundShaderCompilationCount();
       if (compiles > 0) {
         m_sawCompile = true;
         m_peakCompiles = std::max(m_peakCompiles, compiles);

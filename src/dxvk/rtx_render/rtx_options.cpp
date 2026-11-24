@@ -34,6 +34,7 @@
 #include "rtx_composite.h"
 #include "rtx_demodulate.h"
 #include "rtx_dlfg.h"
+#include "rtx_fork_fsr.h"
 #include "rtx_neural_radiance_cache.h"
 #include "rtx_ray_reconstruction.h"
 #include "../util/util_global_time.h"
@@ -47,8 +48,15 @@
 #include "rtx_fork_sccr_shell.h"
 #include "rtx_sparse_rendering.h"
 #include "rtx_numos_settings.h"
+#include "rtx_vram_budget.h"
+#include "rtx_xess.h"
 
 namespace dxvk {
+  // Declared in rtx_fork_hooks.h, which is too heavy to include here. Implemented in rtx_fork_fsr.cpp.
+  namespace fork_hooks {
+    bool fsrUpscalerAvailable();
+  }
+
   namespace {
     // Sets the sky's GPU cost level (rtx.atmosphere.qualityLevel): 0 is High, 1 Medium, 2 Low.
     void setNumosQualityLevel(int32_t level) {
@@ -360,7 +368,6 @@ namespace dxvk {
       DxvkRtxdiRayQuery::stealBoundaryPixelSamplesWhenOutsideOfScreen.setDeferred(false);
       DxvkRtxdiRayQuery::permutationSamplingNthFrame.setDeferred(1);
       DxvkRtxdiRayQuery::enableDenoiserConfidence.setDeferred(false);
-      DxvkRtxdiRayQuery::enableBestLightSampling.setDeferred(false);
       DxvkRtxdiRayQuery::initialSampleCount.setDeferred(3);
       DxvkRtxdiRayQuery::spatialSamples.setDeferred(2);
       DxvkRtxdiRayQuery::disocclusionSamples.setDeferred(2);
@@ -426,17 +433,17 @@ namespace dxvk {
     // Code-driven changes for lighting setting (automatically routes to User layer when preset is Custom)
     RtxOptionLayerTarget layerTarget(RtxOptionEditTarget::Derived);
 
-    bool isRayReconstruction = RtxOptions::isRayReconstructionEnabled();
-    bool isDLSS = RtxOptions::isDLSSEnabled();
-    bool isNative = RtxOptions::upscalerType() == UpscalerType::None;
-    if (isRayReconstruction) {
+    if (RtxOptions::isRayReconstructionEnabled()) {
       updatePathTracerPreset(DxvkRayReconstruction::pathTracerPreset());
-    } else if (isDLSS) {
+      return;
+    }
+
+    // NRD always gets the sampling it is tuned for, whichever upscaler runs.
+    // The native mode preserve option only applies while NRD is not denoising.
+    const bool isNative = RtxOptions::upscalerType() == UpscalerType::None;
+    const bool isNrdDenoising = RtxOptions::useDenoiser() && !RtxOptions::useDenoiserReferenceMode();
+    if (isNrdDenoising || !isNative || !DxvkRayReconstruction::preserveSettingsInNativeMode()) {
       updatePathTracerPreset(PathTracerPreset::Default);
-    } else if (isNative) {
-      if (!DxvkRayReconstruction::preserveSettingsInNativeMode()) {
-        updatePathTracerPreset(PathTracerPreset::Default);
-      }
     }
   }
 
@@ -495,6 +502,9 @@ namespace dxvk {
         // updatePresetFromUpscaler just needs to be called in the right places).
         RtxOptions::nisPreset.setDeferred(NisPreset::Performance);
         RtxOptions::taauPreset.setDeferred(TaauPreset::Performance);
+        // Without DLSS, replaceUnsupportedUpscaler selects FSR or XeSS, so their presets match the resolution scale.
+        DxvkFSR::FSROptions::preset.setDeferred(FSRPreset::Performance);
+        DxvkXeSS::XessOptions::preset.setDeferred(XeSSPreset::Performance);
       }
 
       // figure out how much vidmem we have
@@ -599,12 +609,25 @@ namespace dxvk {
       DxvkDLFG::litePreset.disableLayerValue(RtxOptionLayer::getQualityLayer());
     }
 
+    // Performance mode runs on Medium, Low and Very Low, and is off on Ultra and High. Its rtx.ptPerformance.* tuning keeps its defaults.
     if (graphicsPreset() != GraphicsPreset::Custom) {
-      PtPerformance::enable.setDeferred(graphicsPreset() == GraphicsPreset::Medium ||
-                                       graphicsPreset() == GraphicsPreset::Low ||
-                                       graphicsPreset() == GraphicsPreset::VeryLow);
       rtxdiRayQuery.localSphereInitialSampleCount.setDeferred(0);
       RtxPointInstancerSystem::frustumCull.setDeferred(false);
+      PtPerformance::enable.setDeferred(graphicsPreset() == GraphicsPreset::Medium || graphicsPreset() == GraphicsPreset::Low ||
+                                 graphicsPreset() == GraphicsPreset::VeryLow);
+    }
+
+    // How long idle replacement-texture mips and micromaps stay in memory. Lower presets target cards with less of it.
+    if (graphicsPreset() == GraphicsPreset::Ultra) {
+      VramBudget::idleMipFrames.setDeferred(7200);
+      VramBudget::idleMicromapFrames.setDeferred(3600);
+    } else if (graphicsPreset() == GraphicsPreset::High) {
+      VramBudget::idleMipFrames.setDeferred(3600);
+      VramBudget::idleMicromapFrames.setDeferred(1800);
+    } else if (graphicsPreset() == GraphicsPreset::Medium || graphicsPreset() == GraphicsPreset::Low ||
+               graphicsPreset() == GraphicsPreset::VeryLow) {
+      VramBudget::idleMipFrames.setDeferred(1800);
+      VramBudget::idleMicromapFrames.setDeferred(900);
     }
 
     if (graphicsPreset() == GraphicsPreset::Ultra) {
@@ -693,6 +716,9 @@ namespace dxvk {
 
       lowGraphicsPresetCommonSettings();
 
+      // One indirect bounce. SHARC still adds the further bounces from its cache at that vertex.
+      pathMaxBounces.setDeferred(1);
+
       russianRouletteMaxContinueProbability.setDeferred(0.7f);
       russianRoulette1stBounceMinContinueProbability.setDeferred(0.4f);
 
@@ -752,6 +778,26 @@ namespace dxvk {
     
     RtxOptions::upscalerType.setDeferred(UpscalerType::DLSS);
     reflexMode.setDeferred(ReflexMode::LowLatency);
+  }
+
+  void RtxOptions::replaceUnsupportedUpscaler(DxvkDevice* device) {
+    DxvkObjects* common = device->getCommon();
+    if (upscalerType() != UpscalerType::DLSS || common->metaDLSS().supportsDLSS()) {
+      return;
+    }
+
+    UpscalerType replacement = UpscalerType::TAAU;
+    const char* replacementName = "TAA-U";
+    if (fork_hooks::fsrUpscalerAvailable() && common->metaFSR().canUpscale()) {
+      replacement = UpscalerType::FSR;
+      replacementName = "FSR";
+    } else if (common->metaXeSS().supportsXeSS()) {
+      replacement = UpscalerType::XeSS;
+      replacementName = "XeSS";
+    }
+
+    ONCE(Logger::info(str::format("[RTX] DLSS is not supported on this device, so the upscaler is ", replacementName, ".")));
+    upscalerType.setDeferred(replacement);
   }
 
   std::string RtxOptions::getCurrentDirectory() {

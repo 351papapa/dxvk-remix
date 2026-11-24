@@ -44,6 +44,11 @@ namespace dxvk {
       };
       frame.frustumSource = &camera;
       frame.antiCullingSupported = antiCullingSupported;
+      if (frame.adaptiveRetentionScaleSqr && antiCullingSupported) {
+        frame.cameraPosition = camera.getPosition(false);
+      } else {
+        frame.adaptiveRetentionScaleSqr = 0.0f;
+      }
       return frame;
     }
 

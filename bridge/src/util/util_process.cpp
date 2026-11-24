@@ -43,6 +43,8 @@ namespace bridge_util {
     // Make a copy of the string because the function modifies it
     LPTSTR lpCommandLine = strdup(szCmdline);
 
+    const auto gameDirectory = getModuleFilePath().parent_path().string();
+
     // Create the child process.
     bFuncRetn = CreateProcess(
       NULL,          // application name
@@ -52,7 +54,7 @@ namespace bridge_util {
       TRUE,          // handles are inherited
       HIGH_PRIORITY_CLASS,             // creation flags
       NULL,          // use parent's environment
-      NULL,          // use parent's current directory
+      gameDirectory.empty() ? nullptr : gameDirectory.c_str(),
       &siStartInfo,  // STARTUPINFO pointer
       &piProcInfo);  // receives PROCESS_INFORMATION
     free(lpCommandLine);

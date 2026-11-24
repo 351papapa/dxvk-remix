@@ -37,6 +37,7 @@
 #include "rtx_imgui.h"
 
 #include "../util/util_global_time.h"
+#include "../../util/util_env.h"
 
 #include "rtx/pass/common_binding_indices.h"
 #include "rtx/pass/opacity_micromap/omm_class_census_args.h"
@@ -338,6 +339,94 @@ namespace dxvk {
   static bool keepRawOmmFactorAlpha(const RtInstance& instance, bool billboard) {
     return ommBakeReadsAlphaSource(instance, RtTextureArgSource::TFactor) ||
       (!billboard && ommBakeReadsAlphaSource(instance, RtTextureArgSource::VertexColor0));
+  }
+
+  // A shared BLAS provides the same triangle order. Also match the exact inputs
+  // missing from the unsplit request's hash, in particular the vertex-opacity stream.
+  static bool sameOrdinaryAlphaBakeInputs(const RtInstance& a, const RtInstance& b) {
+    const auto& x = a.surface;
+    const auto& y = b.surface;
+    return a.getBlas() == b.getBlas() && x.firstIndex == y.firstIndex && x.indexStride == y.indexStride &&
+      x.indexBufferIndex == y.indexBufferIndex && x.texcoordBufferIndex == y.texcoordBufferIndex &&
+      x.texcoordOffset == y.texcoordOffset && x.texcoordStride == y.texcoordStride &&
+      x.color0BufferIndex == y.color0BufferIndex && x.color0Offset == y.color0Offset && x.color0Stride == y.color0Stride &&
+      x.surfaceMaterialIndex == y.surfaceMaterialIndex &&
+      a.getAlbedoOpacityTextureIndex() == b.getAlbedoOpacityTextureIndex() && a.getSamplerIndex() == b.getSamplerIndex() &&
+      a.getSecondaryOpacityTextureIndex() == b.getSecondaryOpacityTextureIndex() && a.getSecondarySamplerIndex() == b.getSecondarySamplerIndex();
+  }
+
+  static bool ordinaryAlphaStageReadsFactor(DxvkRtTextureOperation op, RtTextureArgSource first, RtTextureArgSource second) {
+    switch (op) {
+    case DxvkRtTextureOperation::Disable: return false;
+    case DxvkRtTextureOperation::SelectArg1: return first == RtTextureArgSource::TFactor;
+    case DxvkRtTextureOperation::SelectArg2: return second == RtTextureArgSource::TFactor;
+    case DxvkRtTextureOperation::Modulate:
+    case DxvkRtTextureOperation::Modulate2x:
+    case DxvkRtTextureOperation::Modulate4x:
+    case DxvkRtTextureOperation::Force_Modulate2x:
+    case DxvkRtTextureOperation::Add: return first == RtTextureArgSource::TFactor || second == RtTextureArgSource::TFactor;
+    default: return true;
+    }
+  }
+
+  static bool ordinaryAlphaFactorHasNoEffect(const RtInstance& instance, uint32_t changed) {
+    const auto& s = instance.surface;
+    const auto& alpha = s.alphaState;
+    if (instance.getMaterialType() != MaterialDataType::Opaque || alpha.isFullyOpaque || alpha.isBlendingDisabled ||
+        alpha.invertedBlend || (alpha.alphaTestType != AlphaTestType::kAlways && alpha.alphaTestType != AlphaTestType::kGreater) ||
+        alpha.blendType != BlendType::kAlpha ||
+        alpha.isParticle || alpha.isDecal || alpha.emissiveBlend || s.eyeParams || s.isAnimatedWater || s.isPlayerModel ||
+        s.instancesToObject || instance.getBillboardCount() || instance.usesUnorderedApproximations() ||
+        instance.isAnimated() || instance.isCreatedByRenderer() || instance.isViewModel() || instance.isPlayerModelInstance())
+      return false;
+
+    if ((changed & 0x00ffffffu) && (s.isTextureFactorBlend ||
+        ordinaryAlphaStageReadsFactor(s.textureColorOperation, s.textureColorArg1Source, s.textureColorArg2Source)))
+      return false;
+    // OmmRequest keeps the raw alpha byte when the baker reads the factor or when it reads vertex
+    // opacity, since the unsplit request key has no vertex-opacity hash. Keep that salt unchanged.
+    return !(changed & 0xff000000u) || (!keepRawOmmFactorAlpha(instance, false) &&
+      !ordinaryAlphaStageReadsFactor(s.textureAlphaOperation, s.textureAlphaArg1Source, s.textureAlphaArg2Source));
+  }
+
+  bool keepsOrdinaryAlphaOmmFactor(const RtInstance& instance, const InstanceManager& instances,
+                                 const OpacityMicromapManager& omm, uint32_t after) {
+    const auto* geometry = instance.getBlas();
+    if (!geometry || omm.isSoftware() || !OpacityMicromapOptions::enableBinding() ||
+        instances.hasLiveRendererCopyOf(*geometry) || !ordinaryAlphaFactorHasNoEffect(instance, instance.surface.tFactor ^ after) ||
+        !OpacityMicromapManager::calculateInstanceUsesOpacityMicromap(instance)) return false;
+
+    // The proposed factor cannot change any OmmRequest field. For shared geometry, verify that
+    // every live peer will still bind the same four-state micromap from the same bake inputs.
+    const OmmRequest request(instance, instances, OmmRequest::kInvalidIndex);
+    if (request.ommSrcHash == kEmptyHash || request.ommFormat != VK_OPACITY_MICROMAP_FORMAT_4_STATE_EXT) return false;
+    const auto registrationMatches = [&](const RtInstance& registered) {
+      const auto hash = OpacityMicromapManager::getOpacityMicromapHash(registered);
+      return hash == kEmptyHash || hash == request.ommSrcHash;
+    };
+    if (!registrationMatches(instance)) return false;
+    const auto* attached = geometry->dynamicBlas.ptr();
+    if (attached) {
+      if (attached->opacityMicromapSourceHash != kEmptyHash && attached->opacityMicromapSourceHash != request.ommSrcHash)
+        return false;
+      for (const auto& held : attached->boundOmms) {
+        if (held.hash != request.ommSrcHash || !omm.isLiveOmm(held.hash, held.buffers.ptr())) return false;
+      }
+    }
+    for (const auto* peer : geometry->getLinkedInstances()) {
+      if (peer == &instance || peer->isMarkedForGC()) continue;
+      const uint32_t difference = peer->surface.tFactor ^ after;
+      if (!D3d9Alpha::bindSharedBlas() || !ordinaryAlphaFactorHasNoEffect(*peer, difference) ||
+          !OpacityMicromapManager::calculateInstanceUsesOpacityMicromap(*peer) ||
+          !sameOrdinaryAlphaBakeInputs(instance, *peer) ||
+          instance.surface.isTextureFactorBlend != peer->surface.isTextureFactorBlend ||
+          instance.surface.isVertexColorBakedLighting != peer->surface.isVertexColorBakedLighting)
+        return false;
+      const OmmRequest peerRequest(*peer, instances, OmmRequest::kInvalidIndex);
+      if (peerRequest.ommSrcHash != request.ommSrcHash || peerRequest.ommFormat != request.ommFormat ||
+          !registrationMatches(*peer)) return false;
+    }
+    return true;
   }
 
   bool OpacityMicromapManager::cutoutFactorKeepsRequest(const RtInstance& instance, uint32_t changed) {
@@ -719,6 +808,7 @@ namespace dxvk {
       RemixGui::DragFloat("Budget: Max Vidmem Size %", &OpacityMicromapOptions::Cache::maxVidmemSizePercentageObject(), 0.001f, 0.0f, 1.f, "%.3f", sliderFlags);
       ADVANCED(RemixGui::DragInt("Budget: Min Required Size [MB]", &OpacityMicromapOptions::Cache::minBudgetSizeMBObject(), 8.f, 0, 256 * 1024, "%d", sliderFlags));
       RemixGui::DragInt("Budget: Max Allowed Size [MB]", &OpacityMicromapOptions::Cache::maxBudgetSizeMBObject(), 8.f, 0, 256 * 1024, "%d", sliderFlags);
+      RemixGui::DragInt("Budget: Max Size of One Mesh [MB]", &OpacityMicromapOptions::Cache::maxItemSizeMBObject(), 8.f, 0, 256 * 1024, "%d", sliderFlags);
       RemixGui::DragInt("Budget: Min Vidmem Free To Not Allocate [MB]", &OpacityMicromapOptions::Cache::minFreeVidmemMBToNotAllocateObject(), 16.f, 0, 256 * 1024, "%d", sliderFlags);
       ADVANCED(RemixGui::DragInt("Min Usage Frame Age Before Eviction", &OpacityMicromapOptions::Cache::minUsageFrameAgeBeforeEvictionObject(), 1.f, 0, 60 * 3600, "%d", sliderFlags));
       RemixGui::DragInt("Idle Reclaim Timeout [s]", &OpacityMicromapOptions::Cache::idleTimeoutSecondsObject(), 1.f, 0, 3600, "%d", sliderFlags);
@@ -1118,7 +1208,8 @@ namespace dxvk {
           static_cast<uint16_t>(std::min(maxSubdivisionLevel, std::max(kMinAdaptiveSubdivisionLevel, level)));
       }
     }
-    const uint32_t subdivisionLevel = numTexelsPerMicroTriangle.subdivisionLevel;
+    const uint32_t subdivisionLevel = capSubdivisionLevelForItemSize(instance, numTriangles, numTexelsPerMicroTriangle.subdivisionLevel);
+    numTexelsPerMicroTriangle.subdivisionLevel = static_cast<uint16_t>(subdivisionLevel);
 
     // Calculate number of texel footprint per micro triangle for all triangles
     {
@@ -1309,6 +1400,8 @@ namespace dxvk {
 
     // Filter by OMM settings
     {
+      // A micromap bakes one texture position, so a scrolling alpha cannot use one, whatever the option says.
+      useOpacityMicromap &= !instance.surface.isTextureScrolling();
       useOpacityMicromap &= !instance.isAnimated() || OpacityMicromapOptions::BuildRequests::enableAnimatedInstances();
       useOpacityMicromap &= !alphaState.isParticle || OpacityMicromapOptions::BuildRequests::enableParticles();
     }
@@ -1590,18 +1683,22 @@ namespace dxvk {
   }
 
   void OpacityMicromapManager::dropMicromapsOfChangedTextures(const std::vector<TextureRef>& textures) {
-    if (!OpacityMicromapOptions::rebakeOnTextureChange() || m_ommCache.empty()) {
-      return;
-    }
     const int maxDrops = OpacityMicromapOptions::maxTextureChangeRebakesPerFrame();
-    if (maxDrops <= 0) {
+    if (!OpacityMicromapOptions::rebakeOnTextureChange() || m_ommCache.empty() || maxDrops <= 0) {
       return;
     }
-    // Only the baked-from texture re-pointed at an image of another size (a streamed placeholder upgraded in
-    // place) is a change. These are not:
+    // remixapi_UpdateTexture keeps a texture's view and size, so its patches are numbered rather than found below.
+    const RtxTextureManager& textureManager = m_device->getCommon()->getTextureManager();
+    const auto patchedAfter = [&textureManager](XXH64_hash_t bakedHash, uint64_t bakeStart) {
+      return bakedHash != 0 && textureManager.lastTexturePatch() > bakeStart && textureManager.texturePatch(bakedHash) > bakeStart;
+    };
+    // Only the baked-from texture re-pointed at a larger image (a streamed placeholder upgraded in place) is a change.
+    // These are not:
     //  - The slot was reused by another texture after the baked-from one was released. The slot stops being watched.
     //  - A new view of the same texture at the same size, such as a copy-on-write of a shared import
     //    (rtx.hostImport.shareDefaultTextures). The new view is adopted.
+    //  - A smaller view of the same texture, such as a streamed texture that dropped mips. The array holds the sharper
+    //    bake, so the new view is adopted and the baked size stays.
     //  - A slot whose view was released.
     const auto changed = [&](uint32_t& index, uint64_t& bakedCookie, XXH64_hash_t bakedHash,
                              uint32_t bakedWidth, uint32_t bakedHeight) {
@@ -1618,7 +1715,7 @@ namespace dxvk {
         return false;
       }
       const VkExtent3D extent = view->mipLevelExtent(0);
-      if (extent.width == bakedWidth && extent.height == bakedHeight) {
+      if (extent.width <= bakedWidth && extent.height <= bakedHeight) {
         bakedCookie = view->cookie();
         ++m_churn.sameExtentSkips;
         return false;
@@ -1627,16 +1724,18 @@ namespace dxvk {
     };
     std::vector<XXH64_hash_t> drops;
     for (auto& [ommSrcHash, item] : m_ommCache) {
-      // A bake in progress restarts by itself when its texture changes (bakeOpacityMicromapArray).
+      // A bake in progress restarts by itself when its texture changes or is patched (bakeOpacityMicromapArray).
       if (item.cacheState == OpacityMicromapCacheState::eStep0_Unprocessed ||
           item.cacheState == OpacityMicromapCacheState::eStep1_Baking) {
         continue;
       }
+      const bool anyPatched = patchedAfter(item.bakedOpacityImageHash, item.bakeTexturePatch) ||
+                              patchedAfter(item.bakedSecondaryOpacityImageHash, item.bakeTexturePatch);
       const bool primaryChanged = changed(item.bakedOpacityTextureIndex, item.bakedOpacityViewCookie,
         item.bakedOpacityImageHash, item.bakedOpacityWidth, item.bakedOpacityHeight);
       const bool secondaryChanged = changed(item.bakedSecondaryOpacityTextureIndex, item.bakedSecondaryOpacityViewCookie,
         item.bakedSecondaryOpacityImageHash, item.bakedSecondaryOpacityWidth, item.bakedSecondaryOpacityHeight);
-      if (primaryChanged || secondaryChanged) {
+      if (primaryChanged || secondaryChanged || anyPatched) {
         drops.push_back(ommSrcHash);
         if (drops.size() >= size_t(maxDrops)) {
           break;
@@ -2125,7 +2224,16 @@ namespace dxvk {
       // modes): the full tFactor (the hash holds only its alpha) and the colour-affecting surface flags.
       if (i != 0) {
         const RtSurface& first = instances[0]->surface;
-        if (instance.surface.tFactor != first.tFactor ||
+        const uint32_t changed = instance.surface.tFactor ^ first.tFactor;
+        static const bool ordinaryAlphaOmm = env::getEnvVar("RTX_VC_TFACTOR_OMM_ALPHA") != "0";
+        const auto& firstInstance = *instances.front();
+        // The existing hash/format checks run first. An ordinary kAlpha blend uses only the
+        // effective alpha for opacity. A factor that neither shader consumes may differ.
+        const bool differentFactor = changed != 0 &&
+          (!ordinaryAlphaOmm || request.ommFormat != VK_OPACITY_MICROMAP_FORMAT_4_STATE_EXT ||
+           !ordinaryAlphaFactorHasNoEffect(firstInstance, changed) || !ordinaryAlphaFactorHasNoEffect(instance, changed) ||
+           !sameOrdinaryAlphaBakeInputs(firstInstance, instance));
+        if (differentFactor ||
             instance.surface.isTextureFactorBlend != first.isTextureFactorBlend ||
             instance.surface.isVertexColorBakedLighting != first.isVertexColorBakedLighting) {
           return SharedBlasOmm::HashMismatch;
@@ -2146,6 +2254,57 @@ namespace dxvk {
       count += (built && !item.everBound) ? 1 : 0;
     }
     return count;
+  }
+
+  void OpacityMicromapManager::logCacheCensus() const {
+    constexpr uint32_t kNumStates = uint32_t(OpacityMicromapCacheState::eUnknown) + 1;
+    constexpr uint32_t kMaxTriangles[] = { 2, 16, 256, 4096 };
+    constexpr uint32_t kNumTriangleBins = uint32_t(std::size(kMaxTriangles)) + 1;
+    constexpr uint32_t kStaleAgeFrames = 600;
+    uint32_t items[kNumStates] = {};
+    uint32_t perTriangleBin[kNumTriangleBins] = {};
+    uint32_t stale = 0, neverBound = 0;
+    VkDeviceSize reservedArray = 0, reservedBlas = 0, heldArray = 0, heldBlas = 0, staleBytes = 0, neverBoundBytes = 0, largest = 0;
+    for (const auto& [hash, item] : m_ommCache) {
+      items[std::min(uint32_t(item.cacheState), kNumStates - 1)]++;
+      uint32_t bin = 0;
+      while (bin < std::size(kMaxTriangles) && item.numTriangles > kMaxTriangles[bin]) {
+        bin++;
+      }
+      perTriangleBin[bin]++;
+      reservedArray += item.arrayBufferDeviceSize;
+      reservedBlas += item.blasOmmBuffersDeviceSize;
+      largest = std::max(largest, item.getDeviceSize());
+      if (item.ommArrayBuffer != nullptr) {
+        heldArray += item.ommArrayBuffer->info().size;
+      }
+      if (item.blasOmmBuffers != nullptr) {
+        if (item.blasOmmBuffers->opacityMicromapBuffer != nullptr) {
+          heldBlas += item.blasOmmBuffers->opacityMicromapBuffer->info().size;
+        }
+        if (item.blasOmmBuffers->opacityMicromapTriangleIndexBuffer != nullptr) {
+          heldBlas += item.blasOmmBuffers->opacityMicromapTriangleIndexBuffer->info().size;
+        }
+      }
+      if (m_tracedFrameIndex - item.lastUseFrameIndex >= kStaleAgeFrames) {
+        stale++;
+        staleBytes += item.getDeviceSize();
+      }
+      const bool built = item.cacheState == OpacityMicromapCacheState::eStep3_Built ||
+                         item.cacheState == OpacityMicromapCacheState::eStep4_Ready;
+      if (built && !item.everBound) {
+        neverBound++;
+        neverBoundBytes += item.getDeviceSize();
+      }
+    }
+    const auto mib = [](VkDeviceSize bytes) { return double(uint64_t(bytes >> 10) * 10 / 1024) / 10.0; };
+    Logger::info(str::format("[OmmCache] items unprocessed+baking ", items[0] + items[1], ", baked ", items[2],
+      ", built ", items[3] + items[4], " | by triangles <=2: ", perTriangleBin[0], ", <=16: ", perTriangleBin[1], ", <=256: ", perTriangleBin[2],
+      ", <=4096: ", perTriangleBin[3], ", more: ", perTriangleBin[4],
+      " | budget used ", mib(m_memoryManager.getUsed()), " of ", mib(m_memoryManager.getBudget()), " MiB: arrays ", mib(reservedArray),
+      ", micromaps ", mib(reservedBlas), ", largest item ", mib(largest), " | buffers alive: arrays ", mib(heldArray), ", micromaps ", mib(heldBlas),
+      " MiB | unused for ", kStaleAgeFrames, "+ frames ", stale, " (", mib(staleBytes), " MiB), built but never bound ", neverBound,
+      " (", mib(neverBoundBytes), " MiB)"));
   }
 
   XXH64_hash_t OpacityMicromapManager::bindOpacityMicromapWithRequest(Rc<DxvkContext> ctx, const OmmRequest& ommRequest,
@@ -2399,6 +2558,34 @@ namespace dxvk {
       sizeInfo.micromapSize + 2 * kBufferInBlasUsageAlignment;
   }
 
+  uint32_t OpacityMicromapManager::capSubdivisionLevelForItemSize(const RtInstance& instance, uint32_t numTriangles, uint32_t subdivisionLevel) {
+    // Level 3 is the floor of the compact and software paths.
+    constexpr uint32_t kMinLevel = 3;
+    const int maxItemSizeMB = OpacityMicromapOptions::Cache::maxItemSizeMB();
+    if (maxItemSizeMB <= 0 || VkDeviceSize(numTriangles) * calculateNumMicroTriangles(uint16_t(subdivisionLevel)) <= VkDeviceSize(maxItemSizeMB) << 20) {
+      return subdivisionLevel;
+    }
+
+    // Only 4-state micromaps keep the alpha test for what they mark unknown. A 2-state one needs its level to stay exact.
+    const OmmRequest request(instance, m_device->getCommon()->getSceneManager().getInstanceManager(), OmmRequest::kInvalidIndex);
+    if (request.ommFormat != VK_OPACITY_MICROMAP_FORMAT_4_STATE_EXT) {
+      return subdivisionLevel;
+    }
+
+    const VkDeviceSize maxItemSize = VkDeviceSize(maxItemSizeMB) << 20;
+    const VkIndexType indexType = numTriangles <= UINT16_MAX ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
+    uint32_t level = subdivisionLevel;
+    while (level > kMinLevel) {
+      VkDeviceSize arraySize, blasSize;
+      calculateRequiredVRamSize(numTriangles, uint16_t(level), request.ommFormat, indexType, arraySize, blasSize);
+      if (arraySize + blasSize <= maxItemSize) {
+        break;
+      }
+      level--;
+    }
+    return level;
+  }
+
   OpacityMicromapManager::OmmResult OpacityMicromapManager::getNumTexelsPerMicroTriangle(
     const RtInstance& instance,
     NumTexelsPerMicroTriangle** numTexelsPerMicroTriangle,
@@ -2503,7 +2690,23 @@ namespace dxvk {
     const uint32_t numMicroTriangles = numTriangles * numMicroTrianglesPerTriangle;
     const uint8_t numOpacityMicromapBitsPerMicroTriangle = ommCacheItem.ommFormat == VK_OPACITY_MICROMAP_FORMAT_2_STATE_EXT ? 1 : 2;
     const uint32_t opacityMicromapPerTriangleBufferSize = dxvk::util::ceilDivide(numMicroTrianglesPerTriangle * numOpacityMicromapBitsPerMicroTriangle, 8);
-    const uint32_t opacityMicromapBufferSize = numTriangles * opacityMicromapPerTriangleBufferSize;
+    const VkDeviceSize opacityMicromapBufferSize = VkDeviceSize(numTriangles) * opacityMicromapPerTriangleBufferSize;
+
+    // Hardware arrays are held at their full input size until the compact build
+    // has completed. Keep oversized items on the regular opacity-test path.
+    constexpr VkDeviceSize maxHardwareBakeArraySize = VkDeviceSize(64) << 20;
+    if (!m_software && ommCacheItem.getDeviceSize() == 0 && opacityMicromapBufferSize > maxHardwareBakeArraySize) {
+      static const bool observeOnly = env::getEnvVar("RTX_VC_OMM_LARGE_BAKE_OBSERVE") == "1";
+      const auto& geometry = blasEntry.input.getGeometryData();
+      Logger::info(str::format("[OMM Large Bake] frame=", m_device->getCurrentFrameId(),
+        " sourceHash=", ommSrcHash, " positionHash=", geometry.hashes[HashComponents::VertexPosition],
+        " legacyDrawHash=", geometry.legacyDrawHash, " legacyMaterialHash=", geometry.legacyMaterialHash,
+        " textureSlot=", instance.getAlbedoOpacityTextureIndex(), " triangles=", numTriangles,
+        " subdivision=", ommCacheItem.subdivisionLevel, " arrayBytes=", opacityMicromapBufferSize,
+        " policy=", observeOnly ? "observe" : "alpha-test"));
+      if (!observeOnly)
+        return OmmResult::Rejected;
+    }
 
     omm_validation_assert((usesSplitBillboardOpacityMicromap(instance) || numTriangles == instance.getBlas()->input.getGeometryData().calculatePrimitiveCount()) &&
                           instance.getBlas()->input.getGeometryData().calculatePrimitiveCount() ==
@@ -2568,10 +2771,19 @@ namespace dxvk {
       const DxvkImageView* secondaryView = viewAt(secondaryIndex);
       const uint64_t opacityCookie = opacityView != nullptr ? opacityView->cookie() : 0;
       const uint64_t secondaryCookie = secondaryView != nullptr ? secondaryView->cookie() : 0;
+      // A patch keeps the view (remixapi_UpdateTexture), so it is found by its sequence number.
+      const RtxTextureManager& textureManager = m_device->getCommon()->getTextureManager();
+      const auto patchedSinceStart = [&](const DxvkImageView* view, uint32_t index) {
+        return view != nullptr && textureManager.texturePatch(textures[index].getImageHash()) > ommCacheItem.bakeTexturePatch;
+      };
       if (ommCacheItem.bakingState.initialized &&
           (ommCacheItem.bakedOpacityViewCookie != opacityCookie ||
-           ommCacheItem.bakedSecondaryOpacityViewCookie != secondaryCookie)) {
+           ommCacheItem.bakedSecondaryOpacityViewCookie != secondaryCookie ||
+           patchedSinceStart(opacityView, opacityIndex) || patchedSinceStart(secondaryView, secondaryIndex))) {
         ommCacheItem.bakingState = RtxGeometryUtils::BakeOpacityMicromapState {};
+      }
+      if (!ommCacheItem.bakingState.initialized) {
+        ommCacheItem.bakeTexturePatch = textureManager.lastTexturePatch();
       }
       ommCacheItem.bakedOpacityTextureIndex = opacityIndex;
       ommCacheItem.bakedSecondaryOpacityTextureIndex = secondaryIndex;
@@ -3324,8 +3536,10 @@ namespace dxvk {
             ++trimmed;
             destroyOmmData(cacheItemIter);
           }
-          Logger::info(str::format("[RTX Opacity Micromap] Trim: evicted ", trimmed, " micromaps unused for ", m_trimMinAgeFrames,
-                                   "+ traced frames, cache held ", usedBefore >> 20, " MiB, ", m_ommCache.size(), " micromaps remain"));
+          if (trimmed != 0) {
+            Logger::info(str::format("[RTX Opacity Micromap] Trim: evicted ", trimmed, " micromaps unused for ", m_trimMinAgeFrames,
+                                     "+ traced frames, cache held ", usedBefore >> 20, " MiB, ", m_ommCache.size(), " micromaps remain"));
+          }
         }
       } else { // budget == 0
         if (m_memoryManager.getPrevBudget() > 0) {

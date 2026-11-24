@@ -52,9 +52,7 @@ bool isValidDepth(const float rawViewDepth, out float viewDepth)
     && isfinite(viewDepth);
 }
 
-[shader("compute")]
-[numthreads(1, 1, 1)]
-void main(uint3 threadId : SV_DispatchThreadID)
+float sampleScreenFocusDistance()
 {
   uint2 imageSize;
   PrimaryLinearViewZ.GetDimensions(imageSize.x, imageSize.y);
@@ -77,13 +75,8 @@ void main(uint3 threadId : SV_DispatchThreadID)
     }
   }
 
-  const float previousDistance = FocusState[0];
-
-  // When every tap is sky, hold the previous focus rather than focusing at infinity.
-  if (validCount == 0)
-  {
-    FocusState[0] = cb.forceReset != 0 ? cb.missLinearViewZ : previousDistance;
-    return;
+  if (validCount == 0) {
+    return 0.0f;
   }
 
   // Take the upper median of the valid taps. It is always a real surface,
@@ -99,7 +92,24 @@ void main(uint3 threadId : SV_DispatchThreadID)
     }
     depths[hole] = value;
   }
-  const float targetDistance = depths[validCount / 2];
+  return depths[validCount / 2];
+}
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void main(uint3 threadId : SV_DispatchThreadID)
+{
+  float targetDistance = cb.worldFocusDistance;
+  if (targetDistance <= 0.0f) {
+    targetDistance = sampleScreenFocusDistance();
+  }
+
+  const float previousDistance = FocusState[0];
+  // When every tap is sky, hold the previous focus.
+  if (targetDistance <= 0.0f) {
+    FocusState[0] = cb.forceReset != 0 ? cb.missLinearViewZ : previousDistance;
+    return;
+  }
 
   float nextDistance = targetDistance;
   if (cb.forceReset == 0 && cb.tauSeconds > 0.0f)

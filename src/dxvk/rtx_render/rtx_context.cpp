@@ -609,13 +609,9 @@ namespace dxvk {
       m_frameLastInjected = m_device->getCurrentFrameId();
     }
 
-    if (RtxOptions::upscalerType() == UpscalerType::DLSS && !common->metaDLSS().supportsDLSS()) {
-      RtxOptions::upscalerType.setDeferred(UpscalerType::TAAU);
-    }
+    RtxOptions::replaceUnsupportedUpscaler(m_device.ptr());
 
-    if (DxvkDLFG::enable() && !common->metaDLFG().supportsDLFG()) {
-      DxvkDLFG::enable.setDeferred(false);
-    }
+    common->metaFrameGenerationStatus().update();
     
 #ifdef REMIX_DEVELOPMENT
     // Update the Shader Manager
@@ -624,8 +620,6 @@ namespace dxvk {
 #endif
 
     common->getTextureManager().processAllHotReloadRequests();
-
-    RtxPerfLog::syncGlobals();
 
     const float gpuIdleTimeMilliseconds = getGpuIdleTimeSinceLastCall();
     Metrics::TestTraceSample testTraceSample;
@@ -724,8 +718,10 @@ namespace dxvk {
       PreExposure::beginFrame(m_device.ptr());
       LightBvh::latchFrame();  // the dedicated sun sample's sky-provider condition, fixed for this frame
       // The persisted pipeline cache (dxvk_pipecache.h): summary and background save once compiles settle.
-      m_device->getCommon()->pipelineManager().pipelineCache()->onFrame(
-        m_device->getCommon()->pipelineManager().remixShaderCompilationCount());
+      // Background compiles count too: the save waits for every pipeline in creation, and holds up new ones meanwhile.
+      DxvkPipelineManager& pipelineManager = m_device->getCommon()->pipelineManager();
+      pipelineManager.pipelineCache()->onFrame(
+        pipelineManager.remixShaderCompilationCount() + pipelineManager.backgroundShaderCompilationCount());
       m_device->getCommon()->getRtxInitializer().onRaytracedFrame();
 
       if (WetnessOptions::enabled() || WaterSystem::enabled() || PrecipitationSystem::enable() || DxvkPostFx::lensRainEnable() || NumosWeather::controlVolumetricFog() || getCommonObjects()->metaNumos().active()) {
@@ -820,8 +816,13 @@ namespace dxvk {
         
         if (captureScreenImage && captureDebugImage) {
           takeScreenshot("baseReflectivity", rtOutput.m_primaryBaseReflectivity.image(Resources::AccessType::Read));
-          takeScreenshot("sharedSubsurfaceData", rtOutput.m_sharedSubsurfaceData.image);
-          takeScreenshot("sharedSubsurfaceDiffusionProfileData", rtOutput.m_sharedSubsurfaceDiffusionProfileData.image);
+          // The subsurface buffers only exist while the scene has subsurface or thin opaque materials, see Resources::onFrameBegin.
+          if (rtOutput.m_sharedSubsurfaceData.isValid()) {
+            takeScreenshot("sharedSubsurfaceData", rtOutput.m_sharedSubsurfaceData.image);
+          }
+          if (rtOutput.m_sharedSubsurfaceDiffusionProfileData.isValid()) {
+            takeScreenshot("sharedSubsurfaceDiffusionProfileData", rtOutput.m_sharedSubsurfaceDiffusionProfileData.image);
+          }
         }
 
         // Demodulation
@@ -1011,6 +1012,10 @@ namespace dxvk {
   }
 
   void RtxContext::endFrame(std::uint64_t cachedReflexFrameId, Rc<DxvkImage> targetImage, bool callInjectRtx) {
+
+    // Runs on every Remix present, including frames that skip ray tracing (menus, loading screens), so the present
+    // path and the submission thread see the configured values from the first present on.
+    RtxPerfLog::syncGlobals();
 
     if (callInjectRtx) {
       // Fallback inject (is a no-op if already injected this frame, or no valid RT scene)
@@ -1624,6 +1629,13 @@ namespace dxvk {
       outPrimaryDirectNrdArgs.isReblurEnabled = false;
       outPrimaryIndirectNrdArgs.isReblurEnabled = false;
     }
+
+    // Only NRD histories use the denoiser radiance space.
+    if (!getResourceManager().areNrdDenoisingGuideResourcesAllocated()) {
+      outPrimaryDirectNrdArgs.frameToDenoiser = 1.0f;
+      outPrimaryIndirectNrdArgs.frameToDenoiser = 1.0f;
+      outSecondaryNrdArgs.frameToDenoiser = 1.0f;
+    }
   }
 
   void RtxContext::updateRaytraceArgsConstantBuffer(Resources::RaytracingOutput& rtOutput,
@@ -1795,7 +1807,8 @@ namespace dxvk {
     constants.translucentDecalAlbedoFactor = RtxOptions::translucentDecalAlbedoFactor();
     constants.enablePlayerModelInPrimarySpace = RtxOptions::PlayerModel::enableInPrimarySpace();
     constants.enablePlayerModelPrimaryShadows = RtxOptions::PlayerModel::enablePrimaryShadows();
-    constants.enablePreviousTLAS = RtxOptions::enablePreviousTLAS() && m_common->getSceneManager().isPreviousFrameSceneAvailable();
+    constants.enablePreviousTLAS = RtxOptions::enablePreviousTLAS() && AccelManager::usePreviousTlas()
+      && m_common->getSceneManager().isPreviousFrameSceneAvailable();
 
     constants.pomMode = getSceneManager().getActivePOMCount() > 0 ? RtxOptions::Displacement::mode() : DisplacementMode::Off;
     if (constants.pomMode == DisplacementMode::Off) {
@@ -2065,6 +2078,8 @@ namespace dxvk {
     WaterSystem::fillShoreProbeArgs(constants);
     constants.cameraWaterSurfaceHeight = m_common->metaWater().cameraLightSurface().height;
     constants.cameraWaterSurfaceValid = m_common->metaWater().cameraLightSurface().valid;
+    // The underwater optical halo is applied once in the Bloom pass.
+    constants.underwaterSunBloom = 0.0f;
     constants.underwaterEnable = RtxOptions::Underwater::enable() && !m_common->metaWater().cameraMedium().active ? 1u : 0u;
     {
       // The measurement only, never rtx.atmosphere.worldScale: the water is the game's, not the sky's.
@@ -2160,6 +2175,7 @@ namespace dxvk {
       const bool willNrdDenoise = getResourceManager().areNrdDenoisingGuideResourcesAllocated();
       constants.writeSecondaryDenoisingGuides = willNrdDenoise;
       constants.writePrimaryDenoisingNormal = willNrdDenoise;
+      constants.enableDenoiserMissHitDistance = willNrdDenoise;
 
       // The primary virtual motion vector is not an NRD guide alone - RTXDI temporal reuse and gradients,
       // ReSTIR GI temporal reuse and the worldMotion debug screenshot all read it.
@@ -2711,8 +2727,7 @@ namespace dxvk {
       denoiseInput.linearViewZ = &rtOutput.m_primaryLinearViewZ;
       denoiseInput.motionVector = &rtOutput.m_primaryVirtualMotionVector.resource(Resources::AccessType::Read);
       denoiseInput.disocclusionThresholdMix = &rtOutput.m_primaryDisocclusionThresholdMix;
-      // NRD has no pre-exposure input: its history restarts on a pre-exposure step (rtx_pre_exposure.h).
-      denoiseInput.reset = m_resetHistory || PreExposure::stepped();
+      denoiseInput.reset = m_resetHistory || PreExposure::denoiserSpaceChanged();
 
       if (RtxOptions::rtxdiActive() && m_common->metaRtxdiRayQuery().getEnableDenoiserConfidence(*this)) {
         denoiseInput.confidence = &rtOutput.getCurrentRtxdiConfidence().resource(Resources::AccessType::Read);
@@ -2737,8 +2752,7 @@ namespace dxvk {
       denoiseInput.linearViewZ = &rtOutput.m_primaryLinearViewZ;
       denoiseInput.motionVector = &rtOutput.m_primaryVirtualMotionVector.resource(Resources::AccessType::Read);
       denoiseInput.disocclusionThresholdMix = &rtOutput.m_primaryDisocclusionThresholdMix;
-      // NRD has no pre-exposure input: its history restarts on a pre-exposure step (rtx_pre_exposure.h).
-      denoiseInput.reset = m_resetHistory || PreExposure::stepped();
+      denoiseInput.reset = m_resetHistory || PreExposure::denoiserSpaceChanged();
 
       DxvkDenoise::Output denoiseOutput;
       denoiseOutput.diffuse_hitT = &rtOutput.m_primaryIndirectDiffuseRadiance.resource(Resources::AccessType::Write);
@@ -2760,8 +2774,7 @@ namespace dxvk {
       denoiseInput.normal_roughness = &rtOutput.m_secondaryVirtualWorldShadingNormalPerceptualRoughnessDenoising;
       denoiseInput.linearViewZ = &rtOutput.m_secondaryLinearViewZ;
       denoiseInput.motionVector = &rtOutput.m_secondaryVirtualMotionVector.resource(Resources::AccessType::Read);
-      // NRD has no pre-exposure input: its history restarts on a pre-exposure step (rtx_pre_exposure.h).
-      denoiseInput.reset = m_resetHistory || PreExposure::stepped();
+      denoiseInput.reset = m_resetHistory || PreExposure::denoiserSpaceChanged();
 
       DxvkDenoise::Output denoiseOutput;
       denoiseOutput.diffuse_hitT = &rtOutput.m_secondaryCombinedDiffuseRadiance.resource(Resources::AccessType::Write);

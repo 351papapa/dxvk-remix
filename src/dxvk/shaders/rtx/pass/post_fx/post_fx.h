@@ -195,7 +195,7 @@ struct PostFxDofAutoFocusArgs {
   float  deadZone;
 
   float  farTauScale;
-  float  pad0;
+  float  worldFocusDistance;
   float  pad1;
   float  pad2;
 };

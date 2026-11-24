@@ -18,6 +18,7 @@
 #include "d3d9_rtx_utils.h"
 #include "d3d9_texture.h"
 #include "../dxvk/rtx_render/rtx_frontend_interface.h"
+#include "../dxvk/rtx_render/rtx_paired_legacy_draw.h"
 #include "../dxvk/rtx_render/rtx_terrain_baker.h"
 #include "../dxvk/rtx_render/rtx_types.h"
 #include "../dxvk/dxvk_perf_counters.h"
@@ -26,8 +27,11 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cassert>
+#include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace dxvk {
   static const bool s_isDxvkResolutionEnvVarSet = (env::getEnvVar("DXVK_RESOLUTION_WIDTH") != "") || (env::getEnvVar("DXVK_RESOLUTION_HEIGHT") != "");
@@ -52,6 +56,28 @@ namespace dxvk {
       camera.objectToView = transforms.objectToView;
       camera.preCombined = RtxOptions::resolvePreCombinedMatrices() && isIdentityExact(camera.worldToView);
       return camera;
+    }
+
+    // Returns the diagonal of the box of the vertices at pFirst, in world units.
+    // Returns 0 when the vertices do not fit the buffer or the size is not finite.
+    float drawnExtent(const RasterBuffer& positions, const float* pFirst, uint32_t vertexCount, const Matrix4& objectToWorld) {
+      const VkDeviceSize end = positions.offsetFromSlice() + VkDeviceSize(positions.stride()) * (VkDeviceSize(vertexCount) - 1) + 3 * sizeof(float);
+      if (vertexCount == 0 || end > positions.length()) {
+        return 0.f;
+      }
+      Vector3 low(std::numeric_limits<float>::infinity());
+      Vector3 high(-std::numeric_limits<float>::infinity());
+      const uint8_t* pVertex = reinterpret_cast<const uint8_t*>(pFirst);
+      for (uint32_t i = 0; i < vertexCount; ++i, pVertex += positions.stride()) {
+        const float* pPosition = reinterpret_cast<const float*>(pVertex);
+        for (uint32_t axis = 0; axis < 3; ++axis) {
+          low[axis] = std::min(low[axis], pPosition[axis]);
+          high[axis] = std::max(high[axis], pPosition[axis]);
+        }
+      }
+      const float scale = std::max({ length(objectToWorld[0].xyz()), length(objectToWorld[1].xyz()), length(objectToWorld[2].xyz()) });
+      const float extent = scale * length(high - low);
+      return std::isfinite(extent) ? extent : 0.f;
     }
   }
 #endif
@@ -758,36 +784,32 @@ namespace dxvk {
       return 0;
     }
 
-    XXH64_hash_t key = kEmptyHash;
-
-    // The hash generation rule selects which components are computed at all, so a runtime change to
-    // it must produce a different key.
-    const uint32_t hashRule = RtxOptions::geometryHashGenerationRule().raw();
-    key = XXH3_64bits_withSeed(&hashRule, sizeof(hashRule), key);
-
+    struct StreamKey {
+      const void* vbo;
+      uint64_t contentVersion;
+      uint32_t offset;
+      uint32_t stride;
+      uint32_t canUseBuffer;
+      uint32_t pad;
+    };
+    static_assert(sizeof(StreamKey) == 32, "no implicit padding");
+    std::array<StreamKey, caps::MaxStreams> streamKeys;
     for (uint32_t i = 0; i < caps::MaxStreams; i++) {
       const VertexContext& stream = vertexContext[i];
-
-      // Every stream participates in the key, including inactive ones: a stream appearing or
-      // disappearing between draws changes which bytes get hashed.
-      struct {
-        const void* vbo;
-        uint64_t contentVersion;
-        uint32_t offset;
-        uint32_t stride;
-        uint32_t canUseBuffer;
-        uint32_t pad;  // explicit, so no indeterminate padding byte is hashed
-      } streamKey = { stream.pVBO, stream.pVBO ? stream.pVBO->remixContentVersion : 0ull,
-                      stream.offset, stream.stride, stream.canUseBuffer ? 1u : 0u, 0u };
-      static_assert(sizeof(streamKey) == 32, "no implicit padding");
-
-      // A stream backed by inline data rather than a buffer object cannot be versioned.
       if (stream.pVBO == nullptr && stream.stride != 0) {
-        return 0;
+        return 0; // Inline data has no buffer object to version against.
       }
-
-      key = XXH3_64bits_withSeed(&streamKey, sizeof(streamKey), key);
+      // Unbound streams have no buffer policy. Their canUseBuffer is not initialized.
+      const bool hasBuffer = stream.pVBO != nullptr;
+      streamKeys[i] = { stream.pVBO, hasBuffer ? stream.pVBO->remixContentVersion : 0ull,
+                        stream.offset, stream.stride, (hasBuffer && stream.canUseBuffer) ? 1u : 0u, 0u };
     }
+
+    // Hash all stream versions and binding properties in one contiguous input. This key
+    // only indexes the process-local memo cache; the actual geometry hashes are unchanged.
+    XXH64_hash_t key = XXH3_64bits(streamKeys.data(), sizeof(streamKeys));
+    const uint32_t hashRule = RtxOptions::geometryHashGenerationRule().raw();
+    key = XXH3_64bits_withSeed(&hashRule, sizeof(hashRule), key);
 
     // The vertex declaration places the regions in the streams, and the first texture stage's texcoord index picks the
     // texcoord element (processVertices), so a draw of the same bytes with another of either hashes other data.
@@ -1121,7 +1143,8 @@ namespace dxvk {
     submitActiveDrawCallState();
 
     const auto mode = decision.skip ? frontends::d3d9::CommitMode::CaptureOnly : decision.mode;
-    m_parent->EmitCs([params, this, mode, handle = decision.handle](DxvkContext* ctx) {
+    const auto commit = [params, this, mode, handle = decision.handle]
+        (DxvkContext* ctx, frontend::PreparedInstance* peer) {
       assert(dynamic_cast<RtxContext*>(ctx));
       DrawCallState drawCallState;
       if (m_drawCallStateQueue.pop(drawCallState)) {
@@ -1135,9 +1158,21 @@ namespace dxvk {
         if (mode == frontends::d3d9::CommitMode::CaptureOnly) {
           return;
         }
-        m_frontend.commit(static_cast<RtxContext*>(ctx), params, drawCallState, mode, handle);
+        auto* rtx = static_cast<RtxContext*>(ctx);
+        if (peer && paired_legacy_draw::submit(*rtx, std::move(*peer))) {
+          return;
+        }
+        m_frontend.commit(rtx, params, drawCallState, mode, handle);
       }
-    });
+    };
+    if (paired_legacy_draw::pending.stage == paired_legacy_draw::Stage::NativePrepared) {
+      auto peer = paired_legacy_draw::take(m_parent->GetDXVKDevice().ptr());
+      if (peer) {
+        m_parent->EmitCs([commit, peer = std::move(peer)](DxvkContext* ctx) mutable { commit(ctx, &peer); });
+        return;
+      }
+    }
+    m_parent->EmitCs([commit](DxvkContext* ctx) { commit(ctx, nullptr); });
 #endif
   }
 
@@ -1498,7 +1533,13 @@ namespace dxvk {
   }
 
   PrepareDrawFlags D3D9Rtx::PrepareDrawGeometryForRT(const bool indexed, const DrawContext& context) {
+    const auto* device = indexed && paired_legacy_draw::pending.stage == paired_legacy_draw::Stage::AwaitingDraw
+      ? m_parent->GetDXVKDevice().ptr() : nullptr;
+    const bool hasPeer = indexed && paired_legacy_draw::ready(device);
     if (!RtxOptions::enableRaytracing() || !m_enableDrawCallConversion) {
+      if (hasPeer) {
+        paired_legacy_draw::prepareNative(device, false);
+      }
       return PrepareDrawFlag::PreserveDrawCallAndItsState;
     }
 
@@ -1541,14 +1582,30 @@ namespace dxvk {
     // internalPrepareDraw, with the D3D9 frontend's early change test between its head and its body.
     PrepareDrawFlags flags = 0;
     if (!prepareDrawHead(context, flags)) {
+      if (hasPeer) {
+        paired_legacy_draw::prepareNative(device, false);
+      }
       return countPrepareOutcome(flags);
     }
     const bool perDraw = perDrawMarked();
     const bool capture = d3d9State().renderStates[213] && d3d9State().renderStates[214];
-    if (!perDraw && !capture && tryEarlySkip(indices, vertices, context, flags)) {
+    if (!hasPeer && !perDraw && !capture && tryEarlySkip(indices, vertices, context, flags)) {
       return countPrepareOutcome(flags);
     }
     flags = prepareDrawBody(indices, vertices, context);
+    if (hasPeer) {
+      const bool matched = (flags & PrepareDrawFlag::CommitToRayTracing) &&
+        m_parent->GetInstanceCount() == 1 &&
+        !m_activeDrawCallState.isDrawingToRaytracedRenderTarget &&
+        !m_activeDrawCallState.testCategoryFlags(InstanceCategories::Ignore);
+      paired_legacy_draw::prepareNative(device, matched);
+      if (matched) {
+        // Only the CS decides which capture enters the RT scene. The
+        // original raster draw is still issued through the normal path.
+        m_frontendDecision = m_frontendApp.perDraw(frontendFog());
+        return countPrepareOutcome(flags | PrepareDrawFlag::PreserveDrawCallAndItsState);
+      }
+    }
     if ((flags & PrepareDrawFlag::CommitToRayTracing) && capture &&
         m_activeDrawCallState.testCategoryFlags(InstanceCategories::Ignore)) {
       m_frontendDecision = frontends::d3d9::Decision();
@@ -2033,6 +2090,30 @@ namespace dxvk {
     return true;
   }
 
+  namespace {
+    translator::MaterialIdentityParts materialIdentityParts(const LegacyMaterialData& material) {
+      translator::MaterialIdentityParts parts;
+      const XXH64_hash_t textures[2] = { material.getColorTexture().getImageHash(), material.getColorTexture2().getImageHash() };
+      parts.textures = XXH3_64bits(textures, sizeof(textures));
+      const XXH64_hash_t samplers[2] = {
+        material.getSampler().ptr() != nullptr ? material.getSampler()->info().calculateHash() : kEmptyHash,
+        material.getSampler2().ptr() != nullptr ? material.getSampler2()->info().calculateHash() : kEmptyHash
+      };
+      parts.samplers = XXH3_64bits(samplers, sizeof(samplers));
+      const DxvkBlendMode& b = material.blendMode;
+      const uint32_t blend[8] = { uint32_t(b.enableBlending), uint32_t(b.colorSrcFactor), uint32_t(b.colorDstFactor), uint32_t(b.colorBlendOp),
+                                  uint32_t(b.alphaSrcFactor), uint32_t(b.alphaDstFactor), uint32_t(b.alphaBlendOp), uint32_t(b.writeMask) };
+      parts.blend = XXH3_64bits(blend, sizeof(blend));
+      parts.tFactor = material.tFactor;
+      parts.alphaTest = (uint32_t(material.alphaTestCompareOp) << 8) | material.alphaTestReferenceValue;
+      parts.textureOps = uint32_t(material.textureColorArg1Source) | (uint32_t(material.textureColorArg2Source) << 5) |
+                         (uint32_t(material.textureColorOperation) << 10) | (uint32_t(material.textureAlphaArg1Source) << 15) |
+                         (uint32_t(material.textureAlphaArg2Source) << 20) | (uint32_t(material.textureAlphaOperation) << 25);
+      parts.lighting = (material.isTextureFactorBlend ? 1u : 0u) | (material.isVertexColorBakedLighting ? 2u : 0u);
+      return parts;
+    }
+  }
+
   void D3D9Rtx::observeFrontendInputs(const IndexContext& indexContext, const VertexContext vertexContext[caps::MaxStreams],
                                       const DrawContext& drawContext, bool userPointer, PrepareDrawFlags flags) {
     using translator::DrawInputs;
@@ -2060,6 +2141,9 @@ namespace dxvk {
       if (first != nullptr && std::isfinite(first[0]) && std::isfinite(first[1]) && std::isfinite(first[2])) {
         in.anchor = (camera.objectToWorld * Vector4(first[0], first[1], first[2], 1.f)).xyz();
       }
+      if (first != nullptr && (in.flags & DrawInputs::kContent)) {
+        in.extent = drawnExtent(positions, first, m_activeDrawCallState.getGeometryData().vertexCount, camera.objectToWorld);
+      }
     }
     in.textureTransform = transforms.textureTransform;
     in.texgenMode = uint32_t(transforms.texgenMode);
@@ -2084,6 +2168,9 @@ namespace dxvk {
                                      m_activeDrawCallState.isUsingRaytracedRenderTarget;
     prepared.skyAutoDetected = m_activeDrawCallState.skyAutoDetected;
     prepared.fog = frontendFog();
+    if (m_frontendApp.statsActive()) {
+      prepared.materialParts = materialIdentityParts(m_activeDrawCallState.getMaterialData());
+    }
     m_frontendDecision = m_frontendApp.decide(in, camera, &prepared);
     // The first draw of a camera type in this frame sends the camera, ahead of the
     // draw's own commit. The queued state carries the frontend's camera type for the CS thread's parity check
@@ -2201,6 +2288,7 @@ namespace dxvk {
 
   void D3D9Rtx::EndFrame(const Rc<DxvkImage>& targetImage, bool callInjectRtx) {
     const auto currentReflexFrameId = GetReflexFrameId();
+    paired_legacy_draw::clear(m_parent->GetDXVKDevice().ptr());
 
     // Only a presented frame injects, so it sets the scene count that onBeginScene uses as the frame length.
     if (callInjectRtx) {
@@ -2264,6 +2352,7 @@ namespace dxvk {
   }
 
   void D3D9Rtx::onReset() {
+    paired_legacy_draw::clear(m_parent->GetDXVKDevice().ptr());
 #if REMIX_D3D9_FRONTEND
     m_frontendApp.onDeviceReset();
 #endif

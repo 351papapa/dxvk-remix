@@ -18,11 +18,22 @@ layout(binding = 225) StructuredBuffer<float2> interaction;
 #ifdef WATER_GPU_HULL
 layout(binding = 226) StructuredBuffer<float2> hull;
 layout(binding = 227) StructuredBuffer<float4> hullDomain;
+layout(binding = WATER_SURFACE_HULL_CAPS) StructuredBuffer<float> hullCaps;
 float hullHeight(float2 world) {
   float2 g=(world-hullDomain[0].xy)/hullDomain[0].z;
   if(any(g<0)||any(g>=128)) { return 0; }
   int2 c=int2(g);float2 f=frac(g);uint i=c.y*129+c.x;
   return lerp(lerp(hull[i].x,hull[i+1].x,f.x),lerp(hull[i+129].x,hull[i+130].x,f.x),f.y);
+}
+float hullCapWeight(float2 world) {
+  const float4 domain=hullDomain[0];
+  if(domain.w == 0.0f) { return 0.0f; }
+  const float2 g=(world-domain.xy)/domain.z;
+  if(any(g<0)||any(g>=128)) { return 0.0f; }
+  const int2 c=int2(g);
+  const float2 f=frac(g);
+  const uint i=c.y*129+c.x;
+  return lerp(lerp(hullCaps[i],hullCaps[i+1],f.x),lerp(hullCaps[i+129],hullCaps[i+130],f.x),f.y);
 }
 #endif
 
@@ -241,7 +252,11 @@ void main(uint3 tid:SV_DispatchThreadID) {
     float2 origin=float2(input[0],input[1]);
     float coarse=lerp(lerp(coarseHull(cell),coarseHull(cell+int2(1,0)),f.x),
       lerp(coarseHull(cell+int2(0,1)),coarseHull(cell+int2(1,1)),f.x),f.y);
-    if(input[WATER_FINE_WET+id]>0) { v.z+=(hullHeight(v.xy+origin)-coarse)*fade; }
+    if(input[WATER_FINE_WET+id]>0) {
+      v.z+=(hullHeight(v.xy+origin)-coarse)*fade;
+      // The fine mesh resolves hull widths while preserving the coarse seam.
+      if(v.z>0.0f && fade>0.0f) { v.z*=1.0f-hullCapWeight(v.xy+origin)*fade; }
+    }
 #endif
     positions[WATER_COARSE_COUNT+id]=v;
   } else {

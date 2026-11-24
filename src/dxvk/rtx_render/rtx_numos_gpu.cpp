@@ -25,7 +25,8 @@ namespace dxvk {
     constexpr size_t kBufferTailPad = 256;
     constexpr size_t kConstantsRingBytes = 1 << 20;
     constexpr size_t kPlaceholderBufferBytes = 65536;
-    constexpr uint32_t kCloudSceneTlasSlot = 30;
+    // NUMOS binds its cloud lens at slot 30. Keep this in sync with numos_scene_shaders.py.
+    constexpr uint32_t kCloudSceneTlasSlot = 32;
     static_assert(sizeof(numos::AerialPerspectiveLight) == 64, "NUMOS haze light layout changed");
     static_assert(offsetof(numos::AerialPerspectiveLight, influenceRadius) == 12, "NUMOS haze reach offset changed");
     static_assert(offsetof(numos::AerialPerspectiveLight, coneAxis) == 32, "NUMOS haze shaping offset changed");
@@ -409,7 +410,7 @@ namespace dxvk {
         std::memcpy(m_hazeUploadLights.data(), data, size);
         for (numos::AerialPerspectiveLight& light : m_hazeUploadLights) {
           // NUMOS uses a zero axis for unshaped lights, including its lightning flash.
-          if (light.padLight1 == 0.0f && (light.coneAxis.x != 0.0f || light.coneAxis.y != 0.0f || light.coneAxis.z != 0.0f)) {
+          if (light.coneAxis.x != 0.0f || light.coneAxis.y != 0.0f || light.coneAxis.z != 0.0f) {
             light.influenceRadius = NumosHazeLights::cappedReach(light.influenceRadius, m_hazeSpotlightReachWorld);
           }
         }
@@ -561,17 +562,6 @@ namespace dxvk {
       m_shaderLoadFailed = true;
       return nullptr;
     }
-    const auto passId = numos::PassId(pass);
-    if (passId == numos::PassId::cloud_render || passId == numos::PassId::cloud_render_fast ||
-        passId == numos::PassId::cloud_render_reference || passId == numos::PassId::cloud_secondary_lut) {
-      auto airWords = loadSidecarSpirv(info, m_spirvDirectory, ".air.spv");
-      if (!airWords.empty()) {
-        words = std::move(airWords);
-        Logger::info(str::format("NUMOS: finite cloud transport ready for ", info.name));
-      } else {
-        Logger::warn(str::format("NUMOS: missing or stale finite-air sidecar for ", info.name));
-      }
-    }
     if (!m_hazeWords[pass].empty()) {
       words = std::move(m_hazeWords[pass]);
     }
@@ -586,6 +576,7 @@ namespace dxvk {
                               DxvkShaderOptions(), DxvkShaderConstData());
     p.shader->setDebugName(info.name);
     p.shader->generateShaderKey();
+    p.shader->markBackgroundCompile();
     m_device->registerShader(p.shader, true);
     if (numos::PassId(pass) == numos::PassId::cloud_render ||
         numos::PassId(pass) == numos::PassId::cloud_render_fast) {
@@ -626,9 +617,12 @@ namespace dxvk {
     return p.shader;
   }
 
-  void NumosGpu::prewarmShaders() {
+  void NumosGpu::prewarmShaders(numos::PassId cloudRender) {
     for (uint32_t pass = 0; pass < numos::passCount(); ++pass) {
-      if (numos::PassId(pass) != numos::PassId::cloud_render_reference) {
+      const numos::PassId id = numos::PassId(pass);
+      const bool cloudRenderVariant = id == numos::PassId::cloud_render || id == numos::PassId::cloud_render_fast ||
+                                      id == numos::PassId::cloud_render_reference;
+      if (!cloudRenderVariant || id == cloudRender) {
         shaderFor(pass);
       }
     }

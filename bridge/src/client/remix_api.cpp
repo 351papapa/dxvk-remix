@@ -31,11 +31,13 @@
 #include "util_devicecommand.h"
 #include "util_remixapi.h"
 #include <remix/remix_retained_validation.h>
+#include <remix/remix_dof_focus.h>
 #include <remix/remix_game_surface.h>
 #include <remix/remix_local_starbursts.h>
 #include <remix/remix_legacy_surface_validation.h>
 #include "util_remixapi_gpu_instancing.h"
 #include "util_remixapi_light_update.h"
+#include "../../../src/util/util_remix_api_version.h"
 
 using namespace remixapi::util;
 
@@ -52,24 +54,7 @@ bool isRemixApiVersionCompatible(uint64_t appVersion) {
     REMIXAPI_VERSION_MINOR,
     REMIXAPI_VERSION_PATCH);
 
-  // Callers built against the 0.1000.x header of rebased-9-19 and rc1 use the same interface table and structs as
-  // 1.0, so a 1.x client accepts them. Other 0.x lines have other layouts and stay rejected.
-  if (REMIXAPI_VERSION_GET_MAJOR(kCompiledVersion) == 1 &&
-      REMIXAPI_VERSION_GET_MAJOR(appVersion) == 0 &&
-      REMIXAPI_VERSION_GET_MINOR(appVersion) == 1000) {
-    return true;
-  }
-
-  const bool isDevelopment =
-    REMIXAPI_VERSION_GET_MAJOR(appVersion) == 0 &&
-    REMIXAPI_VERSION_GET_MAJOR(kCompiledVersion) == 0;
-
-  if (isDevelopment) {
-    return REMIXAPI_VERSION_GET_MINOR(appVersion) == REMIXAPI_VERSION_GET_MINOR(kCompiledVersion);
-  }
-
-  return REMIXAPI_VERSION_GET_MAJOR(appVersion) == REMIXAPI_VERSION_GET_MAJOR(kCompiledVersion) &&
-         REMIXAPI_VERSION_GET_MINOR(appVersion) <= REMIXAPI_VERSION_GET_MINOR(kCompiledVersion);
+  return remixapi_version::isClientVersionCompatible(appVersion, kCompiledVersion);
 }
 
 }
@@ -367,6 +352,14 @@ remixapi_ErrorCode REMIXAPI_CALL remixapi_CreateMesh(
     if (legacy) {
       message.send_data(static_cast<uint32_t>(legacyBlob.size()), legacyBlob.data());
     }
+    // readInput checked that this extension chain terminates.
+    for (const void* next = getPNext(info); next; next = getPNext(next)) {
+      const auto type = getSType(next);
+      if (type != REMIXAPI_STRUCT_TYPE_MESH_INFO_LEGACY_SURFACE_EXT &&
+          type != REMIXAPI_STRUCT_TYPE_MESH_INFO_LEGACY_SURFACE_V2_EXT) {
+        Logger::warn("[remixapi_CreateMesh] Unknown sType. Skipping.");
+      }
+    }
     sendHandle(message, newHandle);
   }
   if (legacy) {
@@ -599,7 +592,9 @@ remixapi_ErrorCode REMIXAPI_CALL remixapi_DrawInstance(const remixapi_InstanceIn
   return REMIXAPI_ERROR_CODE_SUCCESS;
 }
 
-static void sendLightDefinition(ClientMessage& c, const remixapi_LightInfo& info) {
+// Sends a light description as CreateLight and UpdateLightDefinition take it: the LightInfo, then each forwarded
+// extension after a true Bool, then a false Bool. caller names the API function in the log.
+static void sendLightInfo(ClientMessage& c, const remixapi_LightInfo& info, const char* caller) {
   serializeAndSend<serialize::LightInfo>(c, info);
 
   // For each valid pNext, we will send a true-valued bool to indicate that
@@ -662,7 +657,7 @@ static void sendLightDefinition(ClientMessage& c, const remixapi_LightInfo& info
       }
       default:
       {
-        Logger::warn("[remixapi_CreateLight] Unknown sType. Skipping.");
+        Logger::warn(std::string("[") + caller + "] Unknown sType. Skipping.");
         break;
       }
     }
@@ -678,7 +673,7 @@ remixapi_ErrorCode REMIXAPI_CALL remixapi_CreateLight(
   LightHandle newHandle;
   {
     ClientMessage c(Commands::RemixApi_CreateLight);
-    sendLightDefinition(c, *info);
+    sendLightInfo(c, *info, "remixapi_CreateLight");
     sendHandle(c, newHandle);
   }
   *out_handle = newHandle;
@@ -750,6 +745,30 @@ constexpr bool strings_equal(char const * a, char const * b) {
 }
 
 extern "C" {
+  DLLEXPORT remixapi_ErrorCode REMIXAPI_CALL remixapi_SubmitDofFocus(float x, float y, float z, uint32_t flags) {
+    if (!g_bInterfaceInitialized) {
+      return REMIXAPI_ERROR_CODE_NOT_INITIALIZED;
+    }
+    const dof_focus::Command command { x, y, z, flags };
+    if (!dof_focus::valid(command)) {
+      return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+    }
+    static std::atomic<bool> supported { false };
+    if (!supported.load(std::memory_order_relaxed)) {
+      char reply[2] {};
+      uint32_t size = 0;
+      if (remixapi_GetGameValue(dof_focus::bridgeVersionKey, reply, sizeof(reply), &size) != REMIXAPI_ERROR_CODE_SUCCESS
+          || size != sizeof(reply) || reply[0] != '1' || reply[1] != 0) {
+        return REMIXAPI_ERROR_CODE_INCOMPATIBLE_VERSION;
+      }
+      supported.store(true, std::memory_order_relaxed);
+    }
+
+    ClientMessage message(Commands::RemixApi_SubmitDofFocus);
+    message.send_data(sizeof(command), &command);
+    return REMIXAPI_ERROR_CODE_SUCCESS;
+  }
+
   DLLEXPORT remixapi_ErrorCode REMIXAPI_CALL remixapi_SubmitLocalStarbursts(
     uint32_t version, uint32_t stride, uint32_t count, const void* records) {
     if (!g_bInterfaceInitialized) {
@@ -881,8 +900,8 @@ extern "C" {
       interf.SetConfigVariable = remixapi_SetConfigVariable;
       interf.dxvk_CreateD3D9 = remixapi_dxvk_CreateD3D9;
       interf.dxvk_RegisterD3D9Device = remixapi_dxvk_RegisterD3D9Device;
-      // Persistent-light auto-instancing is forwarded through the ordered IPC stream.
-      // Light updates use the ordered IPC stream; UI state still exposes stubs.
+      // GetUIState and SetUIState are stubs that return safe defaults, so that the slots are not null.
+      // AutoInstancePersistentLights, UpdateLightDefinition, SetGameValue and GetGameValue are forwarded.
       interf.GetUIState                   = remixapi_GetUIState;
       interf.SetUIState                   = remixapi_SetUIState;
       interf.AutoInstancePersistentLights = remixapi_AutoInstancePersistentLights;
@@ -897,7 +916,8 @@ extern "C" {
       // interf.pick_HighlightObjects = remixapi_pick_HighlightObjects;
     }
 
-    *out_result = interf;
+    // Older apps allocate a shorter interface, so only the prefix they know is written.
+    std::memcpy(out_result, &interf, remixapi_version::clientInterfaceSize(info->version));
     remixapi::g_appRemixApiVersion = info->version;
     remixapi::g_bInterfaceInitialized = true;
 
@@ -918,7 +938,9 @@ extern "C" {
     return REMIXAPI_ERROR_CODE_SUCCESS;
   }
 
-  // UI state logs once when its bridge stubs are called.
+  // ---- Remix Plus API entry points ----
+  // They fill slots of remixapi_Interface that the runtime also has (rtx_remix_api.cpp).
+  // A stub logs once, the first time it is called.
 
   DLLEXPORT remixapi_UIState __stdcall remixapi_GetUIState(void) {
     static bool warned = false;
@@ -941,6 +963,7 @@ extern "C" {
     return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
   }
 
+  // Returns without waiting for the server, as the other forwarded calls do.
   DLLEXPORT remixapi_ErrorCode __stdcall remixapi_AutoInstancePersistentLights(void) {
     ASSERT_REMIXAPI_PFN_TYPE(remixapi_AutoInstancePersistentLights);
     if (!remixapi::g_bInterfaceInitialized) {
@@ -953,6 +976,8 @@ extern "C" {
     return REMIXAPI_ERROR_CODE_SUCCESS;
   }
 
+  // Makes the checks the runtime makes before it queues the update, and returns without waiting for the server.
+  // The update applies at the game's next Present.
   DLLEXPORT remixapi_ErrorCode __stdcall remixapi_UpdateLightDefinition(
     remixapi_LightHandle handle,
     const remixapi_LightInfo* info) {
@@ -976,7 +1001,7 @@ extern "C" {
     // reports runtime validation failures without a round trip per light.
     {
       ClientMessage c(Commands::RemixApi_UpdateLightDefinition);
-      sendLightDefinition(c, *info);
+      sendLightInfo(c, *info, "remixapi_UpdateLightDefinition");
       sendHandle(c, LightHandle(handle));
     }
     return REMIXAPI_ERROR_CODE_SUCCESS;

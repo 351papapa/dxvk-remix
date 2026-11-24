@@ -41,6 +41,11 @@ namespace dxvk {
       };
       frame.frustumSource = const_cast<frontend::SceneInterface*>(&scene);
       frame.antiCullingSupported = main.antiCullingSupported;
+      if (frame.adaptiveRetentionScaleSqr && main.valid && main.antiCullingSupported) {
+        frame.cameraPosition = Vector3(main.preciseViewToWorld[3].xyz());
+      } else {
+        frame.adaptiveRetentionScaleSqr = 0.0f;
+      }
       frame.keptCutFrame = main.keptCutFrame;
       return frame;
     }

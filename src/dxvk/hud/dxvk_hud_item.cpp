@@ -885,7 +885,7 @@ namespace dxvk::hud {
                                    "# Buffers:" ,
                                    "# Textures:" ,
                                    "# Active Replacement Textures:",
-                                   "# Resident Instances:" ,
+                                   "# Instances/Surfaces:" ,
                                    "# Surface Materials:" ,
                                    "# Surface Material Extensions:" ,
                                    "# Volume Materials:" ,

@@ -1355,36 +1355,34 @@ vec4 compositeResult(
     const vec3 primaryWeight = primaryHit ? saturate(primaryAttenuation) : vec3(0.0f);
     const vec3 secondaryWeight = secondaryHit ? saturate(secondaryAttenuation) : vec3(0.0f);
 
+    // Apply each segment to the two outputs consecutively so the layer reuses its local-light integral.
+    // The pre-existing layer rides in restPart; the replacement paths start with an empty layer.
+    vec3 primaryLayer = vec3(0.0f);
+    vec3 secondaryLayer = vec3(0.0f);
     if (primaryHit) {
       applyAerialPerspective(pixelCoordinate, false, viewDistance, volumeAttenuation,
         primaryWeight, vec4(0.0f), primaryPart);
+      if (trackSkyLayer) {
+        applyAerialPerspective(pixelCoordinate, false, viewDistance, volumeAttenuation,
+          primaryWeight, vec4(0.0f), primaryLayer);
+      }
     }
     if (secondaryHit) {
       applyAerialPerspective(pixelCoordinate, false, secondaryHitDistance, volumeAttenuation,
         secondaryWeight, vec4(0.0f), secondaryPart);
-    }
-    applyAerialPerspective(pixelCoordinate, false, psrSurfaceDistance, psrSurfaceVolumeAttenuation,
-      saturate(vec3(1.0f) - primaryWeight - secondaryWeight), vec4(0.0f), restPart);
-
-    radianceOutput = primaryPart + secondaryPart + restPart;
-
-    if (trackSkyLayer) {
-      // The layer so far (no clouds are composited over a PSR pixel; foreground is not split there)
-      // is split like the radiance: the whole of it rides in restPart.
-      vec3 primaryLayer = vec3(0.0f);
-      vec3 secondaryLayer = vec3(0.0f);
-      if (primaryHit) {
-        applyAerialPerspective(pixelCoordinate, false, viewDistance, volumeAttenuation,
-          primaryWeight, vec4(0.0f), primaryLayer);
-      }
-      if (secondaryHit) {
+      if (trackSkyLayer) {
         applyAerialPerspective(pixelCoordinate, false, secondaryHitDistance, volumeAttenuation,
           secondaryWeight, vec4(0.0f), secondaryLayer);
       }
+    }
+    applyAerialPerspective(pixelCoordinate, false, psrSurfaceDistance, psrSurfaceVolumeAttenuation,
+      saturate(vec3(1.0f) - primaryWeight - secondaryWeight), vec4(0.0f), restPart);
+    if (trackSkyLayer) {
       applyAerialPerspective(pixelCoordinate, false, psrSurfaceDistance, psrSurfaceVolumeAttenuation,
         saturate(vec3(1.0f) - primaryWeight - secondaryWeight), vec4(0.0f), radianceLayer);
       radianceLayer += primaryLayer + secondaryLayer;
     }
+    radianceOutput = primaryPart + secondaryPart + restPart;
   } else {
     // Applied before the sky so it only affects geometry; the sky already carries its full column.
     // Background radiance already carries foreground transparency from the geometry resolver.

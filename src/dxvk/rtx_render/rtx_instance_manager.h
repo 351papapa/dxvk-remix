@@ -353,6 +353,7 @@ struct IntersectionBillboard {
   bool allowAsIntersectionPrimitive;
   bool isBeam; // if true, the billboard's Y axis is fixed and the billboard is free to rotate around it
   bool isCameraFacing; // if true, the billboard should always orient the normal toward the camera, don't use the transform matrix
+  bool hasMaterialTextureAxes = false; // if true, the shading frame comes from the UV axes, which a material control has scaled, rotated or mirrored
 };
 
 // InstanceManager is responsible for maintaining the active set of scene instances
@@ -375,7 +376,6 @@ public:
     return calculateAlphaState(drawCall, materialData);
   }
 
-  // Return a list of instances currently active in the scene
   // Renderer-created copies bypass BlasEntry::linkInstance. Expired copies leave these maps only after
   // being marked for collection, at which point the acceleration-structure pass ignores them.
   bool hasLiveRendererCopyOf(const BlasEntry& geometry) const {
@@ -387,6 +387,8 @@ public:
     return references(m_persistentViewModelInstances) || references(m_persistentVirtualViewModelInstances) ||
            references(m_persistentPlayerModelClones);
   }
+
+  // Return a list of instances currently active in the scene
   const std::vector<RtInstance*>& getInstanceTable() const { return m_instances; }
 
   // Returns the active number of instances in scene

@@ -518,6 +518,7 @@ void WaterSystem::showImguiSettings() {
     RemixGui::SliderFloat("Interaction strength", &interactionStrengthObject(), 0.0f, 5.0f, "%.2f", flags);
     RemixGui::SliderFloat("Interaction radius", &interactionRadiusObject(), 0.5f, 3.0f, "%.2f", flags);
     RemixGui::Checkbox("GPU boat waves: surface height and normals", &hullWavesObject());
+    RemixGui::Checkbox("Keep wave crests below boat decks", &boatHullWaveCapObject());
     RemixGui::SliderFloat("Boat wave strength", &hullWaveStrengthObject(), 0.f, 3.f);
     RemixGui::Checkbox("GPU local wake flow", &localFlowObject());
     RemixGui::SliderFloat("Boat flow strength", &localFlowStrengthObject(), 0.f, 4.f);
@@ -544,6 +545,7 @@ void WaterSystem::showImguiSettings() {
     RemixGui::SliderFloat("Caustic scale", &causticsScaleObject(), 0.5f, 16.0f, "%.2f", flags);
     RemixGui::SliderFloat("Caustic speed", &causticsSpeedObject(), 0.0f, 3.0f, "%.2f", flags);
     RemixGui::Checkbox("Underwater volumetric lighting", &underwaterEnabledObject());
+    RemixGui::SliderFloat("Underwater sun bloom", &underwaterSunBloomObject(), 0.0f, 8.0f, "%.2f", flags);
     RemixGui::SliderFloat("Underwater caustic shaft contrast", &volumetricCausticsStrengthObject(), 0.0f, 1.0f, "%.2f", flags);
     RemixGui::SliderFloat("Particle scattering fraction", &underwaterScatteringObject(), 0.0f, 1.0f, "%.2f", flags);
     RemixGui::SliderFloat("Additional rain extinction / m", &CameraWaterParticleOptions::underwaterRainParticleExtinctionPerMeterObject(), 0.0f, 1.0f, "%.3f", flags);

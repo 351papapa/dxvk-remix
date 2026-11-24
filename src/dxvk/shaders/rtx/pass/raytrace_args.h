@@ -106,6 +106,18 @@ struct DomeLightArgs {
   uint textureIndex;
 };
 
+struct LightGoboArgs {
+  // The sampler of each wrap mode, indexed by lightGoboWrapClamp to lightGoboWrapExtend.
+  uvec4 samplerIndices;
+  // False when the previous frame's lights may hold gobo texture indices from before a texture cache reset.
+  uint enablePreviousLightGobos;
+  uint animatedLightCount;
+  uint pad0;
+  uint pad1;
+  // The light buffer indices of the animated gobo lights that shorten the volumetric history.
+  uvec4 animatedLightIndices[lightGoboAnimatedLightCapacity / 4];
+};
+
 struct SssArgs {
   uint enableThinOpaque;
   uint enableDiffusionProfile;
@@ -182,6 +194,8 @@ struct RaytraceArgs {
 
   SparseRenderingArgs sparseRenderingArgs;
 
+  LightGoboArgs lightGoboArgs;
+
   // ------------------------- Structs above this line, non structs below this line -----------------------------------
 
   uint frameIdx;
@@ -218,7 +232,9 @@ struct RaytraceArgs {
   // The number of active Ray Portals (Used for Ray Portal sampling). Always <= RAY_PORTAL_MAX_COUNT
   uint8_t numActiveRayPortals;
   float secondarySpecularFireflyFilteringThreshold;
-  uint secondarySignalPadding;
+  // Paths that miss on their first bounce report a large hit distance, which NRD reads as a hit at infinity.
+  // It stays off for other consumers, which read 0 as a miss.
+  uint enableDenoiserMissHitDistance;
 
   // Note: Packed as float16, uses uint16_t due to being shared on C++ side
   uint16_t emissiveBlendOverrideEmissiveIntensity;
@@ -587,6 +603,7 @@ struct RaytraceArgs {
   float waterShoreProbeSpread;
   float waterObjectFadeWidth;
   uint waterShoreThinLayer;
+  float underwaterSunBloom;
 
   // The cheaper rays after the primary hit (rtx.ptPerformance.indirect*), see resolveVertex and
   // evalNEESecondary. secondaryRayFlags holds SECONDARY_RAY_FLAG_*. secondaryRayMaxDistance is floatMax while no
@@ -623,5 +640,6 @@ static_assert(offsetof(RaytraceArgs, cameraWaterSurfaceHeight) == offsetof(Raytr
 static_assert(offsetof(RaytraceArgs, cameraWaterSurfaceValid) == offsetof(RaytraceArgs, cameraWaterSurfaceHeight) + 4);
 static_assert(offsetof(RaytraceArgs, waterShoreFadeEnable) == offsetof(RaytraceArgs, cameraWaterSurfaceValid) + 4);
 static_assert(offsetof(RaytraceArgs, waterShoreThinLayer) == offsetof(RaytraceArgs, waterShoreFadeEnable) + 28);
+static_assert(offsetof(RaytraceArgs, underwaterSunBloom) == offsetof(RaytraceArgs, waterShoreThinLayer) + 4);
 static_assert(sizeof(RaytraceArgs) % 16 == 0, "RaytraceArgs must cover complete constant-buffer rows.");
 #endif

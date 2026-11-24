@@ -46,6 +46,8 @@
 #include "rtx_texture_manager.h"
 
 namespace dxvk {
+  bool keepsOrdinaryAlphaOmmFactor(const RtInstance&, const InstanceManager&,
+                                  const OpacityMicromapManager&, uint32_t after);
 
   namespace {
     bool sameBits(const Matrix4& a, const Matrix4& b) {
@@ -468,14 +470,20 @@ namespace dxvk {
 
   bool RetainedScene::trySetUnusedTextureFactor(uint64_t handle, uint32_t before, uint32_t after) {
     const auto found = m_entries.find(handle);
-    if (found == m_entries.end() || before == after) return false;
+    if (found == m_entries.end()) return false;
+    if (before == after) return false;
     Entry& entry = found->second;
-    if (!entry.frontend || entry.lane != Lane::Direct || !entry.hasDesc || !entry.built || entry.queued ||
-        entry.inLegacy || entry.replacement || entry.stamped || entry.mergedPass ||
-        entry.desc.drawCall.getMaterialData().tFactor != before ||
-        (entry.desc.legacySurface && entry.desc.legacySurface->tFactor != before) ||
-        entry.desc.optionalParticleDesc || entry.desc.materialOverride || !entry.desc.gpuInstancingTransforms.empty() ||
-        (entry.expansion && (!entry.expansion->lightTemplates.empty() || !entry.expansion->graphTemplates.empty()))) return false;
+    if (!entry.frontend || entry.lane != Lane::Direct || !entry.hasDesc || !entry.built || entry.queued)
+      return false;
+    if (entry.inLegacy || entry.replacement || entry.stamped || entry.mergedPass)
+      return false;
+    if (entry.desc.drawCall.getMaterialData().tFactor != before ||
+        (entry.desc.legacySurface && entry.desc.legacySurface->tFactor != before))
+      return false;
+    if (entry.desc.optionalParticleDesc || entry.desc.materialOverride || !entry.desc.gpuInstancingTransforms.empty())
+      return false;
+    if (entry.expansion && (!entry.expansion->lightTemplates.empty() || !entry.expansion->graphTemplates.empty()))
+      return false;
 
     static const bool permitCutout = env::getEnvVar("RTX_VC_TFACTOR_CUTOUT") != "0";
     const uint32_t changed = before ^ after;
@@ -492,6 +500,10 @@ namespace dxvk {
       default: return true;
       }
     };
+    static const bool ordinaryAlphaOmm = env::getEnvVar("RTX_VC_TFACTOR_OMM_ALPHA") != "0";
+
+    const auto* omm = m_scene.getOpacityMicromapManager();
+
     // Validate every drawn USD part before writing any of them. Its material, categories and alpha
     // policy may differ from the host draw's. A real change of cutout coverage takes the full update.
     for (size_t i = 0; i < entry.subs.size(); ++i) {
@@ -502,33 +514,62 @@ namespace dxvk {
       const auto* inst = entry.subs[i].instance;
       if (!inst) continue;
       const auto& s = inst->surface;
-      if (inst->isMarkedForGC() || inst->getSceneOwnedHandle() != handle ||
-          inst->getMaterialType() != MaterialDataType::Opaque || inst->usesUnorderedApproximations() ||
-          inst->getBillboardCount() || s.instancesToObject || s.tFactor != before ||
-          s.alphaState.isDecal || s.alphaState.isParticle || s.alphaState.emissiveBlend ||
-          s.isPlayerModel || s.isAnimatedWater || inst->isAnimated() ||
-          inst->testCategoryFlags(InstanceCategories::WorldUI) || inst->testCategoryFlags(InstanceCategories::Terrain)) return false;
+      if (inst->isMarkedForGC() || inst->getSceneOwnedHandle() != handle)
+        return false;
+      if (inst->getMaterialType() != MaterialDataType::Opaque || inst->usesUnorderedApproximations())
+        return false;
+      if (inst->getBillboardCount() || s.instancesToObject || s.alphaState.isDecal || s.alphaState.isParticle ||
+          s.alphaState.emissiveBlend || s.isPlayerModel || s.isAnimatedWater || inst->isAnimated() ||
+          inst->testCategoryFlags(InstanceCategories::WorldUI) || inst->testCategoryFlags(InstanceCategories::Terrain))
+        return false;
+      if (s.tFactor != before) return false;
       if (!s.alphaState.isFullyOpaque) {
+        // The hardware coverage and key equivalence here do not establish software OMM parity.
+        if (omm && omm->isSoftware()) return false;
         const auto* geo = entry.subs[i].geometry;
-        // checkSharedBlasOmm compares every raw tFactor, even if the cutout shader does not read it.
-        // No other real or renderer-created instance may be using this hardware geometry.
-        if (!permitCutout || !geo || geo->users != 1 || geo->retired || geo->queuedForFree ||
-            inst->isViewModel() || inst->isPlayerModelInstance() || inst->isCreatedByRenderer() ||
+        if (!permitCutout) return false;
+        if (inst->isViewModel() || inst->isPlayerModelInstance() || inst->isCreatedByRenderer())
+          return false;
+        if (ordinaryAlphaOmm && !s.alphaState.isBlendingDisabled && !s.alphaState.invertedBlend &&
+            s.alphaState.blendType == BlendType::kAlpha &&
+            (s.alphaState.alphaTestType == AlphaTestType::kAlways || s.alphaState.alphaTestType == AlphaTestType::kGreater)) {
+          // The legacy eye heuristic also consults raw factor alpha before drawing the surface.
+          if (((before >> 24) == 0xffu) != ((after >> 24) == 0xffu))
+            return false;
+          if ((changed & 0x00ffffffu) && (s.isTextureFactorBlend ||
+              readsFactor(s.textureColorOperation, s.textureColorArg1Source, s.textureColorArg2Source)))
+            return false;
+          if ((changed & 0xff000000u) && readsFactor(s.textureAlphaOperation, s.textureAlphaArg1Source, s.textureAlphaArg2Source))
+            return false;
+
+          if (!geo || geo->retired || geo->queuedForFree || inst->getBlas() != &geo->blas ||
+              !geo->blas.getLinkedInstances().count(const_cast<RtInstance*>(inst)) ||
+              !omm || !keepsOrdinaryAlphaOmmFactor(*inst, m_scene.m_instanceManager, *omm, after))
+            return false;
+          continue;
+        }
+        if (!s.alphaState.isBlendingDisabled || s.alphaState.alphaTestType == AlphaTestType::kAlways)
+          return false;
+        // checkSharedBlasOmm compares every raw tFactor even if the cutout shader ignores it.
+        if (!geo || geo->users != 1 || geo->retired || geo->queuedForFree ||
             inst->getBlas() != &geo->blas || geo->blas.getLinkedInstances().size() != 1 ||
             !geo->blas.getLinkedInstances().count(const_cast<RtInstance*>(inst)) ||
-            m_scene.m_instanceManager.hasLiveRendererCopyOf(geo->blas) ||
-            !OpacityMicromapManager::cutoutFactorKeepsRequest(*inst, changed)) return false;
+            m_scene.m_instanceManager.hasLiveRendererCopyOf(geo->blas))
+          return false;
+        if (!OpacityMicromapManager::cutoutFactorKeepsRequest(*inst, changed))
+          return false;
       }
       if ((changed & 0x00ffffffu) && (s.isTextureFactorBlend ||
-          readsFactor(s.textureColorOperation, s.textureColorArg1Source, s.textureColorArg2Source))) return false;
+          readsFactor(s.textureColorOperation, s.textureColorArg1Source, s.textureColorArg2Source)))
+        return false;
       if ((changed & 0xff000000u) &&
-          readsFactor(s.textureAlphaOperation, s.textureAlphaArg1Source, s.textureAlphaArg2Source)) return false;
+          readsFactor(s.textureAlphaOperation, s.textureAlphaArg1Source, s.textureAlphaArg2Source))
+        return false;
     }
 
     // Preserve the actual game value for surface upload, asset capture and subsequent rebuilds.
     entry.desc.drawCall.modifyMaterialData().tFactor = after;
     if (entry.desc.legacySurface) entry.desc.legacySurface->tFactor = after;
-    auto* omm = m_scene.getOpacityMicromapManager();
     for (const auto& sub : entry.subs) if (auto* inst = sub.instance) {
       inst->surface.tFactor = after;
       // The normal retained settle pass services texture residency, newly eligible instances and
@@ -555,7 +596,7 @@ namespace dxvk {
     }
     for (Submesh& sub : entry.subs) {
       if (sub.instance != nullptr) {
-        sub.instance->surface.textureTransform = textureTransform;
+        sub.instance->surface.setCapturedTextureTransform(textureTransform);
         sub.instance->surface.texgenMode = texgenMode;
       }
     }
@@ -1715,16 +1756,26 @@ namespace dxvk {
       return;
     }
     // As processDrawCallState does after a build or vertex update.
-    if (drawCall.getCategoryFlags().test(InstanceCategories::SmoothNormals)) {
-      m_scene.device()->getCommon()->metaGeometryUtils().dispatchSmoothNormals(ctx, drawCall.getGeometryData(), blas.modifiedGeometryData);
+    RtxGeometryUtils& geometryUtils = m_scene.device()->getCommon()->metaGeometryUtils();
+    const RasterGeometry& input = drawCall.getGeometryData();
+    const bool smoothNormals = drawCall.getCategoryFlags().test(InstanceCategories::SmoothNormals);
+    const bool skinning = drawCall.getSkinningState().numBones > 0 && input.numBonesPerVertex > 0;
+    // Skinning rewrites every normal, so the smooth normals of skinned geometry are generated after it, from the pose.
+    const bool skinnedSmoothNormals = smoothNormals && skinning && input.blendWeightBuffer.defined();
+    if (smoothNormals && !skinnedSmoothNormals) {
+      geometryUtils.dispatchSmoothNormals(ctx, input, blas.modifiedGeometryData);
       blas.modifiedGeometryData.smoothNormalsApplied = true;
       m_scene.syncLinkedInstances(&blas);
       blas.frameLastUpdated = blas.frameLastTouched;
       m_scene.m_instanceManager.notifySceneChanged();
     }
-    if (drawCall.getSkinningState().numBones > 0 && drawCall.getGeometryData().numBonesPerVertex > 0) {
-      RtxGeometryUtils& geometryUtils = m_scene.device()->getCommon()->metaGeometryUtils();
+    if (skinning) {
       geometryUtils.dispatchSkinning(drawCall, blas.modifiedGeometryData);
+      if (skinnedSmoothNormals) {
+        geometryUtils.dispatchSkinnedSmoothNormals(input, blas.modifiedGeometryData);
+        blas.modifiedGeometryData.smoothNormalsApplied = true;
+        m_scene.syncLinkedInstances(&blas);
+      }
       blas.skinnedPose = drawCall.getSkinningState().boneHash;
       blas.skinnedBatch = geometryUtils.pendingSkinningBatch();
       blas.frameLastUpdated = blas.frameLastTouched;

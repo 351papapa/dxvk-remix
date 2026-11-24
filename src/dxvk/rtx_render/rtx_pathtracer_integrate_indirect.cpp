@@ -27,31 +27,6 @@
 #include "rtx_shader_manager.h"
 // Surface wetness is selected independently of the pass feature matrix.
 #include "rtx_wetness_shaders.h"
-#include <rtx_shaders/integrate_indirect_rayquery_wboit_lean_wetness.h>
-#include <rtx_shaders/integrate_indirect_sharc_query_closesthit_wboit_leanls_wetness.h>
-#include <rtx_shaders/integrate_indirect_sharc_query_rayquery_wetness.h>
-#include <rtx_shaders/integrate_indirect_sharc_query_rayquery_wboit_wetness.h>
-#include <rtx_shaders/integrate_indirect_sharc_query_rayquery_wboit_leanls_wetness.h>
-#include <rtx_shaders/integrate_indirect_sharc_query_ser_wboit_leanls_wetness.h>
-#include <rtx_shaders/integrate_indirect_sharc_query_wboit_leanls_wetness.h>
-#include <rtx_shaders/integrate_indirect_sharc_update4_closesthit_wboit_leanls_df_wetness.h>
-#include <rtx_shaders/integrate_indirect_sharc_update4_rayquery_wetness.h>
-#include <rtx_shaders/integrate_indirect_sharc_update4_rayquery_wboit_wetness.h>
-#include <rtx_shaders/integrate_indirect_sharc_update4_rayquery_wboit_df_wetness.h>
-#include <rtx_shaders/integrate_indirect_sharc_update4_rayquery_wboit_leanls_wetness.h>
-#include <rtx_shaders/integrate_indirect_sharc_update4_rayquery_wboit_leanls_df_wetness.h>
-#include <rtx_shaders/integrate_indirect_sharc_update4_ser_wboit_leanls_df_wetness.h>
-#include <rtx_shaders/integrate_indirect_sharc_update4_wboit_leanls_wetness.h>
-#include <rtx_shaders/integrate_indirect_sharc_update4_wboit_leanls_df_wetness.h>
-#include <rtx_shaders/integrate_indirect_sharc_update8_closesthit_wboit_leanls_df_wetness.h>
-#include <rtx_shaders/integrate_indirect_sharc_update8_rayquery_wetness.h>
-#include <rtx_shaders/integrate_indirect_sharc_update8_rayquery_wboit_wetness.h>
-#include <rtx_shaders/integrate_indirect_sharc_update8_rayquery_wboit_df_wetness.h>
-#include <rtx_shaders/integrate_indirect_sharc_update8_rayquery_wboit_leanls_wetness.h>
-#include <rtx_shaders/integrate_indirect_sharc_update8_rayquery_wboit_leanls_df_wetness.h>
-#include <rtx_shaders/integrate_indirect_sharc_update8_ser_wboit_leanls_df_wetness.h>
-#include <rtx_shaders/integrate_indirect_sharc_update8_wboit_leanls_wetness.h>
-#include <rtx_shaders/integrate_indirect_sharc_update8_wboit_leanls_df_wetness.h>
 #include <rtx_shaders/integrate_indirect_material_opaque_translucent_closestHit_wetness.h>
 #include <rtx_shaders/integrate_indirect_material_opaque_translucent_closestHit_wboit_wetness.h>
 #include <rtx_shaders/integrate_indirect_material_rayportal_closestHit_wetness.h>
@@ -398,33 +373,6 @@
 #define RTX_WETNESS_SHADER_integrate_nee_restir_gi_leanpom integrate_nee_restir_gi_leanpom_wetness
 #define RTX_WETNESS_SHADER_integrate_nee_restir_gi_slim integrate_nee_restir_gi_slim_wetness
 #define RTX_WETNESS_SHADER_visualize_nee visualize_nee_wetness
-
-// Performance mode and compute SHARC variants.
-#define RTX_WETNESS_SHADER_integrate_indirect_rayquery_wboit_lean integrate_indirect_rayquery_wboit_lean_wetness
-#define RTX_WETNESS_SHADER_integrate_indirect_sharc_query_closesthit_wboit_leanls integrate_indirect_sharc_query_closesthit_wboit_leanls_wetness
-#define RTX_WETNESS_SHADER_integrate_indirect_sharc_query_rayquery integrate_indirect_sharc_query_rayquery_wetness
-#define RTX_WETNESS_SHADER_integrate_indirect_sharc_query_rayquery_wboit integrate_indirect_sharc_query_rayquery_wboit_wetness
-#define RTX_WETNESS_SHADER_integrate_indirect_sharc_query_rayquery_wboit_leanls integrate_indirect_sharc_query_rayquery_wboit_leanls_wetness
-#define RTX_WETNESS_SHADER_integrate_indirect_sharc_query_ser_wboit_leanls integrate_indirect_sharc_query_ser_wboit_leanls_wetness
-#define RTX_WETNESS_SHADER_integrate_indirect_sharc_query_wboit_leanls integrate_indirect_sharc_query_wboit_leanls_wetness
-#define RTX_WETNESS_SHADER_integrate_indirect_sharc_update4_closesthit_wboit_leanls_df integrate_indirect_sharc_update4_closesthit_wboit_leanls_df_wetness
-#define RTX_WETNESS_SHADER_integrate_indirect_sharc_update4_rayquery integrate_indirect_sharc_update4_rayquery_wetness
-#define RTX_WETNESS_SHADER_integrate_indirect_sharc_update4_rayquery_wboit integrate_indirect_sharc_update4_rayquery_wboit_wetness
-#define RTX_WETNESS_SHADER_integrate_indirect_sharc_update4_rayquery_wboit_df integrate_indirect_sharc_update4_rayquery_wboit_df_wetness
-#define RTX_WETNESS_SHADER_integrate_indirect_sharc_update4_rayquery_wboit_leanls integrate_indirect_sharc_update4_rayquery_wboit_leanls_wetness
-#define RTX_WETNESS_SHADER_integrate_indirect_sharc_update4_rayquery_wboit_leanls_df integrate_indirect_sharc_update4_rayquery_wboit_leanls_df_wetness
-#define RTX_WETNESS_SHADER_integrate_indirect_sharc_update4_ser_wboit_leanls_df integrate_indirect_sharc_update4_ser_wboit_leanls_df_wetness
-#define RTX_WETNESS_SHADER_integrate_indirect_sharc_update4_wboit_leanls integrate_indirect_sharc_update4_wboit_leanls_wetness
-#define RTX_WETNESS_SHADER_integrate_indirect_sharc_update4_wboit_leanls_df integrate_indirect_sharc_update4_wboit_leanls_df_wetness
-#define RTX_WETNESS_SHADER_integrate_indirect_sharc_update8_closesthit_wboit_leanls_df integrate_indirect_sharc_update8_closesthit_wboit_leanls_df_wetness
-#define RTX_WETNESS_SHADER_integrate_indirect_sharc_update8_rayquery integrate_indirect_sharc_update8_rayquery_wetness
-#define RTX_WETNESS_SHADER_integrate_indirect_sharc_update8_rayquery_wboit integrate_indirect_sharc_update8_rayquery_wboit_wetness
-#define RTX_WETNESS_SHADER_integrate_indirect_sharc_update8_rayquery_wboit_df integrate_indirect_sharc_update8_rayquery_wboit_df_wetness
-#define RTX_WETNESS_SHADER_integrate_indirect_sharc_update8_rayquery_wboit_leanls integrate_indirect_sharc_update8_rayquery_wboit_leanls_wetness
-#define RTX_WETNESS_SHADER_integrate_indirect_sharc_update8_rayquery_wboit_leanls_df integrate_indirect_sharc_update8_rayquery_wboit_leanls_df_wetness
-#define RTX_WETNESS_SHADER_integrate_indirect_sharc_update8_ser_wboit_leanls_df integrate_indirect_sharc_update8_ser_wboit_leanls_df_wetness
-#define RTX_WETNESS_SHADER_integrate_indirect_sharc_update8_wboit_leanls integrate_indirect_sharc_update8_wboit_leanls_wetness
-#define RTX_WETNESS_SHADER_integrate_indirect_sharc_update8_wboit_leanls_df integrate_indirect_sharc_update8_wboit_leanls_df_wetness
 
 #include "rtx_context.h"
 #include "rtx_fork_frame_features.h"
@@ -1288,8 +1236,8 @@ namespace dxvk {
         break;
       case SlimLevel::LeanLightSampler:
         shaders.addGeneralShader(depth4
-          ? GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_RAYGEN_BIT_KHR, IntegrateIndirectSharcUpdateDeferredShader, integrate_indirect_sharc_update4_wboit_leanls_df)
-          : GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_RAYGEN_BIT_KHR, IntegrateIndirectSharcUpdateDeferredShader, integrate_indirect_sharc_update8_wboit_leanls_df));
+          ? GET_SHADER_VARIANT(VK_SHADER_STAGE_RAYGEN_BIT_KHR, IntegrateIndirectSharcUpdateDeferredShader, integrate_indirect_sharc_update4_wboit_leanls_df)
+          : GET_SHADER_VARIANT(VK_SHADER_STAGE_RAYGEN_BIT_KHR, IntegrateIndirectSharcUpdateDeferredShader, integrate_indirect_sharc_update8_wboit_leanls_df));
         break;
       }
     } else if (slimLevel == SlimLevel::SlimPom || slimLevel == SlimLevel::LeanPom) {
@@ -1305,8 +1253,8 @@ namespace dxvk {
     } else if (slimLevel == SlimLevel::LeanLightSampler) {
       // Lean with the light sampler kept (WBOIT, no OMM 2-state; see selectSharcSlimLevel).
       shaders.addGeneralShader(depth4
-        ? GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_RAYGEN_BIT_KHR, IntegrateIndirectSharcUpdateShader, integrate_indirect_sharc_update4_wboit_leanls)
-        : GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_RAYGEN_BIT_KHR, IntegrateIndirectSharcUpdateShader, integrate_indirect_sharc_update8_wboit_leanls));
+        ? GET_SHADER_VARIANT(VK_SHADER_STAGE_RAYGEN_BIT_KHR, IntegrateIndirectSharcUpdateShader, integrate_indirect_sharc_update4_wboit_leanls)
+        : GET_SHADER_VARIANT(VK_SHADER_STAGE_RAYGEN_BIT_KHR, IntegrateIndirectSharcUpdateShader, integrate_indirect_sharc_update8_wboit_leanls));
     } else if (slimLevel != SlimLevel::Full) {
       // The slim levels (WBOIT, no OMM 2-state; see selectSharcSlimLevel).
       const bool lean = slimLevel == SlimLevel::Lean;
@@ -1351,7 +1299,7 @@ namespace dxvk {
   bool DxvkPathtracerIntegrateIndirect::sharcUpdateSerPossible(const bool serEnabled, const bool ommEnabled, const bool wboitEnabled,
                                                                const bool includePortals) {
     // The TraceRay + SER update variants exist for the deferred flush (WBOIT, no OMM 2-state) without
-    // portals; the caller also needs a Full / Slim / Lean level on a frame without POM and the deferred-flush buffer.
+    // portals; the caller also needs a Full / Slim / Lean level that allows it (see the update dispatch) and the deferred-flush buffer.
     // The SER update is used wherever these hold.
     return serEnabled && !includePortals && sharcDeferredFlushPossible(ommEnabled, wboitEnabled);
   }
@@ -1371,35 +1319,35 @@ namespace dxvk {
     if (slimLevel == SlimLevel::LeanLightSampler) {
       if (deferredFlush) {
         return depth4
-          ? GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateIndirectSharcUpdateDeferredShader, integrate_indirect_sharc_update4_rayquery_wboit_leanls_df)
-          : GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateIndirectSharcUpdateDeferredShader, integrate_indirect_sharc_update8_rayquery_wboit_leanls_df);
+          ? GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateIndirectSharcUpdateDeferredShader, integrate_indirect_sharc_update4_rayquery_wboit_leanls_df)
+          : GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateIndirectSharcUpdateDeferredShader, integrate_indirect_sharc_update8_rayquery_wboit_leanls_df);
       }
       return depth4
-        ? GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateIndirectSharcUpdateShader, integrate_indirect_sharc_update4_rayquery_wboit_leanls)
-        : GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateIndirectSharcUpdateShader, integrate_indirect_sharc_update8_rayquery_wboit_leanls);
+        ? GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateIndirectSharcUpdateShader, integrate_indirect_sharc_update4_rayquery_wboit_leanls)
+        : GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateIndirectSharcUpdateShader, integrate_indirect_sharc_update8_rayquery_wboit_leanls);
     }
     if (deferredFlush) {
       return depth4
-        ? GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateIndirectSharcUpdateDeferredShader, integrate_indirect_sharc_update4_rayquery_wboit_df)
-        : GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateIndirectSharcUpdateDeferredShader, integrate_indirect_sharc_update8_rayquery_wboit_df);
+        ? GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateIndirectSharcUpdateDeferredShader, integrate_indirect_sharc_update4_rayquery_wboit_df)
+        : GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateIndirectSharcUpdateDeferredShader, integrate_indirect_sharc_update8_rayquery_wboit_df);
     }
     if (depth4) {
       return wboitEnabled
-        ? GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateIndirectSharcUpdateShader, integrate_indirect_sharc_update4_rayquery_wboit)
-        : GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateIndirectSharcUpdateShader, integrate_indirect_sharc_update4_rayquery);
+        ? GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateIndirectSharcUpdateShader, integrate_indirect_sharc_update4_rayquery_wboit)
+        : GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateIndirectSharcUpdateShader, integrate_indirect_sharc_update4_rayquery);
     }
     return wboitEnabled
-      ? GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateIndirectSharcUpdateShader, integrate_indirect_sharc_update8_rayquery_wboit)
-      : GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateIndirectSharcUpdateShader, integrate_indirect_sharc_update8_rayquery);
+      ? GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateIndirectSharcUpdateShader, integrate_indirect_sharc_update8_rayquery_wboit)
+      : GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateIndirectSharcUpdateShader, integrate_indirect_sharc_update8_rayquery);
   }
 
   Rc<DxvkShader> DxvkPathtracerIntegrateIndirect::getSharcQueryComputeShader(const bool wboitEnabled, const SlimLevel slimLevel) {
     if (slimLevel == SlimLevel::LeanLightSampler) {
-      return GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateIndirectSharcQueryShader, integrate_indirect_sharc_query_rayquery_wboit_leanls);
+      return GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateIndirectSharcQueryShader, integrate_indirect_sharc_query_rayquery_wboit_leanls);
     }
     return wboitEnabled
-      ? GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateIndirectSharcQueryShader, integrate_indirect_sharc_query_rayquery_wboit)
-      : GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateIndirectSharcQueryShader, integrate_indirect_sharc_query_rayquery);
+      ? GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateIndirectSharcQueryShader, integrate_indirect_sharc_query_rayquery_wboit)
+      : GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateIndirectSharcQueryShader, integrate_indirect_sharc_query_rayquery);
   }
 
   DxvkRaytracingPipelineShaders DxvkPathtracerIntegrateIndirect::getSharcUpdateSerPipelineShaders(
@@ -1412,7 +1360,7 @@ namespace dxvk {
     const bool slim = slimLevel == SlimLevel::Slim;
     if (depth4) {
       shaders.addGeneralShader(leanLightSampler
-        ? GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_RAYGEN_BIT_KHR, IntegrateIndirectSharcUpdateDeferredShader, integrate_indirect_sharc_update4_ser_wboit_leanls_df)
+        ? GET_SHADER_VARIANT(VK_SHADER_STAGE_RAYGEN_BIT_KHR, IntegrateIndirectSharcUpdateDeferredShader, integrate_indirect_sharc_update4_ser_wboit_leanls_df)
         : lean
         ? GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_RAYGEN_BIT_KHR, IntegrateIndirectSharcUpdateDeferredShader, integrate_indirect_sharc_update4_ser_wboit_lean_df)
         : slim
@@ -1420,7 +1368,7 @@ namespace dxvk {
         : GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_RAYGEN_BIT_KHR, IntegrateIndirectSharcUpdateDeferredShader, integrate_indirect_sharc_update4_ser_wboit_df));
       shaders.addGeneralShader(GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_MISS_BIT_KHR, IntegrateIndirectMissShader, integrate_indirect_sharc_update4_miss_wboit_df));
       shaders.addHitGroup(leanLightSampler
-        ? GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR, IntegrateIndirectClosestHitShader, integrate_indirect_sharc_update4_closesthit_wboit_leanls_df)
+        ? GET_SHADER_VARIANT(VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR, IntegrateIndirectClosestHitShader, integrate_indirect_sharc_update4_closesthit_wboit_leanls_df)
         : lean
         ? GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR, IntegrateIndirectClosestHitShader, integrate_indirect_sharc_update4_closesthit_wboit_lean_df)
         : slim
@@ -1428,7 +1376,7 @@ namespace dxvk {
         : GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR, IntegrateIndirectClosestHitShader, integrate_indirect_sharc_update4_closesthit_wboit_df), nullptr, nullptr);
     } else {
       shaders.addGeneralShader(leanLightSampler
-        ? GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_RAYGEN_BIT_KHR, IntegrateIndirectSharcUpdateDeferredShader, integrate_indirect_sharc_update8_ser_wboit_leanls_df)
+        ? GET_SHADER_VARIANT(VK_SHADER_STAGE_RAYGEN_BIT_KHR, IntegrateIndirectSharcUpdateDeferredShader, integrate_indirect_sharc_update8_ser_wboit_leanls_df)
         : lean
         ? GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_RAYGEN_BIT_KHR, IntegrateIndirectSharcUpdateDeferredShader, integrate_indirect_sharc_update8_ser_wboit_lean_df)
         : slim
@@ -1436,7 +1384,7 @@ namespace dxvk {
         : GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_RAYGEN_BIT_KHR, IntegrateIndirectSharcUpdateDeferredShader, integrate_indirect_sharc_update8_ser_wboit_df));
       shaders.addGeneralShader(GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_MISS_BIT_KHR, IntegrateIndirectMissShader, integrate_indirect_sharc_update8_miss_wboit_df));
       shaders.addHitGroup(leanLightSampler
-        ? GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR, IntegrateIndirectClosestHitShader, integrate_indirect_sharc_update8_closesthit_wboit_leanls_df)
+        ? GET_SHADER_VARIANT(VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR, IntegrateIndirectClosestHitShader, integrate_indirect_sharc_update8_closesthit_wboit_leanls_df)
         : lean
         ? GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR, IntegrateIndirectClosestHitShader, integrate_indirect_sharc_update8_closesthit_wboit_lean_df)
         : slim
@@ -1830,8 +1778,8 @@ namespace dxvk {
       const bool leanLightSampler = slimLevel == SlimLevel::LeanLightSampler;
       if (leanLightSampler) {
         shaders.addGeneralShader(serEnabled
-          ? GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_RAYGEN_BIT_KHR, IntegrateIndirectSharcQueryShader, integrate_indirect_sharc_query_ser_wboit_leanls)
-          : GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_RAYGEN_BIT_KHR, IntegrateIndirectSharcQueryShader, integrate_indirect_sharc_query_wboit_leanls));
+          ? GET_SHADER_VARIANT(VK_SHADER_STAGE_RAYGEN_BIT_KHR, IntegrateIndirectSharcQueryShader, integrate_indirect_sharc_query_ser_wboit_leanls)
+          : GET_SHADER_VARIANT(VK_SHADER_STAGE_RAYGEN_BIT_KHR, IntegrateIndirectSharcQueryShader, integrate_indirect_sharc_query_wboit_leanls));
       } else if (slimLevelKeepsPom(slimLevel)) {
         // rtx.integrateIndirect.slimKeepPom: the TraceRay raygen holds no slim feature besides POM, so the base one.
         shaders.addGeneralShader(serEnabled
@@ -1849,7 +1797,7 @@ namespace dxvk {
       shaders.addGeneralShader(GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_MISS_BIT_KHR, IntegrateIndirectMissShader, integrate_indirect_sharc_query_miss_wboit));
       // The hit shader carries POM only while pomEnabled (POM on and rtx.displacement.enableIndirectHit), as for Full.
       if (leanLightSampler) {
-        shaders.addHitGroup(GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR, IntegrateIndirectClosestHitShader, integrate_indirect_sharc_query_closesthit_wboit_leanls), nullptr, nullptr);
+        shaders.addHitGroup(GET_SHADER_VARIANT(VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR, IntegrateIndirectClosestHitShader, integrate_indirect_sharc_query_closesthit_wboit_leanls), nullptr, nullptr);
       } else if (slimLevelKeepsPom(slimLevel) && pomEnabled) {
         shaders.addHitGroup(lean
           ? GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR, IntegrateIndirectClosestHitShader, integrate_indirect_sharc_query_closesthit_pom_wboit_lean)
@@ -2769,7 +2717,7 @@ namespace dxvk {
     // LeanLightSampler: the plain kernel without the NEE cache, with WBOIT (selectNonSharcComputeSlimLevel).
     if (slimLevel == SlimLevel::LeanLightSampler) {
       assert(!useNeeCache && !nrcEnabled && wboitEnabled);
-      return GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateIndirectRayGenShader, integrate_indirect_rayquery_wboit_lean);
+      return GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateIndirectRayGenShader, integrate_indirect_rayquery_wboit_lean);
     }
     if (wboitEnabled) {
       if (nrcEnabled) {

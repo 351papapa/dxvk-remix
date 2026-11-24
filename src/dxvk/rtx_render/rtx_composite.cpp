@@ -21,7 +21,6 @@
 */
 #include "rtx_pre_exposure.h"
 #include "rtx_composite.h"
-#include "../../util/util_env.h"
 #include "dxvk_device.h"
 #include "rtx/pass/composite/composite_binding_indices.h"
 #include "rtx/pass/composite/composite_args.h"
@@ -547,6 +546,8 @@ namespace dxvk {
     compositeArgs.secondaryCombinedDenoiser = !useDenoisedInputs ? DENOISER_MODE_OFF :
       rtOutput.m_raytraceArgs.secondaryCombinedNrd.isReblurEnabled ? DENOISER_MODE_REBLUR : DENOISER_MODE_RELAX;
 
+    compositeArgs.denoiserToFrame = 1.0f / primaryDirectNrdArgs.frameToDenoiser;
+
     compositeArgs.debugViewIdx = rtOutput.m_raytraceArgs.debugView;
 
     compositeArgs.compositePrimaryDirectDiffuse = compositePrimaryDirectDiffuse();
@@ -606,10 +607,10 @@ namespace dxvk {
       const float magnitude = skyLook.starMagnitudeLimit;
       // NUMOS stores V-band flux relative to the Sun, multiplied by 1e10.
       compositeArgs.nightStarMinFlux = magnitude >= 7.5f ? 0.0f : std::pow(10.0f, -0.4f * (magnitude + 26.74f)) * 1e10f;
+      // The weather blend resolves the catalogue and procedural contributions independently.
       compositeArgs.nightMilkyWayBrightness = skyLook.catalogueMilkyWayGain;
       compositeArgs.nightSkyBackground = skyLook.nightSkyColor *
         (skyLook.nightSkyBrightness * PreExposure::get());
-      compositeArgs.legacyMilkyWay = skyLook.legacyMilkyWay && skyLook.catalogueMilkyWayGain == 0.0f;
       if (skyLook.legacyMilkyWayGain > 0.0f) {
         compositeArgs.legacyMilkyWayBrightness = skyLook.legacyMilkyWayGain * PreExposure::get();
         compositeArgs.legacyMilkyWayOuterColor = skyLook.legacyMilkyWayOuterColor;
@@ -636,20 +637,7 @@ namespace dxvk {
     {
       ScopedGpuProfileZone(ctx, "Composition");
       ctx->setFramePassStage(RtxFramePassStage::Composition);
-      Rc<DxvkShader> compositeShader = getCompositeShader(compositeArgs.skyProviderActive != 0, nightAppearance);
-      ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, compositeShader);
-      static const bool traceAirlight = env::getEnvVar("RTX_VC_RAIN_AIRLIGHT_BIND") == "1";
-      if (traceAirlight) {
-        static thread_local const DxvkShader* previous = nullptr;
-        static thread_local uint32_t last = 0;
-        const auto frame = ctx->getDevice()->getCurrentFrameId();
-        if (previous != compositeShader.ptr() || frame - last >= 120u) {
-          previous = compositeShader.ptr();
-          last = frame;
-          Logger::info(str::format("[RainAirlightBind] frame=", frame, " shader=", compositeShader->debugName(),
-            " key=", compositeShader->getShaderKey().toString(), " biasMask=", unsigned(compositeArgs.skyWriteBiasMask)));
-        }
-      }
+      ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, getCompositeShader(compositeArgs.skyProviderActive != 0, nightAppearance));
       ctx->dispatch(workgroups.width, workgroups.height, workgroups.depth);
     }
 

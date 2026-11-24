@@ -391,6 +391,8 @@ RAB_Surface RAB_GetGBufferSurface(ivec2 pixel, bool previousFrame)
 
   const uint subsurfaceMaterialIndex = getSubsurfaceMaterialIndex(surfaceMaterials[primarySurfaceIndex], samplerIndex);
   surface.opaqueSurfaceMaterialInteraction.subsurfaceMaterialInteraction = subSurfaceMaterialReadHelper(SharedSubsurfaceData[pixel], SharedSubsurfaceDiffusionProfileData[pixel]);
+  // The G-buffer has no clear coat values, so they come from the material.
+  opaqueSurfaceMaterialInteractionLoadClearCoat(surface.opaqueSurfaceMaterialInteraction, primarySurfaceIndex);
 
   GeometryFlags geometryFlags = geometryFlagsReadFromGBuffer(pixel, SharedFlags);
   surface.portalSpace = geometryFlags.portalSpace;
@@ -680,9 +682,19 @@ MemoryPolymorphicLight RAB_GetMemoryPolymorphicLight(uint lightID, bool usePrevi
 {
   MemoryPolymorphicLight memoryPolymorphicLight;
   if (usePreviousLights)
+  {
     memoryPolymorphicLight = previousLights[lightID];
+
+    // Note: The previous frame's gobo texture indices are invalid after a texture cache reset, so the gobo is dropped.
+    if (!cb.lightGoboArgs.enablePreviousLightGobos)
+    {
+      memoryPolymorphicLight.data3.w &= ~lightFlagGobo;
+    }
+  }
   else
+  {
     memoryPolymorphicLight = lights[lightID];
+  }
 
   return memoryPolymorphicLight;
 }

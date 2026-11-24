@@ -25,6 +25,7 @@
 #include "util_remixapi_light_update.h"
 #include "util_remixapi_retained_error.h"
 #include "util_remixapi_retained_interface_cache.h"
+#include <remix/remix_dof_focus.h>
 #include <remix/remix_game_surface.h>
 #include <remix/remix_legacy_surface_validation.h>
 #include <windows.h>
@@ -227,6 +228,97 @@ static void deserializeFromQueue(SerializableT& serializableT) {
   dslz.deserialize();
   serializableT = std::move(dslz);
 }
+
+// The extensions of one light call, kept here until the call returns.
+struct LightExtensions {
+  serialize::LightInfoSphere sphere;
+  serialize::LightInfoRect rect;
+  serialize::LightInfoDisk disk;
+  serialize::LightInfoCylinder cylinder;
+  serialize::LightInfoDistant distant;
+  serialize::LightInfoDome dome;
+  serialize::LightInfoUSD usd;
+};
+
+// Reads a light description as the client sends it for CreateLight and UpdateLightDefinition: the LightInfo, then
+// each extension after a true Bool, then a false Bool. The extensions are chained into lightInfo from exts.
+void pullLightInfo(const char* command, serialize::LightInfo& lightInfo, LightExtensions& exts) {
+  const auto lightSType = remixapi::pullSType();
+  assert(lightSType == REMIXAPI_STRUCT_TYPE_LIGHT_INFO);
+  (void) lightSType;
+  deserializeFromQueue(lightInfo);
+  lightInfo.pNext = nullptr;
+
+  bool bLightExtExists = remixapi::pullBool();
+  auto* pInfoProto = &getInfoProto(lightInfo);
+  while(bLightExtExists) {
+    const auto extSType = remixapi::pullSType();
+    switch (extSType) {
+      case REMIXAPI_STRUCT_TYPE_LIGHT_INFO_SPHERE_EXT:
+      {
+        assert(!exts.sphere.pNext);
+        deserializeFromQueue(exts.sphere);
+        pInfoProto->pNext = &(exts.sphere);
+        pInfoProto = &getInfoProto(exts.sphere);
+        break;
+      }
+      case REMIXAPI_STRUCT_TYPE_LIGHT_INFO_RECT_EXT:
+      {
+        assert(!exts.rect.pNext);
+        deserializeFromQueue(exts.rect);
+        pInfoProto->pNext = &(exts.rect);
+        pInfoProto = &getInfoProto(exts.rect);
+        break;
+      }
+      case REMIXAPI_STRUCT_TYPE_LIGHT_INFO_DISK_EXT:
+      {
+        assert(!exts.disk.pNext);
+        deserializeFromQueue(exts.disk);
+        pInfoProto->pNext = &(exts.disk);
+        pInfoProto = &getInfoProto(exts.disk);
+        break;
+      }
+      case REMIXAPI_STRUCT_TYPE_LIGHT_INFO_CYLINDER_EXT:
+      {
+        assert(!exts.cylinder.pNext);
+        deserializeFromQueue(exts.cylinder);
+        pInfoProto->pNext = &(exts.cylinder);
+        pInfoProto = &getInfoProto(exts.cylinder);
+        break;
+      }
+      case REMIXAPI_STRUCT_TYPE_LIGHT_INFO_DISTANT_EXT:
+      {
+        assert(!exts.distant.pNext);
+        deserializeFromQueue(exts.distant);
+        pInfoProto->pNext = &(exts.distant);
+        pInfoProto = &getInfoProto(exts.distant);
+        break;
+      }
+      case REMIXAPI_STRUCT_TYPE_LIGHT_INFO_DOME_EXT:
+      {
+        assert(!exts.dome.pNext);
+        deserializeFromQueue(exts.dome);
+        pInfoProto->pNext = &(exts.dome);
+        pInfoProto = &getInfoProto(exts.dome);
+        break;
+      }
+      case REMIXAPI_STRUCT_TYPE_LIGHT_INFO_USD_EXT:
+      {
+        assert(!exts.usd.pNext);
+        deserializeFromQueue(exts.usd);
+        pInfoProto->pNext = &(exts.usd);
+        pInfoProto = &getInfoProto(exts.usd);
+        break;
+      }
+      default:
+      {
+        Logger::warn(std::string("[") + command + "] Unknown sType. Skipping.");
+        break;
+      }
+    }
+    bLightExtExists = remixapi::pullBool();
+  }
+}
 }
 
 static inline void safeDestroy(IUnknown* obj, uint32_t x86handle) {
@@ -400,6 +492,8 @@ void ProcessDeviceCommandQueue() {
   remixapi_ErrorCode lightUpdateError = REMIXAPI_ERROR_CODE_SUCCESS;
   remixapi::retained::InterfaceCache retainedInterfaces;
   std::vector<uint64_t> retainedVisibilityIds;
+  const auto submitDofFocus = ghModule ? reinterpret_cast<PFN_remixapi_SubmitDofFocus>(
+    GetProcAddress(ghModule, REMIXAPI_SUBMIT_DOF_FOCUS_NAME)) : nullptr;
   const auto submitStarbursts = ghModule ? reinterpret_cast<PFN_remixapi_SubmitLocalStarbursts>(
     GetProcAddress(ghModule, REMIXAPI_SUBMIT_LOCAL_STARBURSTS_NAME)) : nullptr;
 
@@ -1252,7 +1346,16 @@ void ProcessDeviceCommandQueue() {
       case IDirect3DDevice9Ex_GetTransform:
         break;
       case IDirect3DDevice9Ex_MultiplyTransform:
+      {
+        GET_RES(pD3DDevice, gpD3DDevices);
+        PULL(D3DTRANSFORMSTATETYPE, State);
+        D3DMATRIX* pMatrix = nullptr;
+        PULL_DATA(sizeof(D3DMATRIX), pMatrix);
+        const auto hresult = pD3DDevice->MultiplyTransform(State, pMatrix);
+        assert(SUCCEEDED(hresult));
+        SEND_OPTIONAL_SERVER_RESPONSE(hresult, currentUID);
         break;
+      }
       case IDirect3DDevice9Ex_SetViewport:
       {
         GET_RES(pD3DDevice, gpD3DDevices);
@@ -3213,7 +3316,10 @@ void ProcessDeviceCommandQueue() {
       case RemixApi_AutoInstancePersistentLights:
       {
         if (remixapi::g_remix.AutoInstancePersistentLights) {
-          remixapi::g_remix.AutoInstancePersistentLights();
+          const auto result = remixapi::g_remix.AutoInstancePersistentLights();
+          if (result != REMIXAPI_ERROR_CODE_SUCCESS) {
+            Logger::err(format_string("[RemixApi_AutoInstancePersistentLights] Remix API call failed with %d.", result));
+          }
         }
         break;
       }
@@ -3499,95 +3605,11 @@ void ProcessDeviceCommandQueue() {
       case RemixApi_CreateLight:
       case RemixApi_UpdateLightDefinition:
       {
-        // Rather than allocate deserialized struct extensions on the heap,
-        // allocate them locally, since we know only one instance will be
-        // supported at a time
-        struct LightExtensions {
-          serialize::LightInfoSphere sphere;
-          serialize::LightInfoRect rect;
-          serialize::LightInfoDisk disk;
-          serialize::LightInfoCylinder cylinder;
-          serialize::LightInfoDistant distant;
-          serialize::LightInfoDome dome;
-          serialize::LightInfoUSD usd;
-        } exts;
+        LightExtensions exts;
         memset(&exts, 0, sizeof(LightExtensions));
-
-        const auto lightSType = remixapi::pullSType();
-        assert(lightSType == REMIXAPI_STRUCT_TYPE_LIGHT_INFO);
         serialize::LightInfo lightInfo;
-        deserializeFromQueue(lightInfo);
-        lightInfo.pNext = nullptr;
-
-        bool bLightExtExists = remixapi::pullBool();
-        auto* pInfoProto = &getInfoProto(lightInfo);
-        while(bLightExtExists) {
-          const auto extSType = remixapi::pullSType();
-          switch (extSType) {
-            case REMIXAPI_STRUCT_TYPE_LIGHT_INFO_SPHERE_EXT:
-            {
-              assert(!exts.sphere.pNext);
-              deserializeFromQueue(exts.sphere);
-              pInfoProto->pNext = &(exts.sphere);
-              pInfoProto = &getInfoProto(exts.sphere);
-              break;
-            }
-            case REMIXAPI_STRUCT_TYPE_LIGHT_INFO_RECT_EXT:
-            {
-              assert(!exts.rect.pNext);
-              deserializeFromQueue(exts.rect);
-              pInfoProto->pNext = &(exts.rect);
-              pInfoProto = &getInfoProto(exts.rect);
-              break;
-            }
-            case REMIXAPI_STRUCT_TYPE_LIGHT_INFO_DISK_EXT:
-            {
-              assert(!exts.disk.pNext);
-              deserializeFromQueue(exts.disk);
-              pInfoProto->pNext = &(exts.disk);
-              pInfoProto = &getInfoProto(exts.disk);
-              break;
-            }
-            case REMIXAPI_STRUCT_TYPE_LIGHT_INFO_CYLINDER_EXT:
-            {
-              assert(!exts.cylinder.pNext);
-              deserializeFromQueue(exts.cylinder);
-              pInfoProto->pNext = &(exts.cylinder);
-              pInfoProto = &getInfoProto(exts.cylinder);
-              break;
-            }
-            case REMIXAPI_STRUCT_TYPE_LIGHT_INFO_DISTANT_EXT:
-            {
-              assert(!exts.distant.pNext);
-              deserializeFromQueue(exts.distant);
-              pInfoProto->pNext = &(exts.distant);
-              pInfoProto = &getInfoProto(exts.distant);
-              break;
-            }
-            case REMIXAPI_STRUCT_TYPE_LIGHT_INFO_DOME_EXT:
-            {
-              assert(!exts.dome.pNext);
-              deserializeFromQueue(exts.dome);
-              pInfoProto->pNext = &(exts.dome);
-              pInfoProto = &getInfoProto(exts.dome);
-              break;
-            }
-            case REMIXAPI_STRUCT_TYPE_LIGHT_INFO_USD_EXT:
-            {
-              assert(!exts.usd.pNext);
-              deserializeFromQueue(exts.usd);
-              pInfoProto->pNext = &(exts.usd);
-              pInfoProto = &getInfoProto(exts.usd);
-              break;
-            }
-            default:
-            {
-              Logger::warn("[RemixApi_CreateLight] Unknown sType. Skipping.");
-              break;
-            }
-          }
-          bLightExtExists = remixapi::pullBool();
-        }
+        pullLightInfo(rpcHeader.command == RemixApi_UpdateLightDefinition
+          ? "RemixApi_UpdateLightDefinition" : "RemixApi_CreateLight", lightInfo, exts);
 
         auto bridgeHandle = DeviceBridge::get_data();
         if (rpcHeader.command == RemixApi_UpdateLightDefinition) {
@@ -3782,6 +3804,17 @@ void ProcessDeviceCommandQueue() {
         break;
       }
 
+      case RemixApi_SubmitDofFocus: {
+        void* data = nullptr;
+        const uint32_t size = DeviceBridge::get_data(&data);
+        if (submitDofFocus && data && size == sizeof(remixapi::dof_focus::Command)) {
+          remixapi::dof_focus::Command command;
+          std::memcpy(&command, data, sizeof(command));
+          submitDofFocus(command.x, command.y, command.z, command.flags);
+        }
+        break;
+      }
+
       case RemixApi_SubmitLocalStarbursts: {
         const uint32_t count = DeviceBridge::get_data();
         void* data = nullptr;
@@ -3845,7 +3878,12 @@ void ProcessDeviceCommandQueue() {
         remixapi_ErrorCode result = REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
         uint32_t actual_size = 0;
 
-        if (std::strcmp(key_str.c_str(), "__remix.starbursts.bridgeVersion") == 0) {
+        if (std::strcmp(key_str.c_str(), remixapi::dof_focus::bridgeVersionKey) == 0) {
+          if (submitDofFocus && remixapi::g_remix.GetGameValue) {
+            result = remixapi::g_remix.GetGameValue(remixapi::dof_focus::runtimeVersionKey,
+              buf.data(), kMaxValueSize, &actual_size);
+          }
+        } else if (std::strcmp(key_str.c_str(), "__remix.starbursts.bridgeVersion") == 0) {
           if (submitStarbursts && remixapi::g_remix.GetGameValue) {
             result = remixapi::g_remix.GetGameValue("__remix.starbursts.runtimeVersion",
               buf.data(), kMaxValueSize, &actual_size);
@@ -4228,6 +4266,17 @@ int WINAPI wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, 
     return 1;
   }
   LocalFree(argList);
+
+  // Windows gives the highest QoS to the process that owns the foreground window, which is the game, not this server.
+  // The server's threads then run at a lower QoS, often on efficiency cores, while the game's frames wait on them.
+  // Opting out of execution speed throttling gives this process HighQoS.
+  PROCESS_POWER_THROTTLING_STATE powerThrottling = {};
+  powerThrottling.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+  powerThrottling.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+  powerThrottling.StateMask = 0;
+  if (!SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &powerThrottling, sizeof(powerThrottling))) {
+    Logger::warn(format_string("Could not opt out of power throttling, error %u", GetLastError()));
+  }
 
   initModuleBridge();
   initDeviceBridge();

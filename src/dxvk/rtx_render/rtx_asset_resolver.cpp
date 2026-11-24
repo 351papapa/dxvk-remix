@@ -28,12 +28,15 @@ namespace dxvk {
   // The default API material key is the material's runtime content hash: every texture and constant of the material
   // lists in rtx_material_data.h. Adding a field changes every API material key, so mods keyed on material hashes stop
   // matching. The lists are not visible here, so the guard is the size of each material struct: change it only together
-  // with a bump of AssetResolver::kKeyDerivationVersion (and a note for mod authors).
+  // with a bump of AssetResolver::kKeyDerivationVersion (and a note for mod authors), unless the field only enters
+  // the hash with a non-default value, as the texture transform fields (isHashedOnlyWhenSet) and the API-only layers
+  // (getLayers) do.
   template<size_t Size, size_t Expected> struct CheckMaterialKeyFields {
     static_assert(Size == Expected, "a material struct changed: check whether its hashed fields (material keys) changed");
   };
-  [[maybe_unused]] CheckMaterialKeyFields<sizeof(OpaqueMaterialData), 704> kOpaqueKeyFields;
-  [[maybe_unused]] CheckMaterialKeyFields<sizeof(TranslucentMaterialData), 208> kTranslucentKeyFields;
-  [[maybe_unused]] CheckMaterialKeyFields<sizeof(RayPortalMaterialData), 136> kPortalKeyFields;
+  [[maybe_unused]] CheckMaterialKeyFields<sizeof(OpaqueMaterialData), 904> kOpaqueKeyFields;
+  // The local sky-lit particle flag was already hashed before the texture transforms were added.
+  [[maybe_unused]] CheckMaterialKeyFields<sizeof(TranslucentMaterialData), 248> kTranslucentKeyFields;
+  [[maybe_unused]] CheckMaterialKeyFields<sizeof(RayPortalMaterialData), 144> kPortalKeyFields;
 
 } // namespace dxvk

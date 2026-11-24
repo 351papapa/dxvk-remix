@@ -25,6 +25,9 @@
 // the scene's transient lane (DrawInstance), the game lights and the frontends (src/frontends/translator/lifetime.h),
 // so all of them age objects out the same way.
 
+#include <algorithm>
+#include <cmath>
+
 #include "../rtx_options.h"
 #include "../rtx_scene_types.h"
 
@@ -46,6 +49,7 @@ namespace dxvk {
       const AxisAlignedBoundingBox* geometryBounds = nullptr;  // object space, or null / invalid
       const AxisAlignedBoundingBox* lightBounds = nullptr;     // object space, or null / invalid
       const Matrix4* objectToWorld = nullptr;
+      float maxSeenDistanceSqr = -1.0f;
     };
 
     // Per-collection inputs, read once.
@@ -61,6 +65,9 @@ namespace dxvk {
       bool lightAntiCulling = false;
       bool forceCollect = false;        // too many objects kept: anti-culling off for this collection
       bool antiCullingSupported = false;
+      Vector3 cameraPosition = Vector3(0.0f);
+      float adaptiveRetentionScaleSqr = 0.0f;
+      float adaptiveRetentionNearSqr = 0.0f;
       // The last camera cut that kept the scene (SceneManager::m_lastKeptCutFrame; ~0u = none). Set by the caller.
       uint32_t keptCutFrame = ~0u;
 
@@ -74,6 +81,36 @@ namespace dxvk {
         return intersectsFrustum(frustumSource, bounds, objectToWorld);
       }
 
+      void observeDrawDistance(const AxisAlignedBoundingBox& bounds, const Matrix4& objectToWorld,
+                               float& maxSeenDistanceSqr) const {
+        if (bounds.isValid()) {
+          const float distanceSqr = lengthSqr(bounds.getTransformedCentroid(objectToWorld) - cameraPosition);
+          if (std::isfinite(distanceSqr)) {
+            maxSeenDistanceSqr = std::max(maxSeenDistanceSqr, distanceSqr);
+          }
+        }
+      }
+
+      bool withinRetentionDistance(const UnseenObject& object) const {
+        if (!adaptiveRetentionScaleSqr || object.maxSeenDistanceSqr < 0.0f) {
+          return true;
+        }
+        const auto& bounds = *object.geometryBounds;
+        const auto& transform = *object.objectToWorld;
+        const Vector3 delta = abs(bounds.getTransformedCentroid(transform) - cameraPosition);
+        const float limitSqr = std::max(adaptiveRetentionNearSqr, object.maxSeenDistanceSqr * adaptiveRetentionScaleSqr);
+        if (lengthSqr(delta) <= limitSqr) {
+          return true;
+        }
+
+        // An enclosing world-aligned box ensures that large meshes can survive close to an edge.
+        const Vector3 half = (bounds.maxPos - bounds.minPos) * 0.5f;
+        const Vector3 extent = abs(transform[0].xyz()) * half.x
+          + abs(transform[1].xyz()) * half.y + abs(transform[2].xyz()) * half.z;
+        const float nearestSqr = lengthSqr(max(delta - extent, Vector3(0.0f)));
+        return !std::isfinite(nearestSqr) || nearestSqr <= limitSqr;
+      }
+
       // The backend's form, with its camera.
       static LifetimeFrame read(RtCamera& camera, bool antiCullingSupported, bool forceCollect);
 
@@ -83,6 +120,13 @@ namespace dxvk {
         frame.framesToKeepObjects = RtxOptions::numFramesToKeepInstances();
         frame.framesToKeepLights = RtxOptions::AntiCulling::Light::numFramesToExtendLightLifetime();
         frame.objectAntiCulling = RtxOptions::AntiCulling::isObjectAntiCullingEnabled();
+        const float configuredScale = RtxOptions::AntiCulling::Object::adaptiveRetentionScale();
+        if (frame.objectAntiCulling && configuredScale > 0.0f) {
+          const float scale = std::clamp(configuredScale, 1.25f, 8.0f);
+          const float nearDistance = 300.0f * RtxOptions::getMeterToWorldUnitScale();
+          frame.adaptiveRetentionScaleSqr = scale * scale;
+          frame.adaptiveRetentionNearSqr = nearDistance * nearDistance;
+        }
         frame.lightAntiCulling = RtxOptions::AntiCulling::isLightAntiCullingEnabled();
         frame.forceCollect = forceCollect;
         return frame;
@@ -91,6 +135,14 @@ namespace dxvk {
 
     class LifetimePolicy {
     public:
+      static bool adaptiveMeshCategory(uint32_t categoryFlags) {
+        const CategoryFlags categories(categoryFlags);
+        return !categories.test(InstanceCategories::IgnoreAntiCulling)
+          && !categories.test(InstanceCategories::Sky)
+          && !categories.test(InstanceCategories::WorldMatte)
+          && !categories.test(InstanceCategories::Terrain);
+      }
+
       static bool isStale(const UnseenObject& object, const LifetimeFrame& frame) {
         return object.frameLastSeen + frame.framesToKeepObjects <= frame.currentFrame;
       }
@@ -120,7 +172,7 @@ namespace dxvk {
 
         // Object anti-culling: keep objects outside the camera frustum (the game's own culling may differ from ours);
         // an object clearly in view that the game stopped drawing had a reason (destruction, LOD swap).
-        if (frame.objectAntiCulling && hasMeshes &&
+        if (frame.objectAntiCulling && hasMeshes && (hasLights || frame.withinRetentionDistance(object)) &&
             !frame.inFrustum(*object.geometryBounds, *object.objectToWorld)) {
           return true;
         }

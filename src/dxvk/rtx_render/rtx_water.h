@@ -62,6 +62,7 @@ public:
   RTX_OPTION("rtx.water", bool, localFlow, false, "Experimental GPU local wake flow and foam transport. Requires both GPU water options. Switching resets wake foam history; shore foam material is unchanged.");
   RTX_OPTION("rtx.water", bool, localFlowDiagnostics, false, "Temporary asynchronous GPU flow and foam readback every two seconds. Disable after diagnosis.");
   RTX_OPTION("rtx.water", bool, hullWaves, false, "GPU boat pressure waves deform the actual water surface and normals. Requires both GPU water options, independent of foam flow.");
+  RTX_OPTION("rtx.water", bool, boatHullWaveCap, false, "Suppress crests above the resting water level under moving boat hulls in the near water mesh. Requires GPU boat waves and a game plugin that marks boat footprints.");
   RTX_OPTION("rtx.water", float, hullWaveStrength, 1.f, "Boat pressure-wave strength, range 0 to 3.");
   RTX_OPTION("rtx.water", float, hullWaveSpeed, 5.f, "Local water wave propagation speed, range 2 to 8 world units per second.");
   RTX_OPTION("rtx.water", float, hullWaveDamping, .35f, "Local water wave damping per second, range 0.05 to 2.");
@@ -138,6 +139,9 @@ private:
   RTX_OPTION("rtx.water", std::string, cameraMediumMaterialHash, "", "Hexadecimal source material hash supplied by SetCameraMediumMaterial for water. Empty disables water classification; unrelated glass media remain unchanged.");
   RTX_OPTION("rtx.water", float, underwaterScattering, 0.0f, "Scattering fraction of neutral water extinction, 0 to 1: the weakest authored RGB extinction plus added particle extinction. The remaining fraction absorbs light. Water color follows shared transmittance and scene lighting; zero gives absorption only.");
   RTX_OPTION("rtx.water", float, underwaterAnisotropy, 0.0f, "Forward scattering of the water medium, 0 to 0.8. Native volumetric lighting supplies sun shafts and local light scattering.");
+  RTX_OPTION_ARGS("rtx.water", float, underwaterSunBloom, 0.0f,
+                  "Extra solar disk radiance through the water surface for HDR Bloom. Zero disables the boost. A value of 1 adds one disk's worth of radiance before water attenuation.",
+                  args.minValue = 0.0f, args.maxValue = 8.0f);
   RTX_OPTION("rtx.water", float, volumetricCausticsStrength, 0.0f, "Contrast of caustic shafts from the strongest upward directional light in the underwater volume, 0 to 1. Any positive value selects one shared dynamic pattern for projected ocean receivers and that light in the underwater volume; zero keeps the standard receiver pattern. Uses the ocean caustic scale, speed and randomized animation. Pools and reflected caustic patterns retain their own paths. Bounded contrast recovery counters texture filtering; local volume gain is capped at eight. Source-mean normalization does not guarantee total energy conservation under animated warps or mip contrast recovery. Receiver brightness retains its existing pattern bounds, and a black source adds no surface caustics. Requires enabled receiver caustics and a registered GPU water surface. Animated shafts use a shorter lighting history and may show more noise.");
   WaterVolumeCausticsArgs m_volumeCausticsArgs {};
   bool m_volumeCausticsActive = false;

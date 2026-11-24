@@ -6,7 +6,7 @@
 #include <chrono>
 #include <fstream>
 #include <iterator>
-#include "../../../submodules/FidelityFX-SDK/framework/cauldron/framework/libs/json/json.h"
+#include "../../../submodules/FidelityFX-SDK/Kits/OpenSource/nlohmann/json.hpp"
 
 namespace dxvk {
   std::string WetnessDffRules::lower(std::string text) {

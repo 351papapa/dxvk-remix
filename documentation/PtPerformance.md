@@ -13,7 +13,7 @@ upscaler or the render resolution.
 
 | Part | Path tracing | Performance mode (default) |
 | :-- | :-- | :-- |
-| First hit | Traced camera rays | `firstHit` Trace (0), the Vice City fork default |
+| First hit | Traced camera rays | `firstHit` Auto (2): measures the traced and the rasterized first hit and keeps the cheaper |
 | Shaded pixels | Every pixel | With Ray Reconstruction, sparse rendering at `samplingRate` 0.228 at 2227x1238, scaled by `samplingRateResolutionExponent` 0.83. Without it, every pixel |
 | Indirect bounces | The preset's `rtx.pathMinBounces` and `rtx.pathMaxBounces` | `indirectBounces` 1 into the SHARC cache, one more on a cache miss (`cacheMissExtraBounce` on), no Russian roulette at the first bounce |
 | Indirect light source | Preset mode | SHARC on every GPU with its device features, as compute kernels off NVIDIA |
@@ -41,7 +41,7 @@ preset's settings. The Medium, Low and Very Low graphics presets turn it on (see
 the indirect path below, it runs:
 
 - sparse rendering at its own rate (`rtx.ptPerformance.samplingRate`, see "Sparse rendering" below);
-- the first hit (`rtx.ptPerformance.firstHit`, 0 Trace, the Vice City fork default, 1 Raster, 2 Auto, which measures both and
+- the raster first hit (`rtx.ptPerformance.firstHit`, 0 Trace, 1 Raster, 2 Auto, the default, which measures both and
   keeps the cheaper one; see "Auto" below);
 - the cheaper indirect rays, as three separate options (see "Cheaper indirect rays" below);
 - reduced direct light, reduced volumetrics and cheaper NRD (see "Direct light, volumetrics and denoising" below).

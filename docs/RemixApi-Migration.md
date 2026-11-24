@@ -112,12 +112,14 @@ upstream live from `0x4E560000` on, a range upstream does not use, so a future u
 | `REMIXAPI_STRUCT_TYPE_ASSET_KEY_EXT` | `0x4E560002` |
 | `REMIXAPI_STRUCT_TYPE_EXTERNAL_FRAME_EXT` | `0x4E560003` |
 | `REMIXAPI_STRUCT_TYPE_COLOR_GRADE_EXT` | `0x4E560004` |
+| `REMIXAPI_STRUCT_TYPE_CONFIG_LAYER_INFO_EXT` | `0x4E560005` |
 
 The structs added earlier in this line took the next upstream numbers (29 to 33: refresh geometry, spec/gloss,
 albedo tint, material override, texture host import). They keep those values.
 
 Fork error codes use the same range. The first one is `REMIXAPI_ERROR_CODE_FEATURE_UNAVAILABLE` (`0x4E560001`),
 returned by the external frame (section 4.12) when the device cannot export the frame.
+`REMIXAPI_ERROR_CODE_BUFFER_TOO_SMALL` (`0x4E560002`) comes from `remixapi_GetConfigValue` (section 4.14).
 
 ### Probing optional named exports
 
@@ -143,9 +145,11 @@ const bool hasMaterialOverride = pfnOverrideVersion != NULL && pfnOverrideVersio
 ```
 
 Versioned extensions have a version query: `remixapi_GetSpecGlossMaterialVersion`,
-`remixapi_GetMaterialAlbedoTintVersion` and `remixapi_GetInstanceMaterialOverrideVersion` (each returns 1). Chain the
-matching struct only when the query exists and returns a revision you support. A runtime without the struct skips
-it, and the result is then wrong rather than an error: an untinted texture, a spec map read as roughness, or the
+`remixapi_GetMaterialAlbedoTintVersion`, `remixapi_GetInstanceMaterialOverrideVersion`,
+`remixapi_GetSecondaryTexcoordVersion` and `remixapi_GetClearCoatMaterialVersion`.
+`remixapi_GetSecondaryTexcoordVersion` returns 2, as revision 2 adds the detail layers' vertex weights, and the others
+return 1. Chain the matching struct only when the query exists and returns a revision you support. A runtime
+without the struct skips it, and the result is then wrong rather than an error: an untinted texture, a spec map read as roughness, or the
 mesh's own material.
 
 Some typedefs at the end of the header (`PFN_remixapi_RegisterD3D11Device`, the retained-instance and D3D11 overlay
@@ -438,7 +442,9 @@ if (pfnDrawOverlayD3D11(&hud, 1) != REMIXAPI_ERROR_CODE_SUCCESS) {
 
 A D3D11 game can render through its own device instead of the API's D3D9 device. The runtime must be built with the
 D3D11 and DXGI modules (`enable_d3d11`, `enable_dxgi`), and the game must load the runtime's `d3d11.dll` and
-`dxgi.dll`, which forward to `d3d9.dll`. `remixapi_RegisterD3D11Device(device)` takes the game's `ID3D11Device*`,
+`dxgi.dll`, which forward to `d3d9.dll`. Release packages build both modules and ship the two forwarders in the x64
+package's `d3d11-forwarders` folder, so a plugin's install copies them next to `d3d9.dll` on purpose.
+`remixapi_RegisterD3D11Device(device)` takes the game's `ID3D11Device*`,
 once, on the game's render thread. Skip `Startup`. Each frame, after your scene calls,
 `remixapi_RenderD3D11(destination, render)` queues Remix's composition into a single-sample render target of the
 same device. The game's next `Present` of that swapchain ends the frame. `render = false` keeps the game's raster
@@ -527,6 +533,27 @@ They are named exports. See [`RemixApi.md`](RemixApi.md), "Color grading (named 
   pivots on mid gray (0.18), wherever the anchor is.
 - The bridge forwards all five, so 32-bit games need the bridge client and server from the same build.
 
+### 4.13b In-place material updates
+
+`remixapi_UpdateMaterial(handle, info)` changes a live material's parameters and textures without rebuilding what uses
+it, where `CreateMaterial` with a live hash rebuilds every user. See [`RemixApi.md`](RemixApi.md), "`remixapi_UpdateMaterial`".
+
+### 4.13c Partial texture updates
+
+`remixapi_UpdateTexture` writes rectangles of a `CreateTexture` texture in place and regenerates the lower mips of the
+changed area. `CreateTexture` textures with mips in an uncompressed format now carry the transfer source usage for this,
+with no change in memory. See [`RemixApi.md`](RemixApi.md), "`remixapi_UpdateTexture`".
+
+### 4.14 Config layers
+
+`remixapi_CreateConfigLayer`, `remixapi_SetConfigLayerBlends`, `remixapi_DestroyConfigLayer` and
+`remixapi_GetConfigValue` load a sparse `.conf`, or key and value pairs from memory, as an option layer that the host fades. They replace a host's own loop
+that writes interpolated values with `SetConfigVariable`. See [`RemixApi.md`](RemixApi.md), "Config layers (named
+exports)".
+
+`SetConfigVariable` now writes an option flagged `NoSave` to the Derived layer rather than the User layer, so the
+runtime's menus can change it afterwards. Reads are unchanged, and other options still go to the User layer.
+
 ## 5. Removed or deprecated
 
 Nothing in `remix_c.h` was removed. These are gone from the runtime's behavior:
@@ -587,14 +614,17 @@ its input. For `CreateTexture` pixel data, keep the buffer alive until the call 
 **What does the bridge forward for 32-bit games?** The bridge client (`d3d9.dll` in the 32-bit game) needs
 `exposeRemixApi = True` in `bridge.conf`. It fills only these slots: `CreateMaterial`, `DestroyMaterial`,
 `CreateTexture`, `DestroyTexture`, `CreateMesh`, `DestroyMesh`, `DrawInstance`, `CreateLight`, `DestroyLight`,
-`DrawLightInstance`, `SetConfigVariable`, `dxvk_CreateD3D9`, `dxvk_RegisterD3D9Device`, `SetGameValue` and
-`GetGameValue`. `GetUIState`, `SetUIState`, `AutoInstancePersistentLights` and `UpdateLightDefinition` are stubs that
-log once and do nothing. Every other slot, `SetupCamera`, `Startup` and `Present` included, is null: the game's own
-D3D9 device drives the frame. The client exports `remixapi_RegisterCallbacks` but none of the named exports in
-section 4. It forwards these chained structs: on materials the opaque, subsurface, translucent and portal
-extensions; on instances object picking, blend, bone transforms and particle systems; on lights all shapes, dome and
-USD. Everything else in a chain, including asset keys, mesh refresh, spec/gloss, albedo tint and the material
-override, is dropped with a warning.
+`DrawLightInstance`, `UpdateLightDefinition`, `AutoInstancePersistentLights`, `SetConfigVariable`,
+`dxvk_CreateD3D9`, `dxvk_RegisterD3D9Device`, `SetGameValue` and `GetGameValue`. `dxvk_CreateD3D9` and
+`dxvk_RegisterD3D9Device` return `GENERAL_FAILURE`, because the server registers the game's device itself.
+`GetUIState` and `SetUIState` are stubs that log once and do nothing. Every other slot, `SetupCamera`, `Startup` and
+`Present` included, is null: the game's own D3D9 device drives the frame. Of the named exports, the client exports
+only `remixapi_RegisterCallbacks` and the five color grading calls (section 4.13). It forwards these chained structs:
+on materials the opaque, subsurface, translucent and portal extensions; on instances object picking, blend, bone
+transforms and particle systems; on lights all shapes, dome and USD. Everything else in a material, instance or
+light chain, including asset keys, spec/gloss, albedo tint, GPU instancing and the material override, is dropped
+with a warning. It forwards no mesh extension, so keep `remixapi_MeshInfo::pNext` null, and it does not handle
+skinned meshes yet. Bridge handles are numbers the client counts up, not your hashes.
 
 **Bridge versions.** The client checks the game's version with the same rule as the runtime. The 64-bit bridge
 server initializes the runtime with its own compiled version, so build the client, the server and the runtime from

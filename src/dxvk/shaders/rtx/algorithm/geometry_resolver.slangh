@@ -2596,7 +2596,7 @@ void geometryResolverVertex(
       const GbufferPSRData psrData = packPSRData(sampledRay, transmissionMediumMaterialIndex,
         geometryResolverState.attenuation * surfaceMaterialInteractionTransmissionPSRSample.attenuation,
         vectorTransform,
-        packedGeometryFlags, enteredMedium && waterSurface);
+        packedGeometryFlags, enteredMedium && waterSurface, waterSurface && exitedMedium && cb.underwaterSunBloom > 0.0f);
 
       storeTransmissionPSRData(psrData, geometryResolverState.pixelCoordinate);
 
@@ -2923,6 +2923,8 @@ void geometryPSRResolverVertex(
     geometryPSRResolverState.attenuation *= volumeTransmittance;
   }
 
+  bool addedUnderwaterSunBloom = false;
+
   // Accumulate Segment Hit Distance
   // Note: Only accumulate hit distance if the current ray interaction was not a miss.
 
@@ -2944,6 +2946,12 @@ void geometryPSRResolverVertex(
       skyRadiance = skyProviderRadiance(ray.direction, geometryPSRResolverState.pixelCoordinate,
                                         /*isPrimaryRay=*/ false, /*applySkyIndirectScale=*/ false,
                                         NUMOS_SKY_DISKS_ALL);
+      if (geometryPSRResolverState.exitedCameraWater && geometryPSRResolverState.bounceIteration == 1)
+      {
+        const vec3 solarRadiance = skyProviderUnderwaterSunRadiance(ray.direction);
+        skyRadiance += solarRadiance * cb.underwaterSunBloom;
+        addedUnderwaterSunBloom = any(solarRadiance > 0.0f);
+      }
     }
     else
     {
@@ -2981,8 +2989,19 @@ void geometryPSRResolverVertex(
     }
 
     // Output Miss
-    SharedRadianceRG[geometryPSRResolverState.pixelCoordinate] += geometryPSRResolverState.radiance.rg;
-    SharedRadianceB[geometryPSRResolverState.pixelCoordinate] += geometryPSRResolverState.radiance.b;
+    if (addedUnderwaterSunBloom)
+    {
+      const uint2 pixel = geometryPSRResolverState.pixelCoordinate;
+      const vec3 previous = vec3(SharedRadianceRG[pixel], SharedRadianceB[pixel]);
+      const vec3 radiance = min(previous + geometryPSRResolverState.radiance, vec3(float16Max));
+      SharedRadianceRG[pixel] = radiance.rg;
+      SharedRadianceB[pixel] = radiance.b;
+    }
+    else
+    {
+      SharedRadianceRG[geometryPSRResolverState.pixelCoordinate] += geometryPSRResolverState.radiance.rg;
+      SharedRadianceB[geometryPSRResolverState.pixelCoordinate] += geometryPSRResolverState.radiance.b;
+    }
 
     geometryResolverOutputMissDynamic(
       geometryPSRResolverState.primarySurface, geometryPSRResolverState.selectedIntegrationSurface,
@@ -4210,7 +4229,7 @@ uint geometryPSRPreparePass(ivec2 pixelCoordinate) {
       sampledRay, transmissionMediumMaterialIndex,
       attenuation * transmissionPSRSample.attenuation,
       vectorTransform,
-      packedGeometryFlags, enteredMedium && waterSurface);
+      packedGeometryFlags, enteredMedium && waterSurface, waterSurface && exitedMedium && cb.underwaterSunBloom > 0.0f);
 
     storeTransmissionPSRData(psrData, pixelCoordinate);
     useAlternateDisocclusionThreshold =

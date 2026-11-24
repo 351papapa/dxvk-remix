@@ -26,6 +26,36 @@ constexpr uint32_t kWaterLevelSide = 128;
 constexpr uint32_t kWaterLevelHeader = 4;
 constexpr uint32_t kWaterLevelCount = kWaterLevelSide * kWaterLevelSide;
 
+// Match the solver's water map, with an outward margin around cell boundaries.
+// An unknown or invalid map keeps the original GPU path.
+bool localDomainHasWater(const std::vector<float>& map, float originX, float originY) {
+  if (map.size() != kWaterLevelHeader + kWaterLevelCount || !std::isfinite(map[0])
+      || !std::isfinite(map[1]) || !std::isfinite(map[2]) || map[2] < 0.01f || map[2] > 1024.0f
+      || !std::isfinite(originX) || !std::isfinite(originY)) {
+    return true;
+  }
+
+  constexpr float extent = (HULL_SIDE - 1) * 0.6f;
+  constexpr float margin = 0.01f;
+  const auto index = [](float world, float origin, float spacing) {
+    return int(std::clamp(std::floor((world - origin) / spacing), -1.0f, float(kWaterLevelSide)));
+  };
+  const int x0 = std::max(0, index(originX - margin, map[0], map[2]));
+  const int y0 = std::max(0, index(originY - margin, map[1], map[2]));
+  const int x1 = std::min(int(kWaterLevelSide) - 1, index(originX + extent + margin, map[0], map[2]));
+  const int y1 = std::min(int(kWaterLevelSide) - 1, index(originY + extent + margin, map[1], map[2]));
+
+  for (int y = y0; y <= y1; ++y) {
+    for (int x = x0; x <= x1; ++x) {
+      if (map[kWaterLevelHeader + y * kWaterLevelSide + x] > -10000.0f) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+
 bool sampleWaterLevel(const std::vector<float>& map, const Vector3& position, float& height) {
   if (map.size() != kWaterLevelHeader + kWaterLevelCount || !std::isfinite(map[0])
       || !std::isfinite(map[1]) || !std::isfinite(map[2]) || map[2] <= 0.0f) {
@@ -48,9 +78,10 @@ bool sampleWaterLevel(const std::vector<float>& map, const Vector3& position, fl
 
 constexpr uint64_t kFoamMesh = 0x574C475055464F41ull;
 constexpr uint64_t kFoamMaterial = 0x574C4649454C4432ull;
-static_assert(sizeof(WaterFlowArgs) == 68 && sizeof(WaterHullArgs) == 60);
+static_assert(sizeof(WaterFlowArgs) == 68 && sizeof(WaterHullArgs) == 64);
 static_assert(sizeof(sim::Impulse) == sizeof(WaterWaveImpulse));
 static_assert(sizeof(sim::FlowForce) == sizeof(WaterHullForce));
+static_assert(offsetof(sim::FlowForce, pad0) == offsetof(WaterHullForce, boatFootprint));
 class WaterHullShader : public ManagedShader {
   SHADER_SOURCE(WaterHullShader, VK_SHADER_STAGE_COMPUTE_BIT, water_hull)
   PUSH_CONSTANTS(WaterHullArgs)
@@ -60,8 +91,10 @@ class WaterHullShader : public ManagedShader {
     STRUCTURED_BUFFER(224)
     STRUCTURED_BUFFER(225)
     RW_STRUCTURED_BUFFER(226)
+    RW_STRUCTURED_BUFFER(WATER_HULL_CAPS)
   END_PARAMETER()
 };
+PREWARM_SHADER_PIPELINE(WaterHullShader);
 static_assert(sizeof(sim::FlowSource) == sizeof(WaterFlowSource) && sizeof(sim::FlowForce) == sizeof(WaterFlowForce));
 class WaterFlowShader : public ManagedShader {
   SHADER_SOURCE(WaterFlowShader, VK_SHADER_STAGE_COMPUTE_BIT, water_flow)
@@ -285,7 +318,13 @@ bool WaterGpuSimulation::prepare(const Rc<DxvkContext>& ctx, bool enabled, remix
       const bool flowNeedsWork = hasFlowEvents || m_flowActive;
       const bool hullNeedsWork = packet.flow.forceCount != 0 || m_hullActive;
       if (WaterSystem::hullWaves() && (packet.flow.enabled&sim::kHullWater) && hullNeedsWork && m_mapUploaded) {
-        prepareHull(ctx,packet.flow,!m_valid || epoch!=m_epoch || packet.resetSerial!=m_resetSerial);
+        if (!m_waterLevelReady || m_waterLevelBuffer == nullptr
+            || localDomainHasWater(m_waterLevelMap, packet.flow.originX, packet.flow.originY)) {
+          prepareHull(ctx,packet.flow,!m_valid || epoch!=m_epoch || packet.resetSerial!=m_resetSerial);
+        } else {
+          m_hullActive = false;
+          ONCE(Logger::info("[Water Hull Waves] dry native water domain bypasses the hull solver"));
+        }
       } else { m_hullActive=false; }
       if (WaterSystem::localFlow() && (packet.flow.enabled&sim::kFoamFlow) && flowNeedsWork && m_mapUploaded) {
         prepareFlow(ctx, packet.flow, !m_valid || epoch != m_epoch);
@@ -299,9 +338,8 @@ bool WaterGpuSimulation::prepare(const Rc<DxvkContext>& ctx, bool enabled, remix
       m_surface.sequence = packet.sequence ^ 0x80000000u;
     }
   }
-  if (m_flowActive) {
+  if (m_flowActive && m_indexCount) {
     m_flowMesh = true;
-    m_vertexCount = FLOW_COUNT; m_indexCount = 128*128*6;
     ++m_foamSequence;
     m_topologyHash = kFoamMesh ^ (uint64_t(m_foamSequence) * 0xD6E8FEB86659FD93ull);
     m_min = Vector3(m_flowX,m_flowY,m_waterMin-12);
@@ -343,6 +381,7 @@ void WaterGpuSimulation::prepareHull(const Rc<DxvkContext>& ctx, const sim::Flow
     m_hullPressure=create(HULL_COUNT*4,"Hull water pressure");
     m_hullForces=create(sim::kMaxFlowForces*sizeof(sim::FlowForce),"Hull boat sources");
     m_hullDomain=create(16,"Hull water domain");
+    m_hullCaps=create(HULL_COUNT*sizeof(float),"Boat hull crest cap weights");
   }
   WaterHullArgs args {};
   const auto mapOrigin = WaterSystem::waterMapOrigin();
@@ -355,6 +394,8 @@ void WaterGpuSimulation::prepareHull(const Rc<DxvkContext>& ctx, const sim::Flow
   args.damping=std::clamp(WaterSystem::hullWaveDamping(),.05f,2.f);
   args.strength=std::clamp(WaterSystem::hullWaveStrength(),0.f,3.f);args.maxHeight=1.2f;
   args.forceCount=frame.forceCount;
+  args.boatHullWaveCap = WaterSystem::boatHullWaveCap()
+    && std::any_of(frame.forces, frame.forces + frame.forceCount, [](const sim::FlowForce& force) { return force.pad0 == 1.0f; });
   auto dispatch=[&](uint32_t op) {
     args.operation=op;
     ctx->bindResourceBuffer(222,DxvkBufferSlice(m_hullState[m_hullParity]));
@@ -362,6 +403,7 @@ void WaterGpuSimulation::prepareHull(const Rc<DxvkContext>& ctx, const sim::Flow
     ctx->bindResourceBuffer(224,DxvkBufferSlice(m_waterMap));
     ctx->bindResourceBuffer(225,DxvkBufferSlice(m_hullForces));
     ctx->bindResourceBuffer(226,DxvkBufferSlice(m_hullPressure));
+    ctx->bindResourceBuffer(WATER_HULL_CAPS,DxvkBufferSlice(m_hullCaps));
     ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT,WaterHullShader::getShader());
     ctx->pushConstants(0,sizeof(args),&args);ctx->dispatch((HULL_COUNT+63)/64,1,1);
     if(op!=2) { m_hullParity^=1; }
@@ -378,7 +420,8 @@ void WaterGpuSimulation::prepareHull(const Rc<DxvkContext>& ctx, const sim::Flow
   dispatch(2);
   m_hullBudget=(std::min)(m_hullBudget+frame.dt,.1f);
   while(m_hullBudget>=args.dt) { dispatch(3);m_hullBudget-=args.dt; }
-  float domain[4]={frame.originX,frame.originY,.6f,0};ctx->writeToBuffer(m_hullDomain, 0, sizeof(domain), domain);
+  const float domain[4]={frame.originX,frame.originY,.6f,float(args.boatHullWaveCap)};
+  ctx->writeToBuffer(m_hullDomain, 0, sizeof(domain), domain);
   m_hullX=frame.originX;m_hullY=frame.originY;m_hullActive=true;
 }
 void WaterGpuSimulation::prepareFlow(const Rc<DxvkContext>& ctx, const sim::FlowFrame& frame, bool reset) {
@@ -432,6 +475,42 @@ void WaterGpuSimulation::prepareFlow(const Rc<DxvkContext>& ctx, const sim::Flow
     if (operation<=3 || operation==6 || operation==7) { m_flowParity^=1; }
     if (operation==0 || operation==4 || operation==5) { m_pressureParity^=1; }
   };
+  static_assert(FLOW_SIDE == HULL_SIDE);
+  const bool dryDomain = m_waterLevelReady && m_waterLevelBuffer != nullptr
+    && !WaterSystem::localFlowDiagnostics() && !localDomainHasWater(m_waterLevelMap, frame.originX, frame.originY);
+  if (dryDomain) {
+    const bool resetFlow = reset || !m_flowActive || frame.resetSerial != m_flowReset;
+    if (resetFlow) {
+      m_flowBudget = 0.0f;
+    } else {
+      args.shiftX = int32_t(std::round((frame.originX - m_flowX) / .6f));
+      args.shiftY = int32_t(std::round((frame.originY - m_flowY) / .6f));
+    }
+    m_flowBudget = (std::min)(m_flowBudget + frame.dt, .15f);
+    args.dt = 1.f / 30;
+    const bool wouldStep = m_flowBudget >= args.dt;
+    while (m_flowBudget >= args.dt) { m_flowBudget -= args.dt; }
+
+    // Every transport or source write is zero on dry cells. Preserve the step
+    // clock and replace a batch of zero writes with one clear when necessary.
+    if (resetFlow || wouldStep) { dispatch(0); }
+    else if (args.shiftX || args.shiftY || frame.sourceCount) { dispatch(1); }
+
+    // There are no visible indices. Keep the GPU ownership flag so the CPU
+    // fallback reloads its original foam buffers on the next path switch.
+    m_vertexCount = 0;
+    m_indexCount = 0;
+    m_flowMesh = true;
+    m_flowSourceEvents += frame.sourceCount;
+    m_flowForceEvents += frame.forceCount;
+    m_flowActive = true;
+    m_flowReset = frame.resetSerial;
+    m_flowX = frame.originX;
+    m_flowY = frame.originY;
+    ONCE(Logger::info("[Water Local Flow] dry native water domain bypasses transport and invisible foam geometry"));
+    return;
+  }
+
   if (reset || !m_flowActive || frame.resetSerial!=m_flowReset) {
     dispatch(0); m_flowBudget=0;
     Logger::info("[Water Local Flow] GPU MAC velocity, pressure projection and foam transport active; no production readback");
@@ -456,6 +535,8 @@ void WaterGpuSimulation::prepareFlow(const Rc<DxvkContext>& ctx, const sim::Flow
     dispatch(6); dispatch(7);
   }
   dispatch(8);
+  m_vertexCount = FLOW_COUNT;
+  m_indexCount = 128*128*6;
   m_flowSourceEvents += frame.sourceCount;
   m_flowForceEvents += frame.forceCount;
   m_flowActive=true; m_flowReset=frame.resetSerial; m_flowX=frame.originX; m_flowY=frame.originY;

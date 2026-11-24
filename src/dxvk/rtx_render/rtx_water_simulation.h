@@ -19,12 +19,13 @@ public:
   float simulationTime() const { return m_valid ? m_simulationTime : -1.0f; }
   const Rc<DxvkBuffer>& hullHeights() const { return m_hullState[m_hullParity]; }
   const Rc<DxvkBuffer>& hullDomain() const { return m_hullDomain; }
+  const Rc<DxvkBuffer>& hullCaps() const { return m_hullCaps; }
   void submitFoam(const Rc<DxvkContext>& ctx, const Rc<DxvkBuffer>& input, const Rc<DxvkBuffer>& positions, bool enabled,
                   float verticalDisplacementPadding = 0.0f);
 private:
   void ensureResources();
   void prepareHull(const Rc<DxvkContext>& ctx, const remixapi::water::simulation::FlowFrame& frame, bool reset);
-  Rc<DxvkBuffer> m_hullState[2], m_hullPressure, m_hullForces, m_hullDomain;
+  Rc<DxvkBuffer> m_hullState[2], m_hullPressure, m_hullForces, m_hullDomain, m_hullCaps;
   uint32_t m_hullParity=0;
   float m_hullX=0,m_hullY=0,m_hullBudget=0;
   bool m_hullActive=false;

@@ -1,10 +1,12 @@
 ## Remix API Changelog
 
-## 2026-11-17 — Vice City frame and lighthouse data
+## 2026-11-23 — Frame-scoped depth-of-field target
 
-`__lensDrops.submissionCapability_v1` exposes the D3D9 submission frame without a command-stream drain and uses the existing lens snapshot format. `__vc.wetness.globalStrengthVersion` advertises ordered frame-level writes to `__vc.wetness.globalStrength` for the native wetness tag.
+### Added
 
-`__vc.lighthouse.localBeamVersion` is `1` when NUMOS local light compositing can render the host's lighthouse beam. Mesh and light submissions continue through the existing API.
+The standalone `remixapi_SubmitDofFocus` export accepts one world-space focal point
+and an optional shot-cut flag. The bridge negotiates support before sending
+the asynchronous command. See [World-space autofocus](RemixDofFocusAPI.md).
 
 ## 2026-11-08 — Local corona v2 filter ownership
 
@@ -265,12 +267,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-- 2026-10-30 (local fork): the x86 bridge exports the private
-  `remixapi_GetRetainedInterface` entry by its documented undecorated name,
-  allowing retained-catalog hosts to negotiate the implemented interface.
-
 ### Added
+- 2026-11-23: USD gobo overrides can match API spot lights by their 64-bit light hash.
+  The runtime reports support through `GetGameValue("__remix.lightGobos.apiOverrideVersion", ...)`.
+  See [Light Gobos](LightGobos.md).
+- 2026-11-18: a second texture coordinate set for API meshes and two material layers that read it.
+  `remixapi_MeshInfoSecondaryTexcoordEXT` (`REMIXAPI_STRUCT_TYPE_MESH_INFO_SECONDARY_TEXCOORD_EXT`, `0x4E560008`)
+  chains on `remixapi_MeshInfo` with one `remixapi_MeshInfoSurfaceSecondaryTexcoord` per surface.
+  `remixapi_MaterialInfoOpaqueDetailLayersEXT` (`REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_DETAIL_LAYERS_EXT`,
+  `0x4E560009`) chains next to `remixapi_MaterialInfoOpaqueEXT` and adds a detail normal map and a masked albedo,
+  roughness and metallic layer on the second set. `remixapi_MaterialInfoOpaqueDetailLayerWeightsEXT`
+  (`REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_DETAIL_LAYER_WEIGHTS_EXT`, `0x4E56000B`) chains next to the detail layers
+  and weights them by a vertex colour channel: the detail normal's strength, and a per-vertex threshold that reveals the
+  layer mask with a smoothstep edge, `smoothstep(t - e, t + e, m)` with `t = (1 - w) * (1 + 2e) - e` and
+  `e = layerMaskEdgeWidth / 2` (`remixapi_DetailLayerWeightFlagBits`, `layerMaskEdgeWidth`). The named export
+  `remixapi_GetSecondaryTexcoordVersion` returns 2: revision 1 is the second set and the detail layers, and revision 2
+  adds the vertex colour weights. See `documentation/SecondaryTexcoordLayers.md`.
+- 2026-11-18: `remixapi_MaterialInfoOpaqueClearCoatEXT` (`REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_CLEAR_COAT_EXT`,
+  `0x4E56000A`) chains next to `remixapi_MaterialInfoOpaqueEXT` and adds a clear coat (weight, roughness; index of
+  refraction 1.5) and a pearlescent tint (colour, weight, exponent), for lacquered and coated surfaces. The named export
+  `remixapi_GetClearCoatMaterialVersion` returns 1. See `documentation/ClearCoatMaterial.md`.
+- 2026-11-02: `remixapi_UpdateTexture`, a named export that writes rectangles of a
+  `CreateTexture` texture in place and regenerates the lower mips of the changed area.
+  Adds `remixapi_TextureUpdateInfo` and `remixapi_TextureUpdateRect`.
+- 2026-11-02: `remixapi_UpdateMaterial`, a named export that changes a live
+  material and keeps its handle. Parameters and textures other than the albedo
+  rebuild nothing. Alpha, blend, opacity, the albedo texture and the sampler rebuild
+  the users. A change of material type returns `INVALID_ARGUMENTS`.
+- 2026-11-02: config layers. The named exports `remixapi_CreateConfigLayer`,
+  `remixapi_SetConfigLayerBlends` and `remixapi_DestroyConfigLayer` load a sparse
+  `.conf` or in-memory key and value pairs (`remixapi_ConfigLayerValue`) as an option
+  layer that the host fades, ranked above `rtx.conf` and below
+  user settings and quality presets. `remixapi_GetConfigValue` reads an option's
+  resolved value as `.conf` text. Adds `remixapi_ConfigLayerInfoEXT`
+  (`REMIXAPI_STRUCT_TYPE_CONFIG_LAYER_INFO_EXT`, `0x4E560005`),
+  `remixapi_ConfigLayerBlend` and `REMIXAPI_ERROR_CODE_BUFFER_TOO_SMALL` (`0x4E560002`).
+
 - 2026-10-29 (local fork): typed per-weather global volumetric fog fields and
   structural wetness transitions, controlled by `rtx.weather.controlVolumetricFog`.
   Host weather inputs remain the existing NoSave current/outgoing/blend options.
@@ -296,12 +328,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   weather presets. See `documentation/RemixWetnessAPI.md`. The C API table and
   version remain unchanged.
 
+### Changed
+- 2026-11-18: `remixapi_InitializeLibrary` writes only the part of
+  `remixapi_Interface` that the caller's version knows, in the runtime and in the
+  bridge client. Every accepted version knows the whole current table, so callers
+  see no difference until a minor version appends a function pointer. The bridge
+  zero-initializes struct fields that it does not forward. The surface is
+  unchanged.
+- 2026-11-02: `SetConfigVariable` writes an option flagged `NoSave` to the Derived
+  layer instead of the User layer, so the runtime's menus can change it afterwards.
+
 ### Removed
 - 2026-10-21: the named export `remixapi_fork_ReplayIdentityTrace` and its
   result struct `remixapi_fork_IdentityReplayResult`, with the D3D9 identity
   trace it replayed (`rtx.d3d9Identity.traceFrames`). It was a diagnostics
   entry point for `remix_replay --identity-trace`, not part of the plugin
   contract; `remix_c.h` and `remixapi_Interface` are unchanged.
+
+### Fixed
+- 2026-11-21: the bridge client's `CreateMesh` no longer hangs when
+  `remixapi_MeshInfo::pNext` is set. It drops each mesh extension with a warning
+  and sends the mesh. The surface is unchanged.
+- 2026-11-21: the bridge client sends a skinned mesh's blend weights and blend
+  indices as `blendWeights_count` and `blendIndices_count` elements, the totals
+  `remix_c.h` defines. It multiplied them by `bonesPerVertex` and the vertex
+  count again and read past the caller's arrays. The surface is unchanged.
+- 2026-11-21: the 32-bit bridge forwards `UpdateLightDefinition` and
+  `AutoInstancePersistentLights` to the runtime. They were stubs that did
+  nothing, and `UpdateLightDefinition` returned `GENERAL_FAILURE`, so a
+  32-bit plugin could change a light only by destroying and re-creating it.
+  An update now carries every light shape, as `CreateLight` does, and keeps
+  the light's identity. The client checks the handle and the base `sType` and
+  returns `SUCCESS` without waiting for the server. No struct or table slot
+  changed.
+- 2026-11-21: on the D3D9 host path, the begin-scene callback fires on every
+  frame, not only the first: the device's own `Present` ends the frame. It
+  still fires neither the end-scene nor the present callback.
+- 2026-11-21: `Shutdown` no longer releases a game's own D3D9 device that a
+  plugin registered with `dxvk_RegisterD3D9Device`. It releases only the
+  reference registering took. Devices made through `Startup` or
+  `dxvk_CreateD3D9` are released as before.
 
 ### Changed
 - 2026-10-30: `CreateMaterial` with a live hash no longer ignores the new data. An
@@ -351,6 +417,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `requestHostRelease` is set from level 2 (High) by default.
 
 ### Added
+- 2026-11-03: `remixapi_InstanceInfoDecalOrderEXT`
+  (`REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_DECAL_ORDER_EXT` = 0x4E560007), chained on
+  `remixapi_InstanceInfo` for `DrawInstance`, `CreateRetainedInstance(s)` and
+  `UpdateRetainedInstance`. It sets a decal instance's draw order, 0 to 255: overlapping
+  decals composite from the lowest order up. A value past 255 returns
+  `REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS`. Instances without a `DECAL_*` category ignore it,
+  and without the struct decals keep the runtime's order. The bridge does not forward it.
+  `remixapi_Interface` and `REMIXAPI_VERSION` are unchanged. docs/RemixApi.md, "Decal order".
+- 2026-11-02: `remixapi_MaterialInfoTextureTransformEXT`
+  (`REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TEXTURE_TRANSFORM_EXT` = 0x4E560006), chained onto
+  `remixapi_MaterialInfo` to scale, rotate, offset and scroll an opaque or translucent material's
+  textures. Existing structs are unchanged, a material without it has identity controls, and a
+  runtime that predates it ignores it. The 32-bit bridge does not forward it. See
+  `documentation/TextureTransforms.md`.
 - 2026-10-27: color grading, as named exports: `remixapi_SetColorGradePreset`,
   `remixapi_SetColorGrade`, `remixapi_MixColorGradePresets`, `remixapi_GetColorGrade` and
   `remixapi_SaveColorGradePreset`, with `remixapi_ColorGradeEXT`

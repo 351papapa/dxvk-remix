@@ -17,6 +17,7 @@
 #        recorded run (a cold cache can leave a whole run without a ray traced interval).
 # FRAMES frames per run (default 720: the [D3D9v2] and [SceneStats] lines come every 300 frames, so the last full
 #        interval, frames 300-599, holds each scenario's event at frame 450).
+# TIMEOUT seconds per run (default 600). A run that times out or exits with a nonzero code fails.
 # WAIT_BUSY 1: wait for another replay or testhost run to end instead of stopping.
 # STRESS 1: every run with stress mode on (rtx.debug.stress.*), once per seed in SEEDS
 #        (default "1"), each seed's logs and checks in $OUT/stress-seed<n>. The checks are the same, plus a [Stress] line
@@ -43,9 +44,9 @@ STRESS_DELAY_US=${STRESS_DELAY_US:-3000}
 STRESS_CHANCE=${STRESS_CHANCE:-0.25}
 STRESS_SLOTS=${STRESS_SLOTS:-True}
 STRESS_CONF=()
-ALL_D3D9="repeat twice twice-overlay twice-overlay-first worldspace skinned skinned-view-root skinned-passenger ring-reorder ring-static ring-static-precombined topology-churn-omm texcoord-index identity-view fused-world fused-view reset no-present sky sky-numos skybox3d terrain terrain-pbr emitter portals rendertarget vtf instancer fog lights replacement-reject per-draw per-draw-declined per-draw-sentinel bad-values bad-values-clean lifecycle multi-output multi-output-single multi-output-extra gbuffer-nrc gbuffer-pom-sss gbuffer-pom-sss-nrc skinned-view-walk skinned-root-motion skinned-parked skinned-uninit skinned-swap skinned-shared-palette ring-props sky-fog sky-fog-numos"
+ALL_D3D9="repeat twice twice-overlay twice-overlay-first worldspace skinned skinned-view-root skinned-passenger ring-reorder ring-static ring-static-precombined topology-churn-omm texcoord-index identity-view fused-world fused-view reset no-present sky sky-numos skybox3d terrain terrain-pbr emitter portals rendertarget vtf instancer fog lights replacement-reject per-draw per-draw-declined per-draw-sentinel bad-values bad-values-clean lifecycle multi-output multi-output-single multi-output-extra gbuffer-nrc gbuffer-pom-sss gbuffer-pom-sss-nrc skinned-view-walk skinned-root-motion skinned-parked skinned-uninit skinned-swap skinned-shared-palette skinned-view-model-effect ring-props sky-fog sky-fog-numos sky-fog-switch"
 # The Remix API frontend's runs of the conformance cases.
-ALL_API="api-bad-values api-bad-values-clean api-lifecycle api-caller-threads api-caller-threads-single"
+ALL_API="api-bad-values api-bad-values-clean api-lifecycle api-caller-threads api-caller-threads-single api-config-layers api-material-update api-texture-update"
 ALL="$ALL_D3D9 $ALL_API"
 case "$*" in
   d3d9) SCENARIOS=$ALL_D3D9 ;;
@@ -125,7 +126,7 @@ done < <("$TH" --d3d9-hashes | tr -d '\r')
 
 # scenario NAME: sets ARGS (testhost) and CONF (user.conf keys for both modes).
 scenario() {
-  ARGS=(); CONF=(); SHOT=0
+  ARGS=(); CONF=(); SHOT=0; EXTRA_FRAMES=0
   case $1 in
     repeat)        ARGS=(--d3d9 repeat); CONF=("rtx.antiCulling.object.enable=True") ;;
     twice)         ARGS=(--d3d9 twice) ;;
@@ -154,6 +155,9 @@ scenario() {
     # A view model of two skinned draws from one palette with its own field of view: the gun recoils and the main
     # camera kicks while it fires, with a plain muzzle-flash draw after the gun.
     skinned-shared-palette) ARGS=(--d3d9 skinned-shared-palette); CONF=("rtx.viewModel.enable=True") ;;
+    # A view model of skinned draws only that fires, holds its pose, and has a plain view-model draw for part of the cycle.
+    # The screenshot is of a frame after the plain draw ended, while the pose has not changed for 30 frames.
+    skinned-view-model-effect) ARGS=(--d3d9 skinned-view-model-effect); CONF=("rtx.viewModel.enable=True" "rtx.viewModel.scale=0.4"); SHOT=1 ;;
     # 16 alpha-tested bushes appended to one dynamic vertex buffer (DISCARD, then NOOVERWRITE), strips from their start
     # vertex and lists with a base vertex, each switching between two and three quads every 30 frames.
     ring-props) ARGS=(--d3d9 ring-props); CONF=("rtx.opacityMicromap.enable=True") ;;
@@ -163,10 +167,11 @@ scenario() {
     # 72 static alpha-tested objects (48 identical quads, 24 meshes, 24 second passes) streamed through 8 dynamic vertex
     # and index buffer pairs, each draw discarding the next pair at an offset that changes every frame, drawn in a
     # rotated order under an orbiting camera, which skips the objects outside its view (anti-culled). Opacity
-    # micromaps are on.
-    ring-static)   ARGS=(--d3d9 ring-static); CONF=("rtx.antiCulling.object.enable=True" "rtx.opacityMicromap.enable=True") ;;
+    # micromaps are on. The orbit shows the last of the outer meshes for the first time near frame 356, so 300 more frames
+    # put the last interval (frames 600-899) after every object's first draw.
+    ring-static)   ARGS=(--d3d9 ring-static); EXTRA_FRAMES=300; CONF=("rtx.antiCulling.object.enable=True" "rtx.opacityMicromap.enable=True") ;;
     # The same with world * view in WORLD and an identity VIEW.
-    ring-static-precombined) ARGS=(--d3d9 ring-static --precombined); CONF=("rtx.fusedWorldViewMode=2" "rtx.antiCulling.object.enable=True" "rtx.opacityMicromap.enable=True") ;;
+    ring-static-precombined) ARGS=(--d3d9 ring-static --precombined); EXTRA_FRAMES=300; CONF=("rtx.fusedWorldViewMode=2" "rtx.antiCulling.object.enable=True" "rtx.opacityMicromap.enable=True") ;;
     # An alpha-tested fence of cutout quads in one dynamic buffer, drawn with 14 triangles on even frames and 20 on odd
     # ones, with opacity micromaps on.
     topology-churn-omm) ARGS=(--d3d9 topology-churn-omm); CONF=("rtx.opacityMicromap.enable=True") ;;
@@ -190,6 +195,10 @@ scenario() {
                    CONF=("rtx.skyBoxTextures=$H_sky" "rtx.skyMode=0" "rtx.volumetrics.enable=False" "rtx.fogIgnoreSky=True" "rtx.skyReprojectToMainCameraSpace=True") ;;
     # The same while the sky provider (NUMOS) renders the sky.
     sky-fog-numos) ARGS=(--d3d9 sky-fog); SHOT=1
+                   CONF=("rtx.skyBoxTextures=$H_sky" "rtx.skyMode=1" "rtx.volumetrics.enable=False" "rtx.fogIgnoreSky=True" "rtx.skyReprojectToMainCameraSpace=True") ;;
+    # The sky provider renders the sky until frame 500, and then the sky mode goes to the game's sky. Frame 500 falls
+    # inside the sky quad's longest back-off so far (its reject near frame 450 waits 512 frames, past the screenshot).
+    sky-fog-switch) ARGS=(--d3d9 sky-fog-switch --event-frame 500); SHOT=1
                    CONF=("rtx.skyBoxTextures=$H_sky" "rtx.skyMode=1" "rtx.volumetrics.enable=False" "rtx.fogIgnoreSky=True" "rtx.skyReprojectToMainCameraSpace=True") ;;
     terrain)       ARGS=(--d3d9 terrain); CONF=("rtx.terrainTextures=$H_terrain" "rtx.terrainBaker.enableBaking=True") ;;
     # Ground and crate are both terrain, and the testhost writes a mod that gives the ground's material an albedo, a
@@ -235,6 +244,11 @@ scenario() {
     api-bad-values) ARGS=(--bad-values --event-frame 400) ;;
     api-bad-values-clean) ARGS=(--bad-values --clean --event-frame 400) ;;
     api-lifecycle) ARGS=(--lifecycle --event-frame 400) ;;
+    api-config-layers) ARGS=(--config-layers --event-frame 400) ;;
+    # Nothing moves but the updated materials, with the material self-checks on. The extra frames hold the rebuild and
+    # the updates of a material without users, after the window of frames 300-599.
+    api-material-update) ARGS=(--material-update --event-frame 400); EXTRA_FRAMES=300; CONF=("rtx.coreMaterial.gpuCheck=True") ;;
+    api-texture-update) ARGS=(--texture-update --event-frame 400) ;;
     # The same calls from four threads, and from one for the reference.
     api-caller-threads) ARGS=(--caller-threads 4 --event-frame 400) ;;
     api-caller-threads-single) ARGS=(--caller-threads 1 --event-frame 400) ;;
@@ -276,12 +290,15 @@ for sc in $SCENARIOS; do
     mkdir -p "$OUT/shots-$name"
     export DXVK_DUMP_SCREENSHOT_FRAME=$SHOT_FRAME DXVK_SCREENSHOT_PATH="$(cygpath -m "$OUT/shots-$name")/"
   fi
-  timeout $TIMEOUT "$TH" --runtime "$RT" --frames $FRAMES "${ARGS[@]}" > "$OUT/out-$name.txt" 2>&1
+  timeout $TIMEOUT "$TH" --runtime "$RT" --frames $((FRAMES + EXTRA_FRAMES)) "${ARGS[@]}" > "$OUT/out-$name.txt" 2>&1
   rc=$?
+  # The checks read these lines: a run passes only if it printed "frames done" and exited with 0.
+  [ $rc = 124 ] && echo "testhost timed out after ${TIMEOUT} s" >> "$OUT/out-$name.txt"
+  echo "testhost exit $rc" >> "$OUT/out-$name.txt"
   unset DXVK_DUMP_SCREENSHOT_FRAME DXVK_SCREENSHOT_PATH
   if [ -f "$LOG" ]; then cp "$LOG" "$OUT/log-$name.txt"; else : > "$OUT/log-$name.txt"; fi
   echo "=== $name exit $rc"
-  grep -E '^(event|no-present|SKIP|FAILED|bad-values|lifecycle)' "$OUT/out-$name.txt" | head -4
+  grep -E '^(event|no-present|SKIP|FAILED|bad-values|lifecycle|config-layers|material-update|texture-update)' "$OUT/out-$name.txt" | head -4
 done
 
 # The checks. Each line: PASS / FAIL / INFO / SKIP, the scenario, the checklist ID, what is expected and the values.
@@ -316,6 +333,8 @@ class Log:
         self.lines = read(os.path.join(folder, f"log-{sc}-{mode}.txt"))
         self.out = read(os.path.join(folder, f"out-{sc}-{mode}.txt"))
         self.done = any("frames done" in l for l in self.out)
+        # The testhost's exit code that the run step appends (124: timed out). None if the line is missing.
+        self.exit = next((int(m.group(1)) for m in (re.match(r"testhost exit (\d+)$", l) for l in self.out) if m), None)
         self.skip = next((l for l in self.out if l.startswith("SKIP")), None)
         # [D3D9v2] inputs intervals, each with the notEligible line printed right after it (none when empty).
         self.inputs = []
@@ -343,7 +362,7 @@ class Log:
         # "<case>: N calls, M unexpected results" from the testhost.
         self.unexpected = None
         for l in self.out:
-            m = re.match(r"(bad-values|lifecycle): (\d+) calls, (\d+) unexpected results", l)
+            m = re.match(r"(bad-values|lifecycle|config-layers|material-update|texture-update): (\d+) calls, (\d+) unexpected results", l)
             if m:
                 self.unexpected = int(m.group(3))
         # "ring-reorder: N quads, max move M per frame" from the testhost.
@@ -480,8 +499,8 @@ def dds_rgb(path):
         return None
     return [[pixel(y * width + x) for x in range(0, width, 4)] for y in range(0, height, 4)]
 
-def screenshot_luminance(sc, top, bottom):
-    """The mean Rec. 709 luminance of the rows between the fractions top and bottom of the scenario's screenshot."""
+def screenshot_luminance(sc, top, bottom, left=0.0, right=1.0):
+    """The mean Rec. 709 luminance of the region between the given fractions of the scenario's screenshot."""
     folder = os.path.join(out, f"shots-{sc}-on")
     shots = sorted(f for f in os.listdir(folder) if f.startswith("rtxImagePostTonemapping")) if os.path.isdir(folder) else []
     if not shots:
@@ -490,7 +509,7 @@ def screenshot_luminance(sc, top, bottom):
     if rows is None:
         return None, f"{shots[-1]}: format not read"
     band = rows[int(len(rows) * top):int(len(rows) * bottom)]
-    lum = [0.2126 * r + 0.7152 * g + 0.0722 * b for row in band for (r, g, b) in row]
+    lum = [0.2126 * r + 0.7152 * g + 0.0722 * b for row in band for (r, g, b) in row[int(len(row) * left):int(len(row) * right)]]
     return sum(lum) / len(lum), shots[-1]
 
 def report(status, sc, cid, text, values=""):
@@ -523,7 +542,7 @@ def reference(sc):
 # The [SceneInput] counts each conformance case injects (docs/frontend-conformance.md). Every other run injects none.
 SCENE_INPUT = {
     "bad-values": {"transform": 2, "vertexRange": 2, "position": 1},
-    "api-bad-values": {"transform": 5, "camera": 1, "empty": 2, "data": 2, "position": 1, "index": 1, "boneIndex": 1,
+    "api-bad-values": {"transform": 5, "camera": 1, "empty": 2, "data": 4, "position": 1, "index": 1, "boneIndex": 1,
                        "bone": 1, "bonesLimit": 1, "bonesMissing": 10},
     "api-lifecycle": {"unknownInstance": 4, "unknownMesh": 2, "liveMesh": 1},
 }
@@ -537,8 +556,9 @@ for sc in sys.argv[3:]:
     if on.skip:
         report("SKIP", sc, "-", on.skip)
         continue
-    if not on.done:
-        report("FAIL", sc, "run", "the run finishes (testhost: ... frames done)", f"{on.done}")
+    if not on.done or on.exit != 0:
+        report("FAIL", sc, "run", "the run finishes (testhost: ... frames done) and the testhost exits with 0",
+               f"done={on.done} exit={on.exit}" + (" (timed out)" if on.exit == 124 else ""))
         continue
 
     # Every run, both frontends: backend lines only.
@@ -551,7 +571,8 @@ for sc in sys.argv[3:]:
     injected = {k: v for k, v in SCENE_INPUT.get(sc, {}).items()}
     expect(on.sceneInput == injected, sc, "SI", "[SceneInput] counts equal the injected counts",
            f"expected {fmt(injected)}, got {fmt(on.sceneInput)}")
-    if sc in ("bad-values", "lifecycle", "api-bad-values", "api-bad-values-clean", "api-lifecycle", "bad-values-clean"):
+    if sc in ("bad-values", "lifecycle", "api-bad-values", "api-bad-values-clean", "api-lifecycle", "bad-values-clean",
+              "api-config-layers", "api-material-update", "api-texture-update"):
         if on.unexpected is not None or sc.startswith("api-"):
             expect(None if on.unexpected is None else on.unexpected == 0, sc, "ret",
                    "the testhost saw the return codes of the case's table", f"unexpected={on.unexpected}")
@@ -569,8 +590,6 @@ for sc in sys.argv[3:]:
                        f"clean {s_clean}/{h_clean}, now {s_bad}/{h_bad}")
             else:
                 report("INFO", sc, "good", "run the -clean scenario too to compare the good objects", f"{s_bad}/{h_bad}")
-        if sc.startswith("api-"):
-            continue
     if sc in ("multi-output", "multi-output-extra"):
         single = Log("multi-output-single", "on")
         if single.stats:
@@ -582,6 +601,51 @@ for sc in sys.argv[3:]:
                    f"now {len(on.stats)} lines {frames(on)} {num(on.stat('surfaces'))}")
         else:
             report("INFO", sc, "one", "run multi-output-single too to compare")
+    if sc == "api-texture-update":
+        totals = [l for l in on.lines if "[TextureUpdate] totals:" in l]
+        last = totals[-1] if totals else ""
+        expect(bool(totals) and val(last, "dropped") == 0 and val(last, "rects") > 0 and val(last, "mipTexels") <= 150 * val(last, "rects"),
+               sc, "TU", "no dropped batch, and mip work that follows the changed rectangles", last.split("[TextureUpdate] ", 1)[-1])
+        held = on.perfCpu[1:2]  # The logs come per 300 frames, so the second line is frames 300-599.
+        expect(bool(held) and all(",created:0.00" in l for l in held), sc, "TU0",
+               "no retained entry built in the patches' window (frames 300-599)", (held[0][:200] if held else "no window"))
+    if sc == "api-material-update":
+        # The testhost's timeline is in remix_testhost.cpp (--material-update). The runtime logs the totals every 300
+        # frames while something changed, so the first line is frame 600 and the last frame 900.
+        totals = [l for l in on.lines if "[MaterialUpdate] totals:" in l]
+        first = totals[0] if totals else ""
+        last = totals[-1] if totals else ""
+        # 261 + 120 parameter updates and the two of the material without users, and the alpha change. The update of
+        # frame 760 repeats the values the alpha change sent, so it is no change and not counted. A slot left unwritten
+        # while it had no user makes the update back to the first value a rebuild.
+        expect(len(totals) >= 2 and val(last, "rebuilt") == 1 and val(last, "inPlace") == 383, sc, "MU",
+               "one rebuild for the alpha change, every other update in place, also with no user", last.split("[MaterialUpdate] ", 1)[-1])
+        # Uploads that only the updates caused, in frames whose scene was unchanged. None means the scene was not still,
+        # and the case does not test what it should.
+        expect(bool(first) and val(first, "staticUploads") is not None and val(first, "staticUploads") >= 200, sc, "MUS",
+               "the parameter updates were uploaded while the scene stood still (frames 320-580)", first.split("[MaterialUpdate] ", 1)[-1])
+        # rtx.coreMaterial.selfCheck compares the records last uploaded with the materials. A record that missed an
+        # update differs. gpuCheck compares the uploaded tables on the GPU with each other.
+        def checks(kind):
+            out = []
+            for l in on.lines:
+                if f"[CoreMaterial] {kind} surfaces=" in l:
+                    m = re.search(r"\(frame (\d+)\)", l)
+                    out.append((int(m.group(1)) if m else -1, val(l, "mismatches")))
+            return out
+        host = checks("check")
+        gpu = checks("gpuCheck")
+        after = lambda rows, lo, hi: any(lo <= f <= hi for f, _ in rows)
+        expect(after(host, 590, 620) and after(host, 890, 920) and all(m == 0 for _, m in host), sc, "MUC",
+               "the uploaded material records match the materials after each update window (frames 600 and 900)", str(host))
+        expect(bool(gpu) and all(m == 0 for _, m in gpu), sc, "MUG",
+               "the material tables on the GPU agree with each other", str(gpu))
+        held = on.perfCpu[1:2]  # The logs come per 300 frames, so the second line is frames 300-599.
+        transientBuilt = [re.search(r"transientPerFrame=\S*?\bbuilt:([\d.]+)", l) for l in held]
+        expect(bool(held) and all(",created:0.00" in l for l in held) and all(m and float(m.group(1)) == 0 for m in transientBuilt),
+               sc, "MU0", "no retained entry or transient instance built per frame in the updates' window (frames 300-599)",
+               (held[0][:200] if held else "no window"))
+        report("INFO", sc, "slots", "surface material slots the live materials hold", f"liveSlots={val(last, 'liveSlots')}")
     if sc == "api-caller-threads":
         single = Log("api-caller-threads-single", "on")
         s_mt, h_mt = num(on.stat("surfaces")), num(on.stat("hidden"))
@@ -626,8 +690,8 @@ for sc in sys.argv[3:]:
     expect(not any("Input and mofified geometry have different" in l for l in on.lines), sc, "R3",
            "no refit across a topology change ([RTX Opacity Micromap] different primitive counts)")
     ne = on.lastNotEligible()
-    if sc in ("replacement-reject", "sky-numos", "bad-values"):
-        # The rejected crate waits out its back-off, so only that class may show.
+    if sc in ("replacement-reject", "sky-numos", "sky-fog-numos", "sky-fog-switch", "bad-values"):
+        # The rejected draw waits out its back-off, so only that class may show.
         expect(None if ne is None else all(c.startswith("backoff=") for c in ne.split()), sc, "cov",
                "on: [D3D9v2] notEligible shows no class but backoff (last interval)", ne or "")
     else:
@@ -637,8 +701,8 @@ for sc in sys.argv[3:]:
         # The asset resolver cannot expand a replacement without a mesh, so the crate is rejected under its reason.
         expect(None if rej is None else "replacement: no meshes=" in rej, sc, "rej",
                "on: rejected: replacement: no meshes (last interval)", rej or "")
-    elif sc == "sky-numos":
-        # The backend renders its own sky, so the crate's sky draws are dropped under the preparation's reason.
+    elif sc in ("sky-numos", "sky-fog-numos", "sky-fog-switch"):
+        # The backend renders its own sky, so the game's sky draws are dropped under the preparation's reason.
         expect(None if rej is None else "not submitted=" in rej, sc, "rej",
                "on: rejected: not submitted (last interval; the game's sky draws are dropped)", rej or "")
     elif sc == "bad-values":
@@ -730,6 +794,21 @@ for sc in sys.argv[3:]:
         late = num(on.lastDirect("skinDeferredLate"))
         expect(None if late is None else late == 0, sc, "SV1",
                "on: skinDeferredLate=0 in the last interval (no view-model draw is decomposed with the last frame's camera)", f"skinDeferredLate={late}")
+        frames, cameras = on.lastInputsTotal("viewModelFrames"), on.lastInputsTotal("viewModelCameraFrames")
+        expect(both(frames, cameras, lambda f, c: f > 0 and f == c), sc, "SV2",
+               "on: every frame with a view-model draw sets up the view-model camera", f"viewModelFrames={frames} viewModelCameraFrames={cameras}")
+    elif sc == "skinned-view-model-effect":
+        frames, cameras = on.lastInputsTotal("viewModelFrames"), on.lastInputsTotal("viewModelCameraFrames")
+        expect(both(frames, cameras, lambda f, c: f == 300 and c == 300), sc, "VE1",
+               "on: all 300 frames of the last interval have a view-model draw and set up the view-model camera, with or without the plain draw",
+               f"viewModelFrames={frames} viewModelCameraFrames={cameras}")
+        # The view model covers the right of the screen, so that region differs from the empty sky on the left. The sky is
+        # brighter than the view model under a sky provider and black without one.
+        covered, shot = screenshot_luminance(sc, 0.05, 0.4, 0.62, 0.9)
+        empty, _ = screenshot_luminance(sc, 0.05, 0.4, 0.1, 0.38)
+        expect(both(covered, empty, lambda c, e: abs(c - e) > 0.5 * max(c, e)), sc, "VE2",
+               "on: the view model is on screen 30 frames after its last pose change and 10 frames after the plain draw ended",
+               f"right={covered} left={empty} ({shot})")
     elif sc == "ring-props":
         acc = num(on.lastDirect("accepted"))
         expect(None if acc is None else acc == 0, sc, "RP1", "on: accepted=0 in the last interval (each bush keeps its object)", f"accepted={acc}")
@@ -770,15 +849,19 @@ for sc in sys.argv[3:]:
         # Static objects that arrive with the same bytes in another discarded buffer at another offset every frame keep
         # their objects: no new or released object, no slot taken over by a look-alike (a jump resets the history and
         # the opacity micromaps), every draw handed over, and with separate matrices every draw a repeat.
+        # With an identity VIEW the scene's world is view space, so every object moves. An object that leaves the view is
+        # not anti-culled (LifetimePolicy, wasMovingWhenLastSeen), and it comes back at another place as a new object. The
+        # orbit brings an outer mesh into view every 30 frames and takes one out, 10 of each per interval.
+        reentries = 10 if sc == "ring-static-precombined" else 0
         acc, rel = num(on.lastDirect("accepted")), num(on.lastDirect("released"))
-        expect(both(acc, rel, lambda a, b: a == 0 and b == 0), sc, "RS1",
-               "on: accepted=0 released=0 in the last interval (every object keeps its object)", f"accepted={acc} released={rel}")
+        expect(both(acc, rel, lambda a, b: a <= reentries and b <= reentries), sc, "RS1",
+               f"on: accepted<={reentries} released<={reentries} in the last interval (every object in view keeps its object)", f"accepted={acc} released={rel}")
         resets, jumps = num(on.lastDirect("historyResets")), on.historyJumps()
         expect(both(resets, jumps, lambda r, j: r == 0 and j == 0), sc, "RS2",
                "on: historyResets=0 (jumps 0) in the last interval (no draw takes a look-alike's slot)",
                f"historyResets={resets} jumps={jumps} (all intervals: {[on.historyJumps(i) for i in range(len(on.direct))]})")
         hand = on.lastInputsTotal("handovers")
-        expect(None if hand is None else hand == 0, sc, "RS3", "on: handovers=0 in the last [D3D9v2] inputs interval (no object handed over again)",
+        expect(None if hand is None else hand <= reentries, sc, "RS3", f"on: handovers<={reentries} in the last [D3D9v2] inputs interval (no object in view handed over again)",
                f"handovers={hand}")
         dropped = num(on.lastInputs("dropped"))
         expect(None if dropped is None else dropped == 0, sc, "RS4", "on: dropped=0 in the last interval (every draw is handed over)",
@@ -854,7 +937,14 @@ for sc in sys.argv[3:]:
         misses = num(on.lastDirect("rasterMisses"))
         expect(None if misses is None else misses == 0, sc, "B1s", "on: rasterMisses=0 (its per-frame draws update the skybox transforms)",
                f"rasterMisses={misses}")
-    elif sc in ("sky-fog", "sky-fog-numos"):
+    elif sc in ("sky-fog", "sky-fog-numos", "sky-fog-switch"):
+        if sc == "sky-fog-numos":
+            # Only the sky quad may be dropped: the ground and the crate stay in the scene.
+            expect(None if s_on is None else s_on == 2, sc, "SF2", "on: surfaces=2 (only the game's sky draw is dropped)",
+                   f"surfaces={s_on}")
+        if sc == "sky-fog-switch":
+            switched = any("[Session] setting changed: rtx.skyMode 1 -> 0" in l for l in on.lines)
+            expect(switched, sc, "SF3", "on: the runtime took the sky mode change")
         # The upper quarter of the view shows only the sky. Nearly black fog laid over it reads below 0.02.
         sky, shot = screenshot_luminance(sc, 0.0, 0.25)
         expect(None if sky is None else sky > 0.1, sc, "SF1",

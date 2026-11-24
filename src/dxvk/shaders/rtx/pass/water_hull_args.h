@@ -10,6 +10,7 @@ typedef int HullInt;
 #endif
 #define HULL_SIDE 129
 #define HULL_COUNT (HULL_SIDE * HULL_SIDE)
+#define WATER_HULL_CAPS 227
 struct WaterHullArgs {
   HullUint operation;
   HullInt shiftX, shiftY;
@@ -17,6 +18,7 @@ struct WaterHullArgs {
   float originX, originY, spacing, dt;
   float speed, damping, strength, maxHeight;
   float waterMapOriginX, waterMapOriginY, waterMapCellSize;
+  HullUint boatHullWaveCap;
 };
-struct WaterHullForce { float x,y,vx,vy,radius,length,pad0,pad1; };
+struct WaterHullForce { float x,y,vx,vy,radius,length,boatFootprint,pad1; };
 #endif

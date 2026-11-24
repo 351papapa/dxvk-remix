@@ -54,6 +54,7 @@
 #include "rtx_render/rtx_shader_manager.h"
 #include "rtx_render/rtx_camera.h"
 #include "rtx_render/rtx_context.h"
+#include "rtx_render/rtx_geometry_utils.h"
 #include "rtx_render/rtx_pathtracer_integrate_direct.h"
 #include "rtx_render/rtx_pathtracer_gbuffer.h"
 #include "rtx_render/rtx_hash_collision_detection.h"
@@ -62,6 +63,7 @@
 #include "../shaders/rtx/pass/wetness_args.h"
 #include "../shaders/rtx/pass/window_light_args.h"
 #include "rtx_render/rtx_pipeline_stats.h"
+#include "rtx_render/rtx_gpu_breadcrumbs.h"
 #include "rtx_render/rtx_stress.h"
 #include "rtx_render/rtx_fork_api_recorder.h"
 #include "rtx_render/rtx_scene_interface.h"
@@ -839,8 +841,60 @@ namespace dxvk {
     ImGui::PopStyleColor();
 
     ImGui::TextWrapped("%s dynamically uses available VRAM to maximize texture quality.", productName().c_str());
-    
+
     ImGui::Dummy(ImVec2 { 4, 0 });
+  }
+
+  void ImGUI::showAllocatorChunks() const {
+    DxvkMemoryAllocator& allocator = m_device->getCommon()->memoryManager();
+    const VkPhysicalDeviceMemoryProperties& props = allocator.getMemoryProperties();
+    const DxvkMemoryAllocator::AllocTotals totals = allocator.getAllocTotals();
+    const auto mib = [] (VkDeviceSize bytes) { return (unsigned long long) (bytes >> 20); };
+
+    ImGui::Text("vkAllocateMemory: %llu calls, %.1f ms in total, longest %.2f ms",
+                (unsigned long long) totals.calls, totals.totalMs, totals.maxMs);
+    ImGui::Text("Chunks made %llu, freed %llu", (unsigned long long) totals.chunksMade, (unsigned long long) totals.chunksFreed);
+
+    // Each row is one chunk class of one memory type. Memory outside chunks is dedicated allocations.
+    const ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit;
+    if (!ImGui::BeginTable("##allocatorChunks", 10, flags)) {
+      return;
+    }
+    const char* kHeaders[] = { "Type", "Class", "Chunks", "Empty", "Draining", "Chunk MiB", "Used MiB", "Free MiB", "Free % of Used", "Largest Free MiB" };
+    for (const char* header : kHeaders) {
+      ImGui::TableSetupColumn(header);
+    }
+    ImGui::TableHeadersRow();
+
+    for (uint32_t typeId = 0; typeId < props.memoryTypeCount; typeId++) {
+      const DxvkMemoryAllocator::ChunkUsage usage = allocator.getChunkUsageOfType(typeId);
+      if (usage.chunkCount == 0) {
+        continue;
+      }
+      const VkMemoryPropertyFlags typeFlags = props.memoryTypes[typeId].propertyFlags;
+      const char* kind = (typeFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+        ? ((typeFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) ? "device, mapped" : "device")
+        : "system";
+      for (uint32_t p = 0; p < uint32_t(DxvkMemoryAllocator::ChunkPool::Count); p++) {
+        const DxvkMemoryAllocator::PoolUsage& pool = usage.pools[p];
+        if (pool.chunkCount == 0) {
+          continue;
+        }
+        const VkDeviceSize used = pool.chunkBytes - pool.freeBytes;
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn(); ImGui::Text("%u (%s)", typeId, kind);
+        ImGui::TableNextColumn(); ImGui::TextUnformatted(DxvkMemoryAllocator::chunkPoolName(DxvkMemoryAllocator::ChunkPool(p)));
+        ImGui::TableNextColumn(); ImGui::Text("%u", pool.chunkCount);
+        ImGui::TableNextColumn(); ImGui::Text("%u", pool.emptyChunkCount);
+        ImGui::TableNextColumn(); ImGui::Text("%u", pool.drainingCount);
+        ImGui::TableNextColumn(); ImGui::Text("%llu", mib(pool.chunkBytes));
+        ImGui::TableNextColumn(); ImGui::Text("%llu", mib(used));
+        ImGui::TableNextColumn(); ImGui::Text("%llu", mib(pool.freeBytes));
+        ImGui::TableNextColumn(); ImGui::Text("%.1f", used ? 100.0 * double(pool.freeBytes) / double(used) : 0.0);
+        ImGui::TableNextColumn(); ImGui::Text("%llu", mib(pool.largestFreeSlice));
+      }
+    }
+    ImGui::EndTable();
   }
 
   void ImGUI::switchMenu(UIType type, bool force) {
@@ -2264,7 +2318,8 @@ namespace dxvk {
         bool pendingEnabled = optionLayer.getPendingEnabled();
         float pendingStrength = optionLayer.getPendingBlendStrength();
         float pendingThreshold = optionLayer.getPendingBlendThreshold();
-        const bool isLayerActive = !hasSaveableConfig || (pendingEnabled && pendingStrength > pendingThreshold);
+        const bool hasBlendControls = (hasSaveableConfig && !isUserLayer) || optionLayer.hasHostBlend();
+        const bool isLayerActive = (!hasSaveableConfig && !optionLayer.hasHostBlend()) || (pendingEnabled && pendingStrength > pendingThreshold);
         
         // Apply header styling
         bool pushedStyle = false;
@@ -2330,8 +2385,8 @@ namespace dxvk {
             }
           }
           
-          // Enable/blend controls only for saveable config layers (Remix Config, User, dynamically loaded mods)
-          if (hasSaveableConfig && !isUserLayer) {
+          // Enable/blend controls only for saveable config layers (Remix Config, dynamically loaded mods) and host layers.
+          if (hasBlendControls) {
             const std::string optionLayerEnabledText = "Enabled###Enabled_" + displayName;
             const std::string optionLayerStrengthText = " Strength###Strength_" + displayName;
             const std::string optionLayerThresholdText = " Threshold###Threshold_" + displayName;
@@ -2342,12 +2397,20 @@ namespace dxvk {
 
             if (IMGUI_ADD_TOOLTIP(ImGui::SliderFloat(optionLayerStrengthText.c_str(), &pendingStrength, 0.0f, 1.0f),
                                   "Adjusts the blending strength of this option layer (0 = off, 1 = full effect).")) {
-              optionLayer.requestBlendStrength(pendingStrength);
+              if (optionLayer.hasHostBlend()) {
+                optionLayer.setHostBlend({ pendingStrength, pendingThreshold });
+              } else {
+                optionLayer.requestBlendStrength(pendingStrength);
+              }
             }
 
             if (IMGUI_ADD_TOOLTIP(ImGui::SliderFloat(optionLayerThresholdText.c_str(), &pendingThreshold, 0.0f, 1.0f),
                                   "Sets the blending strength threshold for this option layer.")) {
-              optionLayer.requestBlendThreshold(pendingThreshold);
+              if (optionLayer.hasHostBlend()) {
+                optionLayer.setHostBlend({ pendingStrength, pendingThreshold });
+              } else {
+                optionLayer.requestBlendThreshold(pendingThreshold);
+              }
             }
           }
           
@@ -2882,10 +2945,13 @@ namespace dxvk {
       ImGui::SetCursorPosX(x + startX + (thumbnailSize - extent.x) / 2.f);
       ImGui::SetCursorPosY(y + (thumbnailSize - extent.y) / 2.f);
 
+      // An ImageButton's ID is its texID alone, so thumbnails that share an image view would share one widget.
+      ImGui::PushID(reinterpret_cast<const void*>(static_cast<uintptr_t>(texHash)));
       if (ImGui::ImageButton(texImgui.texID, extent)) {
         clickedOnTextureButton = true;
         texture_popup::g_wasLeftClick = true;
       }
+      ImGui::PopID();
 
       if (!showLegacyTextureGui() || uniqueId == texture_popup::lastOpenCategoryId) {
         if (g_jumpto.load() == texHash) {
@@ -4032,42 +4098,6 @@ namespace dxvk {
     }
   }
 
-  void ImGUI::showDLFGOptions(const Rc<DxvkContext>& ctx) {
-    const bool supportsDLFG = ctx->getCommonObjects()->metaNGXContext().supportsDLFG() && !ctx->getCommonObjects()->metaDLFG().hasDLFGFailed();
-    const uint32_t maxInterpolatedFrames = ctx->getCommonObjects()->metaNGXContext().dlfgMaxInterpolatedFrames();
-    const bool supportsMultiFrame = maxInterpolatedFrames > 1;
-
-    if (!supportsDLFG) {
-      ImGui::BeginDisabled();
-    }
-
-    bool dlfgChanged = RemixGui::Checkbox("Enable DLSS Frame Generation", &DxvkDLFG::enableObject());
-    if (supportsMultiFrame) {
-      dlfgMfgModeCombo.getKey(&DxvkDLFG::maxInterpolatedFramesObject());
-    }
-
-    const auto& reason = ctx->getCommonObjects()->metaNGXContext().getDLFGNotSupportedReason();
-    if (reason.size()) {
-      RemixGui::SetTooltipToLastWidgetOnHover(reason.c_str());
-      ImGui::TextWrapped(reason.c_str());
-    }
-
-    if (!supportsDLFG) {
-      ImGui::EndDisabled();
-    }
-
-    // Need to change Reflex in sync with DLFG, not on the next frame.
-    if (dlfgChanged) {
-      if (!supportsDLFG) {
-        DxvkDLFG::enable.setDeferred(false);
-      } else if (!DxvkDLFG::enable()){
-        // DLFG was just enabled.  force Reflex to Low Latency.
-        RtxOptions::reflexMode.setDeferred(ReflexMode::LowLatency);
-      }
-    }
-
-  }
-
   void ImGUI::showReflexOptions(const Rc<DxvkContext>& ctx, bool displayStatsWindowToggle) {
     RtxReflex& reflex = m_device->getCommon()->metaReflex();
 
@@ -4283,6 +4313,11 @@ namespace dxvk {
       RemixGui::DragInt("API Retained: Self-Check Steady Path Every N Frames (0 = off)", &RtxOptions::retainedSteadySelfCheckFramesObject(), 1.f, 0, 100000);
       RemixGui::DragInt("Scene: Self-Check Every N Frames (0 = off)", &scene::Options::selfCheckFramesObject(), 1.f, 0, 100000);
       RemixGui::Checkbox("Log Sampled GPU Stage Timings (verbose)", &RtxContext::gpuStagesObject());
+      RemixGui::Checkbox("Device Fault Diagnostics on NVIDIA (restart required)", &GpuBreadcrumbs::deviceFaultDiagnosticsObject());
+      RemixGui::SetTooltipToLastWidgetOnHover(
+        "rtx.deviceFaultDiagnostics. Restart required: the Vulkan extensions are enabled at device creation (save rtx.conf first).\n"
+        "After a device loss, remix-dxvk.log gets [DeviceFault] lines: the driver's fault description, each faulting GPU address\n"
+        "with the buffer that holds or recently held it, and the pass the GPU was in. GPUs other than NVIDIA always have this.");
       frontend_ui::drawPanels(frontend_ui::Group::SelfChecks);
       ImGui::Unindent();
     }
@@ -4837,9 +4872,7 @@ namespace dxvk {
 
       RtxOptions::updatePresetFromUpscaler();
 
-      if (RtxOptions::upscalerType() == UpscalerType::DLSS && !ctx->getCommonObjects()->metaDLSS().supportsDLSS()) {
-        RtxOptions::upscalerType.setDeferred(UpscalerType::TAAU);
-      }
+      RtxOptions::replaceUnsupportedUpscaler(ctx->getDevice().ptr());
 
       if (RtxOptions::isRayReconstructionEnabled()) {
         dlssProfileCombo.getKey(&RtxOptions::qualityDLSSObject());
@@ -5319,6 +5352,7 @@ namespace dxvk {
       RemixGui::DragInt("Max Prims in Merged BLAS", &RtxOptions::maxPrimsInMergedBLASObject(), 1.f, 100, 0);
       RemixGui::Checkbox("Force Merge All Meshes", &RtxOptions::forceMergeAllMeshesObject());
       RemixGui::Checkbox("Minimize BLAS Merging", &RtxOptions::minimizeBlasMergingObject());
+      RemixGui::Checkbox("Defer Deforming Geometry Uploads", &RtxGeometryUtils::deferVertexUploadsObject());
       if (RemixGui::CollapsingHeader("Acceleration Structure Tuning", collapsingHeaderClosedFlags)) {
         ImGui::Indent();
         RemixGui::DragInt("Share Small BLAS at N Instances (0 = off)", &RtxOptions::minInstancesToShareSmallBlasObject(), 1.f, 0, 4096);
@@ -5337,6 +5371,7 @@ namespace dxvk {
         RemixGui::Checkbox("Compact Stable BLAS", &RtxOptions::compactStableBlasObject());
         RemixGui::DragInt("Compact BLAS Unchanged for N Frames", &RtxOptions::compactStableBlasFramesObject(), 1.f, 1, 100000);
         RemixGui::DragInt("Rebuild BLAS After N Refits (0 = never)", &RtxOptions::maxBlasRefitsBeforeRebuildObject(), 1.f, 0, 100000);
+        RemixGui::Checkbox("Temporal Passes Trace the Previous Frame's TLAS", &AccelManager::usePreviousTlasObject());
         RemixGui::Checkbox("Refit TLAS While Instances Are Unchanged", &AccelManager::tlasRefitObject());
         RemixGui::DragInt("TLAS: Full Build After N Refits", &AccelManager::tlasRefitRebuildFramesObject(), 1.f, 1, 1000);
         RemixGui::DragFloat("TLAS: Full Build When Moved Fraction Exceeds", &AccelManager::tlasRefitMovedFractionObject(), 0.01f, 0.f, 1.f, "%.2f");
@@ -5396,6 +5431,10 @@ namespace dxvk {
                     (unsigned long long) (freed.pooledBlas >> 20), (unsigned long long) (freed.scratch >> 20),
                     (unsigned long long) (freed.emptyChunks >> 20), (unsigned long long) (freed.importCapSkipped >> 20), freed.levelChanges);
       }
+      if (ImGui::TreeNode("Allocator Chunks##vrambudget")) {
+        showAllocatorChunks();
+        ImGui::TreePop();
+      }
       RemixGui::Checkbox("Enable VRAM Budget", &VramBudget::enableObject());
       if (ImGui::TreeNode("Advanced##vrambudget")) {
         ImGui::BeginDisabled(!VramBudget::enable());
@@ -5411,6 +5450,9 @@ namespace dxvk {
         RemixGui::Checkbox("Drain Sparse Memory Chunks", &VramBudget::drainSparseChunksObject());
         RemixGui::DragInt("Released Import Copy Size (px, 0 = keep game image)", &VramBudget::releasedImportMaxSizeObject(), 16.f, 0, 16384);
         RemixGui::DragFloat("Drain Chunks Used Below (%)", &VramBudget::drainOccupancyPercentObject(), 0.5f, 1.f, 100.f, "%.0f");
+        RemixGui::Checkbox("Move Textures Out of Draining Chunks", &VramBudget::relocateDrainingTexturesObject());
+        RemixGui::DragInt("Drop Mips Unsampled for Frames (0 = never)", &VramBudget::idleMipFramesObject(), 10.f, 0, 100000);
+        RemixGui::DragInt("Evict Micromaps Unused for Frames (0 = at limit only)", &VramBudget::idleMicromapFramesObject(), 10.f, 0, 100000);
         RemixGui::DragInt("Log Interval Frames (0 = changes only)", &VramBudget::logIntervalFramesObject(), 1.f, 0, 100000);
         RemixGui::Separator();
         RemixGui::Checkbox("L1: Free Idle Pooled BLAS and Scratch", &VramBudget::freeIdleAccelMemoryObject());
@@ -5670,6 +5712,7 @@ namespace dxvk {
           }
           RemixGui::Checkbox("Enable Bounding Box Hash For Duplication Check", &RtxOptions::AntiCulling::Object::hashInstanceWithBoundingBoxHashObject());
           RemixGui::InputInt("Instance Max Size", &RtxOptions::AntiCulling::Object::numObjectsToKeepObject(), 1, 1, 0);
+          RemixGui::DragFloat("Adaptive Retention Scale (0 = off)", &RtxOptions::AntiCulling::Object::adaptiveRetentionScaleObject(), 0.05f, 0.0f, 8.0f);
           RemixGui::DragFloat("Anti-Culling Fov Scale", &RtxOptions::AntiCulling::Object::fovScaleObject(), 0.01f, 0.1f, 2.0f);
           RemixGui::DragFloat("Anti-Culling Far Plane Scale", &RtxOptions::AntiCulling::Object::farPlaneScaleObject(), 0.1f, 0.1f, 10000.0f);
         }

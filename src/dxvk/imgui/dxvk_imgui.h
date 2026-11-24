@@ -257,7 +257,6 @@ namespace dxvk {
     void showSccrSettings(DxvkObjects* common);
     void showDeveloperSection(const Rc<DxvkContext>& ctx);
 
-    void showDLFGOptions(const Rc<DxvkContext>& ctx);
     void showReflexOptions(const Rc<DxvkContext>& ctx, bool displayStatsWindowToggle);
     void showReflexLatencyStats();
 
@@ -300,6 +299,8 @@ namespace dxvk {
     };
     VideoMemoryUsage getVideoMemoryUsage() const;
     void showMemoryStats() const;
+    // Draws the allocator's chunk use per memory type and chunk class, and its allocation counters.
+    void showAllocatorChunks() const;
     // Draws the video memory use as one labeled bar that starts controlOffsetX from the start of the line.
     void showCompactMemoryStats(float controlOffsetX) const;
     bool showRayReconstructionEnable(bool supportsRR);

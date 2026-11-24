@@ -149,8 +149,8 @@ namespace dxvk {
     // Implementation in rtx_fork_light.cpp.
     void flushPendingLightMutations(LightManager& mgr);
 
-    // Updates an externally tracked light in place, with static-light sleep.
-    // A static light stops copying new data once isStaticCount reaches numFramesToPutLightsToSleep,
+    // Updates an externally tracked or external API light in place, with static-light sleep.
+    // A static light stops copying unchanged data once isStaticCount reaches numFramesToPutLightsToSleep,
     // which preserves its temporal denoiser data.
     // Pass kInvalidExternallyTrackedLightId as externalId for an external API light.
     // Implementation in rtx_fork_light.cpp.
@@ -263,6 +263,19 @@ namespace dxvk {
       RemixApiDevice*     remixDevice,
       remixapi_TextureHandle handle);
 
+    // remixapi_UpdateTexture. The caller does not hold apiMutex. It is taken only to queue the write.
+    remixapi_ErrorCode updateTexture(
+      RemixApiDevice*     remixDevice,
+      dxvk::mutex&        apiMutex,
+      const remixapi_TextureUpdateInfo* infos,
+      uint32_t            count);
+    // Marks a handle as a D3D11 import, which remixapi_UpdateTexture rejects.
+    void noteImportedTexture(remixapi_TextureHandle handle);
+    // The size of one texel of a texture remixapi_UpdateTexture can write, or 0.
+    uint32_t updatableTextureElementSize(remixapi_TextureHandle handle);
+    // A new device starts with no known textures.
+    void forgetApiTextures();
+
     // Fires the beginScene callback once per frame, on the first API submission of the frame.
     // Called from the instance, light and retained draw entry points before they take s_mutex.
     // Implementation in rtx_fork_api_entry.cpp.
@@ -289,6 +302,12 @@ namespace dxvk {
     // Implementation in rtx_fork_api_entry.cpp.
     void presentCallbackDispatch();
 
+    // Ends the frame, so the next API submission fires the beginScene callback again.
+    // Called from the D3D9 swapchain's Present of the scene output, which also ends the frame of a host that
+    // presents with the game's own device.
+    // Implementation in rtx_fork_api_entry.cpp.
+    void nativePresentEndFrame();
+
     // Fills the RegisterCallbacks, AutoInstancePersistentLights and UpdateLightDefinition interface slots.
     // Only these extern "C" functions can be named from another translation unit.
     // remixapi_InitializeLibrary assigns the anonymous-namespace entry points itself.
@@ -314,16 +333,28 @@ namespace dxvk {
       RemixApiDevice*     remixDevice,
       remixapi_VramStats*  out_stats);
 
-    // --- FSR 3.1 upscaling, RCAS sharpening and frame generation -------------
+    // --- AMD FSR upscaling, RCAS sharpening and frame generation -------------
     //
-    // The FidelityFX runtime is delay-loaded (see /DELAYLOAD in src/dxvk/meson.build).
-    // Without amd_fidelityfx_vk.dll these hooks report FSR as unsupported instead of raising
+    // The AMD FSR loader is delay-loaded (see /DELAYLOAD in src/dxvk/meson.build).
+    // Without amd_fidelityfx_loader_vk.dll these hooks report FSR as unsupported instead of raising
     // a delay-load exception.
 
-    // Returns true when amd_fidelityfx_vk.dll loads. The result is probed once and cached.
-    // Every FidelityFX call is gated on it.
+    // Returns true when amd_fidelityfx_loader_vk.dll loads. The result is probed once and cached.
+    // Every FFX call is gated on it.
     // Implementation in rtx_fork_fsr.cpp.
     bool fsrRuntimeAvailable();
+
+    // Returns true when the loader loads and it can find the effect DLL for upscaling.
+    // Implementation in rtx_fork_fsr.cpp.
+    bool fsrUpscalerAvailable();
+
+    // Returns true when the loader loads and it can find the effect DLL for frame generation.
+    // Implementation in rtx_fork_fsr.cpp.
+    bool fsrFrameGenerationAvailable();
+
+    // Returns the name of the DLL that makes upscaling or frame generation unavailable.
+    // Implementation in rtx_fork_fsr.cpp.
+    const char* fsrMissingDll(bool frameGeneration);
 
     // Returns true when FSR is the selected upscaler and its pass is active.
     // Requires friend access to RtxContext::m_common.
@@ -351,12 +382,12 @@ namespace dxvk {
     // Implementation in rtx_fork_fsr.cpp.
     uint32_t fsrJitterSequenceLength(uint32_t finalWidth, uint32_t renderWidth);
 
-    // Returns true when FSR frame generation is selected, enabled and supported on this device.
+    // Returns true when FSR frame generation is selected and supported on this device, and has not failed for the session.
     // Backs DxvkContext::isFSRFGEnabled, which D3D9SwapChainEx uses to choose its presenter.
     // Implementation in rtx_fork_fsr_framegen.cpp.
     bool isFsrFrameGenEnabled(DxvkDevice* device);
 
-    // Returns true when either frame-generation backend is enabled.
+    // Returns true when a frame-generation backend is selected.
     // The dev menu disables its V-Sync widgets while this is true.
     // Implementation in rtx_fork_upscaler_ui.cpp.
     bool anyFrameGenerationEnabled();
@@ -365,14 +396,13 @@ namespace dxvk {
     // Implementation in rtx_fork_upscaler_ui.cpp.
     bool anyFrameGenerationSupported(const Rc<DxvkContext>& ctx, bool isDlfgSupported);
 
-    // Draws the frame-generation panel: the Off / DLSS / FSR combo, a status line
+    // Draws the frame-generation panel: the Off / DLSS / FSR combo, the status with its reason,
     // and the selected backend's extra controls.
-    // The combo is the enable control (see fork_hooks::applyFrameGenerationType),
-    // so the menus call this instead of ImGUI::showDLFGOptions.
+    // The combo, rtx.frameGenerationType, is the only control that enables frame generation.
     // Implementation in rtx_fork_upscaler_ui.cpp.
     void showFrameGenerationOptions(const Rc<DxvkContext>& ctx, bool isDlfgSupported);
 
-    // Draws the FSR upscaler settings: the preset combo and the render resolution.
+    // Draws the FSR upscaler settings: the status, the preset combo and the render resolution.
     // Implementation in rtx_fork_upscaler_ui.cpp.
     void showFsrUpscalerSettings(const Rc<DxvkContext>& ctx);
 

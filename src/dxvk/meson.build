@@ -196,6 +196,7 @@ dxvk_src = files([
   'rtx_render/rtx_pre_exposure.cpp',
   'rtx_render/rtx_photometer.cpp',
   'rtx_render/rtx_auto_exposure.h',
+  'rtx_render/rtx_bindless_buffer_mirror.h',
   'rtx_render/rtx_bindless_resource_manager.cpp',
   'rtx_render/rtx_bindless_resource_manager.h',
   'rtx_render/rtx_bloom.cpp',
@@ -286,6 +287,8 @@ dxvk_src = files([
   'rtx_render/rtx_fork_d3d9_alpha.h',
   'rtx_render/rtx_frame_export.cpp',
   'rtx_render/rtx_frame_export.h',
+  'rtx_render/rtx_frame_generation_status.cpp',
+  'rtx_render/rtx_frame_generation_status.h',
   'rtx_render/rtx_frontend_interface.cpp',
   'rtx_render/rtx_frontend_interface.h',
   'rtx_render/rtx_frontend_ui.cpp',
@@ -364,6 +367,7 @@ dxvk_src = files([
   'rtx_render/rtx_materials.cpp',
   'rtx_render/rtx_materials.h',
   'rtx_render/rtx_material_data.h',
+  'rtx_render/rtx_material_update.h',
   'rtx_render/rtx_matrix_helpers.h',
   'rtx_render/rtx_mipmap.cpp',
   'rtx_render/rtx_mipmap.h',
@@ -398,6 +402,7 @@ dxvk_src = files([
   'rtx_render/rtx_option_constants.h',
   'rtx_render/rtx_option_layer.cpp',
   'rtx_render/rtx_option_layer.h',
+  'rtx_render/rtx_option_layer_blend.h',
   'rtx_render/rtx_option_manager.cpp',
   'rtx_render/rtx_option_manager.h',
   'rtx_render/rtx_option_layer_gui.cpp',
@@ -411,6 +416,7 @@ dxvk_src = files([
   'rtx_render/rtx_pathtracer_integrate_direct.h',
   'rtx_render/rtx_pathtracer_integrate_indirect.cpp',
   'rtx_render/rtx_pathtracer_integrate_indirect.h',
+  'rtx_render/rtx_pending_slot_queues.h',
   'rtx_render/rtx_postFx.cpp',
   'rtx_render/rtx_screen_lens_drops.cpp',
   'rtx_render/rtx_postFx_screen_lens_drops.cpp',
@@ -478,6 +484,8 @@ dxvk_src = files([
   'rtx_render/rtx_numos_settings.h',
   'rtx_render/rtx_numos.cpp',
   'rtx_render/rtx_numos.h',
+  'rtx_render/rtx_numos_night.h',
+  'rtx_render/rtx_numos_night_weather.h',
   'rtx_render/rtx_numos_weather.cpp',
   'rtx_render/rtx_numos_weather.h',
   'rtx_render/rtx_numos_ui.cpp',
@@ -503,6 +511,7 @@ dxvk_src = files([
   'rtx_render/rtx_texture.h',
   'rtx_render/rtx_texture_manager.cpp',
   'rtx_render/rtx_texture_manager.h',
+  'rtx_render/rtx_texture_update.h',
   'rtx_render/rtx_vram_budget.cpp',
   'rtx_render/rtx_vram_budget.h',
   'rtx_render/rtx_color_grade.cpp',
@@ -617,7 +626,7 @@ dxvk_src = files([
 
 thread_dep = dependency('threads')
 
-nrd_include_dir = include_directories(join_paths('../../', 'external/nrd/Include'))
+nrd_include_dir = include_directories(join_paths('../../', 'submodules/nrd/Include'))
 nrd_dep = declare_dependency(
   include_directories : nrd_include_dir
 )
@@ -643,24 +652,24 @@ if not dxvk_is_woa
   )
 endif
 
-# FSR3 (FidelityFX SDK) dependency
-# Link against the prebuilt import library for the signed DLL.
-fsr3_lib_path = join_paths(global_src_root_norm, 'submodules/FidelityFX-SDK/PrebuiltSignedDLL')
-fsr3_include_dir = include_directories(
-  '../../submodules/FidelityFX-SDK/ffx-api/include'
+# AMD FSR SDK dependency
+# Link against the import library of the signed loader DLL, which loads the effect DLLs at runtime.
+fsr_lib_path = join_paths(global_src_root_norm, 'submodules/FidelityFX-SDK/Kits/FidelityFX/signedbin')
+fsr_include_dir = include_directories(
+  '../../submodules/FidelityFX-SDK/Kits/FidelityFX'
 )
-fsr3_lib = dxvk_compiler.find_library('amd_fidelityfx_vk', dirs : fsr3_lib_path, required : true)
-fsr3_dep = declare_dependency(
-  dependencies : [ fsr3_lib ],
-  include_directories : fsr3_include_dir
+fsr_lib = dxvk_compiler.find_library('amd_fidelityfx_loader_vk', dirs : fsr_lib_path, required : true)
+fsr_dep = declare_dependency(
+  dependencies : [ fsr_lib ],
+  include_directories : fsr_include_dir
 )
 
-# amd_fidelityfx_vk.dll is delay-loaded rather than statically imported: without
-# this, a missing/blocked FidelityFX DLL makes the whole of d3d9.dll fail to
+# amd_fidelityfx_loader_vk.dll is delay-loaded rather than statically imported: without
+# this, a missing/blocked FSR DLL makes the whole of d3d9.dll fail to
 # load and the game will not start at all. Delay-loading downgrades that to
 # "FSR reports unsupported", which is what fork_hooks::fsrRuntimeAvailable()
 # probes for before any FFX entry point is called.
-fsr3_delay_load_args = [ '/DELAYLOAD:amd_fidelityfx_vk.dll' ]
+fsr_delay_load_args = [ '/DELAYLOAD:amd_fidelityfx_loader_vk.dll' ]
 
 nrc_lib = dxvk_compiler.find_library('NRC_Vulkan', dirs : nrc_lib_path, required : true)
 
@@ -681,7 +690,6 @@ numos_haze_headers = custom_target(
   output: ['_numos_haze_headers.txt'],
   depend_files: files('../../scripts-common/numos_haze_shaders.py',
     'shaders/numos_haze/numos_haze_helpers.slangh',
-    'shaders/numos_haze/numos_spot_beam.slangh',
     '../../submodules/numos/shaders/numos/lib/aerial_perspective_lights.slangh'),
   command: [python_interpreter, numos_haze_script, 'emit-overlay', numos_root, numos_haze_overlay],
   capture: true
@@ -691,6 +699,12 @@ rtx_shaders = custom_target(
   build_by_default: true,
   output: ['_built_shaders.txt'],
   depends: [numos_haze_headers],
+  depend_files: files(
+    'shaders/rtx/pass/water_hull.comp.slang',
+    'shaders/rtx/pass/bloom/bloom_underwater_sun.comp.slang',
+    'shaders/rtx/pass/bloom/bloom_underwater_sun.h',
+    'shaders/rtx/pass/bloom/solar_halo.slangh',
+  ),
   command: [ python_interpreter ] + rtx_shaders_command_arguments
 )
 
@@ -708,36 +722,31 @@ numos_shaders = custom_target(
   output: ['_numos_shaders.txt'],
   depend_files: files('../../submodules/numos/src/generated/passes.inc',
     '../../scripts-common/numos_shaders.py', '../../scripts-common/numos_scene_shaders.py',
-    '../../scripts-common/numos_renderer_overlay.py', 'numos_renderer_overlay/cloud_march_common.slangh.patch',
-    'numos_renderer_overlay/cloud_reference.slangh.patch',
     '../../scripts-common/compile_shaders.py', '../../scripts-common/numos_haze_shaders.py',
-    'shaders/numos_haze/numos_haze_helpers.slangh',
-    'shaders/numos_haze/numos_spot_beam.slangh'),
+    'shaders/numos_haze/numos_haze_helpers.slangh'),
   command: numos_shader_command
 )
-
-subdir('numos_renderer_overlay')
 
 numos_lib = static_library('numos', files([
     '../../submodules/numos/src/celestial.cpp',
     '../../submodules/numos/src/ground_field.cpp',
     '../../submodules/numos/src/layout.cpp',
     '../../submodules/numos/src/log.cpp',
+    '../../submodules/numos/src/renderer.cpp',
+    '../../submodules/numos/src/renderer_api.cpp',
     '../../submodules/numos/src/seed.cpp',
     '../../submodules/numos/src/settings.cpp',
     '../../submodules/numos/src/shaders.cpp',
     '../../submodules/numos/src/weather.cpp',
-  ]) + numos_renderer_overlay_sources,
-  include_directories : [ numos_renderer_overlay_headers,
-    include_directories('../../submodules/numos/include', '../../submodules/numos/shaders', '../../submodules/numos/src') ],
+  ]),
+  include_directories : include_directories('../../submodules/numos/include', '../../submodules/numos/shaders', '../../submodules/numos/src'),
   override_options    : ['cpp_std='+dxvk_cpp_std],
   cpp_args            : dxvk_is_msvc ? ['/D_CRT_SECURE_NO_WARNINGS'] : []
 )
 
 numos_dep = declare_dependency(
   link_with           : [ numos_lib ],
-  include_directories : [ numos_renderer_overlay_headers,
-    include_directories('../../submodules/numos/include', '../../submodules/numos/shaders') ]
+  include_directories : include_directories('../../submodules/numos/include', '../../submodules/numos/shaders')
 )
 # NV-DXVK end
 
@@ -755,11 +764,11 @@ if not dxvk_is_woa
   dxvk_deps += xess_dep
 endif
 
-# NV-DXVK start: FSR 3.1
+# NV-DXVK start: AMD FSR
 # Appended on its own line rather than inlined into the dxvk_deps literal above:
 # upstream rewrites that literal (e.g. moving xess_dep under a Windows-on-ARM
 # guard), and an inlined entry turns every such edit into a merge conflict.
-dxvk_deps += [ fsr3_dep ]
+dxvk_deps += [ fsr_dep ]
 # NV-DXVK end
 
 dxvk_deps += [ numos_dep ]

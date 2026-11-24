@@ -21,6 +21,14 @@
 */
 #include "rtx_context.h"
 #include "rtx_bloom.h"
+#include "rtx_camera.h"
+#include "rtx_numos.h"
+#include "rtx_scene_manager.h"
+#include "rtx_water.h"
+#include <numos/renderer.h>
+#include "rtx/pass/bloom/bloom_underwater_sun.h"
+#include <rtx_shaders/bloom_underwater_sun.h>
+#include <cmath>
 #include "dxvk_device.h"
 #include "dxvk_scoped_annotation.h"
 #include "rtx_render/rtx_shader_manager.h"
@@ -47,6 +55,84 @@ namespace dxvk {
     };
 
     PREWARM_SHADER_PIPELINE(BloomDownsampleShader);
+
+    class UnderwaterSunBloomOptions {
+      RTX_OPTION_ARGS("rtx.water", float, underwaterSunFlare, 0.23f,
+        "Strength of the compact optical veil around the refracted sun underwater.",
+        args.minValue = 0.0f, args.maxValue = 1.0f);
+    };
+
+    class UnderwaterSunBloomDownsampleShader : public ManagedShader {
+      SHADER_SOURCE(UnderwaterSunBloomDownsampleShader, VK_SHADER_STAGE_COMPUTE_BIT, bloom_underwater_sun)
+      PUSH_CONSTANTS(UnderwaterSunBloomArgs)
+      BEGIN_PARAMETER()
+        SAMPLER2D(BLOOM_DOWNSAMPLE_INPUT)
+        RW_TEXTURE2D(BLOOM_DOWNSAMPLE_OUTPUT)
+      END_PARAMETER()
+    };
+
+    PREWARM_SHADER_PIPELINE(UnderwaterSunBloomDownsampleShader);
+
+    static_assert(sizeof(UnderwaterSunBloomArgs) == 64);
+    static_assert(offsetof(UnderwaterSunBloomArgs, sunU) == 28);
+
+    bool prepareUnderwaterSunBloom(DxvkContext& ctx, const VkExtent3D& input, UnderwaterSunBloomArgs& args) {
+      auto* common = ctx.getCommonObjects();
+      if (!common->metaWater().cameraMedium().active)
+        return false;
+
+      const float gain = WaterSystem::underwaterSunBloom();
+      if (!std::isfinite(gain) || gain <= 0.0f)
+        return false;
+
+      const auto* sky = common->metaNumos().outputs();
+      if (!sky || !sky->args.isZUp)
+        return false;
+
+      const auto& sun = sky->args.sunDirection;
+      const float sunUp = sky->args.flipUpAxis ? -sun.y : sun.y;
+      if (!std::isfinite(sunUp) || sunUp <= 0.02f)
+        return false;
+
+      // RenderWare's authored RTX sea material and its WaterLab camera medium use 1.5.
+      // The projected position delimits the effect; existing HDR radiance supplies its energy.
+      constexpr float kWaterIor = 1.5f;
+      const float x = sun.x / kWaterIor;
+      const float y = sun.z / kWaterIor;
+      const float z = std::sqrt(std::max(1.0f - x * x - y * y, 0.0f));
+      const RtCamera& camera = common->getSceneManager().getCamera();
+      const Matrix4& projection = camera.getViewToProjectionf();
+      const Vector4 clip = projection * (camera.getWorldToViewf() * Vector4(x, y, z, 0.0f));
+      if (!std::isfinite(clip.w) || clip.w <= 1.0e-5f)
+        return false;
+
+      const float u = 0.5f + 0.5f * clip.x / clip.w;
+      const float v = 0.5f - 0.5f * clip.y / clip.w;
+      const float aspect = float(input.width) / float(input.height);
+      const float radius = std::clamp(0.19f + std::abs(projection[1].y) * sky->args.sunAngularRadius,
+        0.19f, 0.30f);
+      if (!std::isfinite(u) || !std::isfinite(v) || !std::isfinite(radius) ||
+          u < -radius / aspect || u > 1.0f + radius / aspect || v < -radius || v > 1.0f + radius)
+        return false;
+
+      const auto& emitted = sky->lights[numos::FrameOutputs::kSunLight];
+      const auto& color = emitted.active ? emitted.radiance : sky->args.sunIlluminance;
+      const float luminance = 0.2126f * color.x + 0.7152f * color.y + 0.0722f * color.z;
+      if (!std::isfinite(luminance) || luminance <= 0.0f)
+        return false;
+      args.sunRed = std::clamp(color.x / luminance, 0.0f, 4.0f);
+      args.sunGreen = std::clamp(color.y / luminance, 0.0f, 4.0f);
+      args.sunBlue = std::clamp(color.z / luminance, 0.0f, 4.0f);
+      args.flareGain = std::clamp(UnderwaterSunBloomOptions::underwaterSunFlare(), 0.0f, 1.0f);
+      args.sunU = u;
+      args.sunV = v;
+      args.radius = radius;
+      args.aspect = aspect;
+      args.gain = std::clamp(gain, 0.0f, 8.0f);
+      return true;
+    }
+
+
 
     class BloomUpsampleShader : public ManagedShader
     {
@@ -140,14 +226,26 @@ namespace dxvk {
     pushArgs.downsampledOutputSize = { outputSize.width, outputSize.height };
     pushArgs.downsampledOutputSizeInverse = { 1.0f / float(outputSize.width), 1.0f / float(outputSize.height) };
     pushArgs.threshold = initial ? std::max(0.01f, luminanceThreshold()) : -1;
-    ctx->pushConstants(0, sizeof(pushArgs), &pushArgs);
+    UnderwaterSunBloomArgs underwaterArgs {};
+    const bool boostSun = initial && prepareUnderwaterSunBloom(*ctx.ptr(), inputSize, underwaterArgs);
+    if (boostSun) {
+      underwaterArgs.inputSizeInverse = pushArgs.inputSizeInverse;
+      underwaterArgs.downsampledOutputSize = pushArgs.downsampledOutputSize;
+      underwaterArgs.downsampledOutputSizeInverse = pushArgs.downsampledOutputSizeInverse;
+      underwaterArgs.threshold = pushArgs.threshold;
+      ONCE(Logger::info(str::format("[UnderwaterSunBloom] active gain=", underwaterArgs.gain,
+        " uv=", underwaterArgs.sunU, ",", underwaterArgs.sunV)));
+      ctx->pushConstants(0, sizeof(underwaterArgs), &underwaterArgs);
+    } else {
+      ctx->pushConstants(0, sizeof(pushArgs), &pushArgs);
+    }
 
     const VkExtent3D workgroups = util::computeBlockCount(outputSize, VkExtent3D{ 16, 16, 1 });
-
     ctx->bindResourceView(BLOOM_DOWNSAMPLE_INPUT, inputBuffer.view, nullptr);
     ctx->bindResourceSampler(BLOOM_DOWNSAMPLE_INPUT, linearSampler);
     ctx->bindResourceView(BLOOM_DOWNSAMPLE_OUTPUT, outputBuffer.view, nullptr);
-    ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, BloomDownsampleShader::getShader());
+    ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, boostSun
+      ? UnderwaterSunBloomDownsampleShader::getShader() : BloomDownsampleShader::getShader());
     ctx->dispatch(workgroups.width, workgroups.height, workgroups.depth);
   }
 

@@ -21,7 +21,6 @@
 #include "rtx_debug_view.h"
 #include "rtx_light_manager.h"
 #include "rtx_fork_camera_origin.h"
-#include "rtx_fork_game_state.h"
 #include "rtx/pass/common_binding_indices.h"
 #include "rtx/pass/composite/composite_binding_indices.h"
 #include "rtx/pass/raytrace_args.h"
@@ -41,9 +40,6 @@ namespace dxvk {
     constexpr uint32_t kBlueNoiseView = 1;
 
     constexpr float kMinDistantHalfAngle = 0.0005f;
-    constexpr uint64_t kVcLighthouseLight = 0x56434c4947485448ull;
-    constexpr float kVcLighthouseReachMeters = 450.0f;
-    constexpr float kVcLighthouseScatteringPerKm = 1.0f;
 
     static_assert(sizeof(Camera) == sizeof(numos::Camera), "Remix's Camera and NUMOS's copy of it differ");
     static_assert(sizeof(numos::Camera::viewToWorld) == 16 * sizeof(float), "NUMOS mat4 is not 16 floats");
@@ -55,6 +51,30 @@ namespace dxvk {
       }
       return std::vector<uint8_t>((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     }
+
+    // The cloud render variant NUMOS dispatches with these settings, as Renderer::Impl::dispatchCloudRender picks it.
+    numos::PassId cloudRenderPass(const numos::Settings& settings) {
+      if (settings.cloudProfilingMode == 9) {
+        return numos::PassId::cloud_render_reference;
+      }
+      return settings.cloudPerformancePreset == 1 ? numos::PassId::cloud_render_fast : numos::PassId::cloud_render;
+    }
+
+    // Passes NUMOS renders without while their pipelines compile: RtxNumos::holdBackUncompiledPasses switches off
+    // the settings that dispatch them.
+    bool isOptionalPass(numos::PassId pass) {
+      switch (pass) {
+      case numos::PassId::cloud_render:
+      case numos::PassId::cloud_render_fast:
+      case numos::PassId::cloud_render_reference:
+      case numos::PassId::cloud_denoise:
+      case numos::PassId::cloud_sample_statistics:
+      case numos::PassId::cloud_secondary_lut:
+        return true;
+      default:
+        return false;
+      }
+    }
   }
 
   struct RtxNumos::Impl {
@@ -62,16 +82,15 @@ namespace dxvk {
     numos::Renderer renderer;
     std::vector<numos::LocalLight> localLights;
     RtLight* lights[numos::kMaxMoons + 2] = {};
-    bool lighthouseBeamAvailable = false;
+
+    // Per pass, whether RtxNumos::pipelineReady found its pipeline compiled. A compiled pipeline stays compiled.
+    std::vector<bool> passPipelineReady = std::vector<bool>(numos::passCount(), false);
+    bool corePipelinesReady = false;
+    bool coreWaitLogged = false;
+    bool cloudRenderHeldBack = false;
+    bool secondaryLutHeldBack = false;
 
     explicit Impl(DxvkDevice* device) : gpu(device, env::getDllDirectory() + "/numos/spirv") { }
-
-    void setLighthouseBeamAvailable(bool available) {
-      if (available != lighthouseBeamAvailable) {
-        lighthouseBeamAvailable = available;
-        fork_game_state::GameStateStore::get().set("__vc.lighthouse.localBeamVersion", available ? "1" : "0");
-      }
-    }
   };
 
   RtxNumos::RtxNumos(DxvkDevice* device)
@@ -90,7 +109,6 @@ namespace dxvk {
   }
 
   RtxNumos::~RtxNumos() {
-    m_impl->setLighthouseBeamAvailable(false);
     m_impl->renderer.releaseGpuResources(m_impl->gpu);
   }
 
@@ -121,7 +139,79 @@ namespace dxvk {
 
   void RtxNumos::prewarmShaders() {
     if (RtxOptions::skyMode() == SkyMode::Numos) {
-      m_impl->gpu.prewarmShaders();
+      m_impl->gpu.prewarmShaders(cloudRenderPass(NumosSettings::resolved()));
+    }
+  }
+
+  bool RtxNumos::pipelineReady(RtxContext& ctx, numos::PassId pass) {
+    const uint32_t index = uint32_t(pass);
+    if (!m_impl->passPipelineReady[index]) {
+      const Rc<DxvkShader> shader = m_impl->gpu.shaderFor(index);
+      // Without the state cache workers nothing compiles ahead of use, so the dispatch compiles the pipeline itself.
+      m_impl->passPipelineReady[index] = shader != nullptr &&
+        (!ctx.getCommonObjects()->pipelineManager().hasStateCache() || ctx.isComputeShaderPipelineReady(shader));
+    }
+    return m_impl->passPipelineReady[index];
+  }
+
+  bool RtxNumos::corePipelinesReady(RtxContext& ctx) {
+    if (m_impl->corePipelinesReady) {
+      return true;
+    }
+    // Every core pass is asked, so that each one's shader is created and queued for compilation.
+    bool ready = true;
+    for (uint32_t pass = 0; pass < numos::passCount(); ++pass) {
+      if (!isOptionalPass(numos::PassId(pass))) {
+        ready = pipelineReady(ctx, numos::PassId(pass)) && ready;
+      }
+    }
+    if (!ready) {
+      if (!m_impl->coreWaitLogged) {
+        m_impl->coreWaitLogged = true;
+        Logger::info("[NUMOS] Its shaders are compiling in the background. Until they are ready, there is no NUMOS sky, sun or moon.");
+      }
+      return false;
+    }
+    m_impl->corePipelinesReady = true;
+    if (m_impl->coreWaitLogged) {
+      Logger::info("[NUMOS] Its shaders are compiled, and it draws the sky from this frame on.");
+    }
+    return true;
+  }
+
+  void RtxNumos::holdBackUncompiledPasses(RtxContext& ctx, numos::Settings& settings) {
+    // NUMOS treats a held-back pass as switched off. Without the on-screen cloud pass the directly visible sky has
+    // no clouds, and its temporal history restarts when it first runs. Without the dome, reflections and indirect
+    // light see a cloudless sky, and the dome is rebuilt whole when it first runs.
+    if (settings.debugDispatchCloudRender) {
+      const numos::PassId cloudPass = cloudRenderPass(settings);
+      const bool renderReady = pipelineReady(ctx, cloudPass);
+      const bool denoiseReady = pipelineReady(ctx, numos::PassId::cloud_denoise);
+      const bool statisticsReady = pipelineReady(ctx, numos::PassId::cloud_sample_statistics);
+      const bool heldBack = !(renderReady && denoiseReady && statisticsReady);
+      if (heldBack) {
+        settings.cloudRenderRTEnable = false;
+        settings.debugDispatchCloudRender = false;
+      }
+      if (heldBack != m_impl->cloudRenderHeldBack) {
+        m_impl->cloudRenderHeldBack = heldBack;
+        Logger::info(heldBack
+          ? str::format("[NUMOS] The on-screen cloud pass (", numos::passInfo(cloudPass).name,
+                        ") is compiling in the background. Until it is ready, the sky shows no clouds.")
+          : std::string("[NUMOS] The on-screen cloud pass is compiled, and the sky shows its clouds."));
+      }
+    }
+    if (settings.cloudSecondaryLutEnable) {
+      const bool heldBack = !pipelineReady(ctx, numos::PassId::cloud_secondary_lut);
+      if (heldBack) {
+        settings.cloudSecondaryLutEnable = false;
+      }
+      if (heldBack != m_impl->secondaryLutHeldBack) {
+        m_impl->secondaryLutHeldBack = heldBack;
+        Logger::info(heldBack
+          ? "[NUMOS] The cloud dome pass (cloud_secondary_lut) is compiling in the background. Until it is ready, reflections show no clouds."
+          : "[NUMOS] The cloud dome pass is compiled, and reflections show clouds.");
+      }
     }
   }
 
@@ -154,10 +244,8 @@ namespace dxvk {
     const float cameraRange = NumosHazeLights::worldDistance(NumosHazeLights::hazeLightDistanceMeters(), unitsPerMeter);
     const float cameraFade = NumosHazeLights::worldDistance(NumosHazeLights::hazeLightFadeMeters(), unitsPerMeter);
     const numos::Vector3 cameraPosition = toNumos(ctx.getSceneManager().getCamera().getPosition(/*freecam=*/true));
-    const auto& lightManager = ctx.getSceneManager().getLightManager();
-    const auto* lighthouse = lightManager.findExternalLight(reinterpret_cast<remixapi_LightHandle>(kVcLighthouseLight));
     m_impl->localLights.clear();
-    for (const RtLight* light : lightManager.getLinearizedLights()) {
+    for (const RtLight* light : ctx.getSceneManager().getLightManager().getLinearizedLights()) {
       if (light == nullptr || std::find(std::begin(m_impl->lights), std::end(m_impl->lights), light) != std::end(m_impl->lights)) {
         continue;  // NUMOS's own lights (the lightning sphere) are not local lights of the scene
       }
@@ -206,11 +294,7 @@ namespace dxvk {
         // Distant lights light the air through NUMOS's own sun and sky terms.
         continue;
       }
-      const bool isLighthouseBeam = light == lighthouse && shaping != nullptr && shaping->getEnabled();
-      if (isLighthouseBeam) {
-        l.beamReach = NumosHazeLights::worldDistance(kVcLighthouseReachMeters, unitsPerMeter);
-        l.beamScatteringFloor = kVcLighthouseScatteringPerKm;
-      } else if (cameraRange > 0.0f) {
+      if (cameraRange > 0.0f) {
         const numos::Vector3 relative = l.position - cameraPosition;
         const float distance = std::hypot(relative.x, relative.y, relative.z);
         const float weight = NumosHazeLights::cameraWeight(distance, cameraRange, cameraFade);
@@ -244,13 +328,15 @@ namespace dxvk {
       m_argsCleared = true;
     }
 
-    if (!active()) {
-      m_impl->setLighthouseBeamAvailable(false);
+    const bool shadersLoaded = active();
+    if (!shadersLoaded || !corePipelinesReady(ctx)) {
       if (RtxOptions::skyMode() == SkyMode::Numos) {
-        // NUMOS was chosen but cannot run (its shaders did not load): the shaders must not treat the
-        // sky as NUMOS's either, or every miss would read args nobody wrote.
+        // NUMOS was chosen but cannot run (its shaders did not load or are still compiling): the shaders
+        // must not treat the sky as NUMOS's either, or every miss would read args nobody wrote.
         constants.skyMode = 0u;
-        ONCE(Logger::err("[NUMOS] rtx.skyMode is NUMOS but its shaders did not load; the sky falls back to the skybox."));
+        if (!shadersLoaded) {
+          ONCE(Logger::err("[NUMOS] rtx.skyMode is NUMOS but its shaders did not load; the sky falls back to the skybox."));
+        }
       }
       if (m_rendering) {
         dropLights();
@@ -265,9 +351,9 @@ namespace dxvk {
     loadNightSky();
     // The user's settings with the weather presets blended over them (rtx_numos_weather.h). The weather
     // reaches NUMOS inside the settings, so FrameInputs::weather stays null.
-    const auto& weather = ctx.getCommonObjects()->metaNumosWeather();
-    m_impl->renderer.setSettings(weather.current());
-    m_impl->renderer.setWeatherBlending(weather.isBlending());
+    numos::Settings settings = ctx.getCommonObjects()->metaNumosWeather().current();
+    holdBackUncompiledPasses(ctx, settings);
+    m_impl->renderer.setSettings(settings);
 
     Rc<DxvkContext> dxvkCtx = &ctx;
     const uint32_t deviceFrame = ctx.getDevice()->getCurrentFrameId();
@@ -339,10 +425,6 @@ namespace dxvk {
     in.localLights = m_impl->localLights.data();
     in.localLightCount = uint32_t(m_impl->localLights.size());
     in.hostSkyOverride = scene.getLightManager().getDomeLightArgs().active;
-    const auto& settings = weather.current();
-    m_impl->setLighthouseBeamAvailable(!in.hostSkyOverride && settings.aerialPerspective &&
-      settings.aerialPerspectiveLocalLights && settings.aerialPerspectiveLocalLightMaxCount > 0 &&
-      settings.aerialPerspectiveLocalLightIntensity > 0.0f);
     m_hostSkyOverride = in.hostSkyOverride;
     in.volumetricsHandoffWorldUnits = RtxGlobalVolumetrics::enable()
       ? ctx.getCommonObjects()->metaNumosWeather().volumetricState(RtxGlobalVolumetrics::baseWeatherState()).froxelMaxDistanceMeters * RtxOptions::getMeterToWorldUnitScale() : 0.0f;

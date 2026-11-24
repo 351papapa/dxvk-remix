@@ -132,21 +132,17 @@ namespace dxvk {
     YawRotation
   };
 
-  // Frame Generation technology selection. Selecting a backend here *is* the
-  // enable action - there is no separate per-backend enable checkbox in the UI.
+  // The frame generation backend. This selection is the only control that enables frame generation.
   enum class FrameGenerationType : int {
     None = 0,    // Frame generation disabled
     DLSS,        // NVIDIA DLSS Frame Generation (DLSS 3.0/4.0)
-    FSR          // AMD FSR 3 Frame Generation
+    FSR          // AMD FSR Frame Generation
   };
 
   namespace fork_hooks {
-    // Drives DxvkDLFG::enable / DxvkFSRFrameGen::enable from
-    // rtx.frameGenerationType. Wired as that option's onChange handler so the
-    // invariant holds for config files, DXVK_FRAMEGEN_TYPE and the API - not
-    // just while the settings menu happens to be open.
-    // Declared here rather than pulled in from rtx_fork_hooks.h to avoid a
-    // circular include. Implementation in rtx_fork_upscaler_ui.cpp.
+    // Sets Reflex to Low Latency when DLSS Frame Generation is selected.
+    // It is the onChange handler of rtx.frameGenerationType, so it also runs for config files, DXVK_FRAMEGEN_TYPE and the API.
+    // It is declared here because including rtx_fork_hooks.h would be circular. Implementation in rtx_fork_upscaler_ui.cpp.
     void applyFrameGenerationType(DxvkDevice* device);
   } // namespace fork_hooks
 
@@ -696,9 +692,8 @@ namespace dxvk {
                     args.environment = "DXVK_UPSCALER_TYPE",
                     args.flags = RtxOptionFlags::UserSetting);
     RTX_OPTION_ARGS("rtx", FrameGenerationType, frameGenerationType, FrameGenerationType::None,
-                    "The frame generation technology, and the control that enables it. 0: None (off), 1: DLSS (NVIDIA "
-                    "DLSS Frame Generation), 2: FSR (AMD FSR 3 Frame Generation). This sets rtx.dlfg.enable and "
-                    "rtx.fsrfg.enable, so do not set those directly.",
+                    "The frame generation technology, and the only control that enables frame generation. 0: None "
+                    "(off), 1: DLSS (NVIDIA DLSS Frame Generation), 2: FSR (AMD FSR Frame Generation).",
                     args.environment = "DXVK_FRAMEGEN_TYPE",
                     args.onChangeCallback = &fork_hooks::applyFrameGenerationType,
                     args.flags = RtxOptionFlags::UserSetting);
@@ -855,6 +850,8 @@ namespace dxvk {
         RTX_OPTION("rtx.antiCulling.object", bool, hashInstanceWithBoundingBoxHash, true, "Hash instances with bounding box hash for object duplication check.\n Disable this when the game using primitive culling which may cause flickering.");
         // TODO: This should be a threshold of memory size
         RTX_OPTION("rtx.antiCulling.object", uint32_t, numObjectsToKeep, 10000, "The maximum number of RayTracing instances to keep when Anti-Culling is enabled.");
+        RTX_OPTION("rtx.antiCulling.object", float, adaptiveRetentionScale, 0.0f,
+                   "Limits retention of original static meshes outside the view to a multiple of their observed draw distance, with at least a 300 meter near range. 0 disables the limit. Enabled values are clamped to 1.25 to 8. May change distant reflections, shadows and bounce lighting.");
         RTX_OPTION("rtx.antiCulling.object", float, fovScale, 1.0f, "Scale applied to the FOV of Anti-Culling Frustum for matching the culling frustum in the original game.");
         RTX_OPTION("rtx.antiCulling.object", float, farPlaneScale, 10.0f, "Scale applied to the far plane for Anti-Culling Frustum for matching the culling frustum in the original game.");
       };
@@ -1637,7 +1634,7 @@ namespace dxvk {
                "buckets, so a change in their number does not shift every surface index after them. Most of the surface "
                "table then stays unchanged from frame to frame. The traced result is the same.");
     RTX_OPTION("rtx", bool, parallelBindlessUpdate, true,
-               "Reduces CPU cost: with rtx.trackBindlessResourcesOnChange, compares the bindless texture and buffer "
+               "Reduces CPU cost: with rtx.trackBindlessResourcesOnChange, compares the bindless texture and sampler "
                "tables with the descriptor sets on worker threads. The descriptors are the same.");
     RTX_OPTION("rtx", bool, parallelScenePrepScans, true,
                "Reduces CPU cost: runs the whole-scene scans of scene preparation (the merged BLAS instance scan and "
@@ -2026,6 +2023,9 @@ namespace dxvk {
     static void updateRaytraceModePresets(const uint32_t vendorID, const VkDriverId driverID);
 
     static void resetUpscaler();
+
+    // Replaces DLSS when it is selected but unsupported, with FSR, then XeSS, then TAA-U, whichever the device supports first.
+    static void replaceUnsupportedUpscaler(DxvkDevice* device);
 
     static void Create() {
       if (s_instance == nullptr) {

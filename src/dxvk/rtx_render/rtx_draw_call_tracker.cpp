@@ -386,6 +386,16 @@ namespace dxvk {
     translator::LifetimeFrame lifetime = lifetimeIn;
     lifetime.currentFrame = currentFrame;
     lifetime.forceCollect = forceGC;
+    const auto adaptiveMesh = [](const ReplacementInstance& instance) {
+      return !instance.activeReplacements && !instance.retainedSteady && !instance.proceduralGrass
+        && !instance.isSkinned && !instance.newGeometryEveryFrame && !instance.lightBoundingBox.isValid()
+        && translator::LifetimePolicy::adaptiveMeshCategory(instance.categoryFlags);
+    };
+    const auto observe = [&](ReplacementInstance& instance) {
+      if (lifetime.adaptiveRetentionScaleSqr && instance.frameLastSeen == currentFrame && adaptiveMesh(instance)) {
+        lifetime.observeDrawDistance(instance.geometryBoundingBox, instance.objectToWorld, instance.maxSeenDistanceSqr);
+      }
+    };
     const uint32_t numFramesToKeepObjects = lifetime.framesToKeepObjects;
     // Geometry that is new every frame is drawn under a new instance every frame, so its last instance is stale as soon
     // as a frame does not draw it.
@@ -407,7 +417,8 @@ namespace dxvk {
           if (i + 8 < end) {
             _mm_prefetch(reinterpret_cast<const char*>(&m_replacementInstances[i + 8]->frameLastSeen), _MM_HINT_T0);
           }
-          const ReplacementInstance& ri = *m_replacementInstances[i];
+          ReplacementInstance& ri = *m_replacementInstances[i];
+          observe(ri);
           stale[i] = isStale(ri) ? 1 : 0;
         }
       });
@@ -419,6 +430,9 @@ namespace dxvk {
         continue;
       }
       ReplacementInstance* replacementInstance = m_replacementInstances[i].get();
+      if (!useStaleFlags) {
+        observe(*replacementInstance);
+      }
 
       if (isStale(*replacementInstance)) {
         // translator::LifetimePolicy (shared with the scene's transient lane).
@@ -431,6 +445,9 @@ namespace dxvk {
         unseen.geometryBounds = &replacementInstance->geometryBoundingBox;
         unseen.lightBounds = &replacementInstance->lightBoundingBox;
         unseen.objectToWorld = &replacementInstance->objectToWorld;
+        if (lifetime.adaptiveRetentionScaleSqr && adaptiveMesh(*replacementInstance)) {
+          unseen.maxSeenDistanceSqr = replacementInstance->maxSeenDistanceSqr;
+        }
         const bool keepAlive = !replacementInstance->newGeometryEveryFrame && translator::LifetimePolicy::keepUnseen(unseen, lifetime);
 
         if (!keepAlive) {

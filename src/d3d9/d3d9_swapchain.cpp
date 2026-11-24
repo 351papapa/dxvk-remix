@@ -50,6 +50,8 @@
 #include <remix/remix_c.h>
 // NV-DXVK end
 
+#include "../dxvk/rtx_render/rtx_fork_hooks.h"
+
 namespace dxvk {
   // HDR10 output (rtx.tonemap.hdrEnabled): whether Windows has HDR turned on for the display showing `window`.
   // Some drivers accept an ST.2084 swap chain even with HDR off (Windows then converts it back to SDR), so
@@ -468,6 +470,13 @@ namespace dxvk {
     }
     // NV-DXVK end
 
+    // The FFX proxy presents from its own thread, so it is drained and released before waitForIdle idles the queues.
+    // The device can still hold a reference, which waitForIdle drops before vkDeviceWaitIdle.
+    if (m_fsrfgPresenter != nullptr) {
+      m_fsrfgPresenter->synchronize();
+      m_fsrfgPresenter = nullptr;
+    }
+
     m_device->waitForIdle();
   }
 
@@ -574,6 +583,7 @@ namespace dxvk {
     // concurrent remixapi_* call (a hard hang: RecursiveSpinlock never sleeps).
     if (m_presentsScene) {
       (void)remixapi_AutoInstancePersistentLights();
+      fork_hooks::nativePresentEndFrame();
     }
     // NV-DXVK end
 
@@ -697,7 +707,7 @@ namespace dxvk {
     D3D9CommonTexture* dstTexInfo = dst->GetCommonTexture();
     D3D9CommonTexture* srcTexInfo = m_backBuffers.back()->GetCommonTexture();
 
-    if (unlikely(dstTexInfo->Desc()->Pool != D3DPOOL_SYSTEMMEM))
+    if (unlikely(dstTexInfo->Desc()->Pool != D3DPOOL_SYSTEMMEM && dstTexInfo->Desc()->Pool != D3DPOOL_SCRATCH))
       return D3DERR_INVALIDCALL;
 
     Rc<DxvkBuffer> dstBuffer = dstTexInfo->GetBuffer(dst->GetSubresource());
@@ -1189,6 +1199,10 @@ namespace dxvk {
         m_dlfgPresenter = nullptr;
       }
 
+      if (m_fsrfgPresenter != nullptr) {
+        m_fsrfgPresenter = nullptr;
+      }
+
       m_device->waitForSubmission(&m_presentStatus);
       m_device->waitForIdle();
     }
@@ -1334,7 +1348,11 @@ namespace dxvk {
 
       while (status != VK_SUCCESS) {
         RecreateSwapChain(m_vsync);
-        
+
+        // A window with a zero-sized client area, such as a minimized one, gets no swap chain until it is restored.
+        if (!presenter->hasSwapChain())
+          break;
+
         // NV-DXVK start: DLFG integration
         info = presenter->info();
         status = presenter->acquireNextImage(sync, imageIndex);
@@ -1342,6 +1360,19 @@ namespace dxvk {
 
         if (status == VK_SUBOPTIMAL_KHR)
           break;
+      }
+
+      if (!presenter->hasSwapChain()) {
+        // The frame is not presented, but its frame latency signal still fires, because the next frame's
+        // SyncFrameLatency waits for it.
+        m_context->beginRecording(
+          m_device->createCommandList());
+        m_context->signal(m_frameLatencySignal, m_frameId);
+        m_parent->EmitCs([this, cCommandList = m_context->endRecording()] (DxvkContext* ctx) {
+          m_device->submitCommandList(cCommandList, VK_NULL_HANDLE, VK_NULL_HANDLE);
+        });
+        m_parent->FlushCsChunk();
+        break;
       }
 
       m_context->beginRecording(
@@ -1688,6 +1719,11 @@ namespace dxvk {
         presenterDesc);
     }
 
+    const FrameGenerationPresenter presenterKind = dlfgEnabled
+      ? FrameGenerationPresenter::DLSS
+      : (createFsrfgPresenter ? FrameGenerationPresenter::FSR : FrameGenerationPresenter::Standard);
+    m_device->getCommon()->metaFrameGenerationStatus().setPresenter(presenterKind, "D3D9");
+
     GetPresenter()->setFrameRateLimit(m_parent->GetOptions()->maxFrameRate);
     GetPresenter()->setFrameRateLimiterRefreshRate(m_displayRefreshRate);
     // NV-DXVK end
@@ -1937,7 +1973,8 @@ namespace dxvk {
     switch (Format) {
       default:
         Logger::warn(str::format("D3D9SwapChainEx: Unexpected format: ", Format));
-        
+        [[fallthrough]];
+
       case D3D9Format::A8R8G8B8:
       case D3D9Format::X8R8G8B8:
       case D3D9Format::A8B8G8R8:
@@ -1957,12 +1994,12 @@ namespace dxvk {
         pDstFormats[n++] = { VK_FORMAT_B5G5R5A1_UNORM_PACK16, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR };
         pDstFormats[n++] = { VK_FORMAT_R5G5B5A1_UNORM_PACK16, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR };
         pDstFormats[n++] = { VK_FORMAT_A1R5G5B5_UNORM_PACK16, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR };
-      }
+      } break;
 
       case D3D9Format::R5G6B5: {
         pDstFormats[n++] = { VK_FORMAT_B5G6R5_UNORM_PACK16, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR };
         pDstFormats[n++] = { VK_FORMAT_R5G6B5_UNORM_PACK16, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR };
-      }
+      } break;
     }
 
     return n;

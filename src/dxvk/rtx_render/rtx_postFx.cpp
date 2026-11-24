@@ -24,6 +24,7 @@
 #include <sstream>
 
 #include "rtx_context.h"
+#include <remix/remix_dof_focus.h>
 #include <remix/remix_local_starbursts.h>
 #include "rtx_postFx.h"
 #include "../../util/util_env.h"
@@ -875,6 +876,16 @@ namespace dxvk {
       inputSize);
   }
 
+  void DxvkPostFx::setDofFocus(uint32_t frame, uint64_t sceneEpoch, Vector3 position, uint32_t flags) {
+    if (m_dofFocusFrame == frame && m_dofFocusSceneEpoch == sceneEpoch) {
+      flags |= m_dofFocusFlags & REMIXAPI_DOF_FOCUS_CUT;
+    }
+    m_dofFocusPosition = position;
+    m_dofFocusSceneEpoch = sceneEpoch;
+    m_dofFocusFrame = frame;
+    m_dofFocusFlags = flags;
+  }
+
   void DxvkPostFx::dispatchDof(
     Rc<RtxContext> ctx,
     Rc<DxvkSampler> linearSampler,
@@ -1035,7 +1046,25 @@ namespace dxvk {
         : fallbackMs;
       autoFocusArgs.deltaTimeSecs = effectiveFrameTimeMs * 0.001f;
       autoFocusArgs.tauSeconds = autoFocusTau();
-      autoFocusArgs.forceReset = (m_dofFocusStateReset || cameraCutDetected) ? 1 : 0;
+      const uint32_t currentFrame = ctx->getDevice()->getCurrentFrameId();
+      const uint64_t sceneEpoch = ctx->getSceneManager().clearEpoch();
+      const bool freshTarget = m_dofFocusFrame == currentFrame && m_dofFocusSceneEpoch == sceneEpoch;
+      autoFocusArgs.forceReset = m_dofFocusStateReset || cameraCutDetected
+        || m_dofFocusStateEpoch != sceneEpoch || (freshTarget && (m_dofFocusFlags & REMIXAPI_DOF_FOCUS_CUT));
+      m_dofFocusStateEpoch = sceneEpoch;
+      if (freshTarget && (m_dofFocusFlags & REMIXAPI_DOF_FOCUS_TARGET)) {
+        const RtCamera& camera = ctx->getSceneManager().getCamera();
+        const Vector4d view = camera.getWorldToView() * Vector4d(
+          m_dofFocusPosition.x, m_dofFocusPosition.y, m_dofFocusPosition.z, 1.0);
+        const Vector4d clip = camera.getViewToProjection() * view;
+        const float viewDepth = static_cast<float>(std::abs(view.z));
+        if (clip.w > 0 && std::abs(clip.x) <= clip.w && std::abs(clip.y) <= clip.w
+            && std::isfinite(viewDepth) && viewDepth > 1e-4f) {
+          autoFocusArgs.worldFocusDistance = viewDepth;
+          ONCE(Logger::info(str::format("[DOF] Using submitted world focus: frame=", currentFrame,
+            " viewDepth=", viewDepth, " reset=", autoFocusArgs.forceReset)));
+        }
+      }
       autoFocusArgs.regionRadius = autoFocusRegionRadius();
       autoFocusArgs.deadZone = autoFocusDeadZone();
       autoFocusArgs.farTauScale = autoFocusFarTauScale();
