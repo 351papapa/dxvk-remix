@@ -210,6 +210,10 @@ public:
   // the packed buffer: the shader-side decode lives behind rtx/concept/light, whose include chain
   // reaches cb-dependent headers that standalone compute passes have no constant buffer for.
   const std::vector<RtLight*>& getLinearizedLights() const { return m_linearizedLights; }
+  const RtLight* findExternalLight(remixapi_LightHandle handle) const {
+    const auto found = m_externalLights.find(handle);
+    return found == m_externalLights.end() ? nullptr : &found->second;
+  }
   const DomeLightArgs& getDomeLightArgs();
 
   void clear();

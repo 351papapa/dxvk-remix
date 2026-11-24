@@ -1,0 +1,9 @@
+base-sha256 37cbc08b4481fea7adc157a63eeeccc7fb94b8476c5261c4497db4ea54da4e08
+--- a/src/renderer.cpp
++++ b/src/renderer.cpp
+@@ -1933 +1933,2 @@
+-    const float influenceRadius = std::min(
++    const bool finiteBeam = sceneLight->shaped && sceneLight->beamReach > 0.0f && sceneLight->beamScatteringFloor > 0.0f;
++    const float influenceRadius = std::min(finiteBeam ? sceneLight->beamReach :
+@@ -1956,0 +1958 @@
++    entry.padLight1 = finiteBeam ? sceneLight->beamScatteringFloor : 0.0f;

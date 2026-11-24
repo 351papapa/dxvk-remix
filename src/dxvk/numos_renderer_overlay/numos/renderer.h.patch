@@ -1,0 +1,7 @@
+base-sha256 d7f82e99643db34be14c3f2b43b107aee9da02f052cf257a54ad5e7b34d51695
+--- a/include/numos/renderer.h
++++ b/include/numos/renderer.h
+@@ -72,0 +73,3 @@
++  // Optional finite reach and minimum local in-scattering in inverse km.
++  float   beamReach = 0.0f;
++  float   beamScatteringFloor = 0.0f;
