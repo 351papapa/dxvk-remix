@@ -62,7 +62,7 @@ namespace dxvk {
     // A skinned draw's bounds hold its unposed vertices. Its box is centered on the mean of where its bones take the
     // bounds' center, and it is the cube around the bounds' sphere, since the bones may turn the geometry.
     // Returns an invalid box for a draw without bounds.
-    AxisAlignedBoundingBox placedBounds(const SceneDraw& draw) {
+    AxisAlignedBoundingBox placedBounds(const SceneDraw& draw, const Matrix4& objectToWorld) {
       AxisAlignedBoundingBox placed;
       const AxisAlignedBoundingBox& local = draw.getGeometryData().boundingBox;
       if (!local.isValid()) {
@@ -79,7 +79,6 @@ namespace dxvk {
         center = sum / float(skin.numBones - skin.minBoneIndex);
         half = Vector3(length(half));
       }
-      const Matrix4& objectToWorld = draw.getTransformData().objectToWorld;
       for (uint32_t corner = 0; corner < 8; ++corner) {
         const Vector3 p(center.x + ((corner & 1) ? half.x : -half.x), center.y + ((corner & 2) ? half.y : -half.y),
                         center.z + ((corner & 4) ? half.z : -half.z));
@@ -268,6 +267,20 @@ namespace dxvk {
         return;
       }
       if (moved) {
+        Geometry* geometry = sub.geometry;
+        if (entry.frontend && geometry && !geometry->retired && geometry->key.owner == handle &&
+            !geometry->blas.input.usesVertexShader && geometry->blas.input.getSkinningState().numBones == 0) {
+          // The next geometry refresh compares against the last transform submitted by a move, too.
+          const uint32_t frame = m_scene.device()->getCurrentFrameId();
+          const AxisAlignedBoundingBox placed = placedBounds(geometry->blas.input, subTarget);
+          const bool consecutive = geometry->placedFrame != kInvalidFrameIndex && geometry->placedFrame + 1 == frame &&
+            sameBits(geometry->placedOrigin, m_origin) && geometry->placed.isValid() && placed.isValid();
+          const Vector3 move = consecutive ? placed.getCentroid() - geometry->placed.getCentroid() : Vector3(0.f);
+          geometry->placedDisplacement = lengthSqr(move) <= RtxOptions::getUniqueObjectDistanceSqr() ? move : Vector3(0.f);
+          geometry->placed = placed;
+          geometry->placedOrigin = m_origin;
+          geometry->placedFrame = frame;
+        }
         ++m_moved;
         capturer->setInstanceUpdateFlag(*sub.instance, GameCapturer::InstFlag::XformUpdate);
         m_settle.push_back(sub.instance);
@@ -1420,7 +1433,7 @@ namespace dxvk {
         key.owner = entry.handle;
       }
       bool jumped = false;
-      sub.geometry = acquireGeometry(ctx, key, drawCall, &jumped);
+      sub.geometry = acquireGeometry(ctx, key, drawCall, state.frontendResolved, &jumped);
       if (sub.geometry != nullptr && state.deforming) {
         // Deforming geometry gets its own BLAS at once (the accel manager's promotion for in-place rebuilt geometry).
         sub.geometry->blas.deforming = true;
@@ -1624,21 +1637,39 @@ namespace dxvk {
   // ---- geometry -------------------------------------------------------------------------------------------------
 
   RetainedScene::Geometry* RetainedScene::acquireGeometry(const Rc<DxvkContext>& ctx, const GeomKey& key, const SceneDraw& drawCall,
-                                                          bool* jumped) {
+                                                          bool frontendResolved, bool* jumped) {
     const uint32_t frame = m_scene.device()->getCurrentFrameId();
     Geometry* geometry = nullptr;
     auto found = m_geometry.find(key);
-    // Owned geometry follows one object from draw to draw. A draw that lies too far from the last one (testJump) is
-    // another object that took this one's place, so it neither refits the geometry nor keeps its motion history.
-    // The second draw of a frame and the first after an origin shift are not tested.
+    const Geometry* previous = found == m_geometry.end() ? nullptr : found->second.get();
+    const auto geometryHash = drawCall.getGeometryData().getHashForRule<rules::FullGeometryHash>();
+    const bool sameGeometry = previous &&
+      geometryHash == previous->blas.input.getGeometryData().getHashForRule<rules::FullGeometryHash>() &&
+      drawCall.getSkinningState().boneHash == previous->blas.input.getSkinningState().boneHash;
+
     AxisAlignedBoundingBox placed;
     JumpTest jump;
-    if (key.owner != 0) {
-      placed = placedBounds(drawCall);
-      if (found != m_geometry.end() && found->second->frameUpdated != frame && found->second->placed.isValid() &&
-          placed.isValid() && sameBits(found->second->placedOrigin, m_origin)) {
+    Vector3 displacement(0.f);
+    if (key.owner) {
+      placed = placedBounds(drawCall, drawCall.getTransformData().objectToWorld);
+      if (previous && previous->placedFrame != frame && previous->placed.isValid() &&
+          placed.isValid() && sameBits(previous->placedOrigin, m_origin)) {
         const bool posed = drawCall.getSkinningState().numBones > 0 || drawCall.usesVertexShader;
-        jump = testJump(found->second->placed, placed, posed ? kPosedJump : kRigidJump);
+        jump = testJump(previous->placed, placed, posed ? kPosedJump : kRigidJump);
+
+        // Rewritten buffers can carry the exact same local geometry in consecutive frames.
+        // A thin part's world box can lose overlap during continuous rigid motion.
+        if (frontendResolved && !posed && geometryHash && sameGeometry &&
+            !previous->blas.input.usesVertexShader && previous->blas.input.getSkinningState().numBones == 0 &&
+            previous->placedFrame != kInvalidFrameIndex && previous->placedFrame + 1 == frame) {
+          const Vector3 move = placed.getCentroid() - previous->placed.getCentroid();
+          if (RtxOptions::isContinuousRigidMotion(move, previous->placedDisplacement, RtxOptions::getRigidMotionToleranceSqr(),
+                                      RtxOptions::getUniqueObjectDistanceSqr())) {
+            jump.jumped = false;
+            displacement = move;
+          }
+        }
+
         if (jump.jumped) {
           ++m_history.resets;
           ++m_history.jumps;
@@ -1658,8 +1689,7 @@ namespace dxvk {
       BlasEntry& blas = geometry->blas;
       const RasterGeometry& input = drawCall.getGeometryData();
       const RasterGeometry& built = blas.input.getGeometryData();
-      if (input.getHashForRule<rules::FullGeometryHash>() == built.getHashForRule<rules::FullGeometryHash>() &&
-          drawCall.getSkinningState().boneHash == blas.input.getSkinningState().boneHash) {
+      if (sameGeometry) {
         // Same geometry: another instance of it, possibly with another material.
         blas.cacheMaterial(drawCall.getMaterialData());
       } else if (input.sameTopology(built) && (geometry->frameUpdated != frame || key.owner != 0) && !jump.jumped) {
@@ -1729,9 +1759,13 @@ namespace dxvk {
       finishGeometry(ctx, drawCall, blas, true);
       m_geometry.emplace(key, std::move(created));
     }
-    if (key.owner != 0) {
+    if (key.owner) {
+      if (geometry->placedFrame != frame || !sameGeometry) {
+        geometry->placedDisplacement = displacement;
+      }
       geometry->placed = placed;
       geometry->placedOrigin = m_origin;
+      geometry->placedFrame = frame;
     }
     if (jumped != nullptr) {
       *jumped = jump.jumped;

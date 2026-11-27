@@ -194,6 +194,11 @@ exe = executable('test_scene_input',  files('test_scene_input.cpp'),  dependenci
 test('test_scene_input', exe, env: test_env)
 tests += exe
 
+exe = executable('test_rigid_motion_history', files('test_rigid_motion_history.cpp', '../../../src/frontends/translator/instance_matcher.cpp'),
+  include_directories : test_include_path, dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_rigid_motion_history', exe, env: test_env)
+tests += exe
+
 exe = executable('test_legacy_material_fresnel', files('test_legacy_material_fresnel.cpp'),
   include_directories : test_include_path, dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_legacy_material_fresnel', exe, env: test_env)

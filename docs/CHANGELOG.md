@@ -1,5 +1,11 @@
 # Remix Plus changelog
 
+## 2026-11-28 — Preserve motion history for small rigid draws
+
+Consecutive D3D9 draws with unchanged geometry can retain motion history through
+translation at the scale of the scene. This keeps the motion vectors of thin
+or small parts consistent with the rest of the moving object.
+
 ## 2026-11-24 — Shared API light Gobo profiles
 
 Moving API spot lights can share a USD Gobo while keeping distinct light handles. In the light hash,

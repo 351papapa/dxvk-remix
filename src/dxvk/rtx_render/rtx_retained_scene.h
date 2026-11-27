@@ -223,6 +223,8 @@ namespace dxvk {
       // Owned geometry: where its last draw lay (placedBounds in the .cpp), and the scene origin of that draw.
       AxisAlignedBoundingBox placed;
       Vector3 placedOrigin { 0.f, 0.f, 0.f };
+      uint32_t placedFrame = kInvalidFrameIndex;
+      Vector3 placedDisplacement { 0.f, 0.f, 0.f };
     };
 
     struct Submesh {
@@ -367,7 +369,8 @@ namespace dxvk {
     // The geometry for a draw under key, made, updated in place or shared. Entry-owned geometry whose draw does not
     // continue its last draw (the jump test) is rebuilt without previous positions, and jumped is set, so the caller
     // drops the instance's previous transform as well.
-    Geometry* acquireGeometry(const Rc<DxvkContext>& ctx, const GeomKey& key, const SceneDraw& drawCall, bool* jumped = nullptr);
+    Geometry* acquireGeometry(const Rc<DxvkContext>& ctx, const GeomKey& key, const SceneDraw& drawCall,
+                              bool frontendResolved, bool* jumped);
     void releaseGeometry(Geometry* geometry);
     // Smooth normals and skinning after the geometry was built or its vertices / pose updated (result: build/update).
     void finishGeometry(const Rc<DxvkContext>& ctx, const SceneDraw& drawCall, BlasEntry& blas, bool rebuilt);
