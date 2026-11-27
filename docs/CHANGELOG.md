@@ -4,6 +4,7 @@
 
 Scale the primary motion vectors against their input resolution when passing
 them to the DLSS-G evaluator, including when upscaling sets a lower render size.
+Order the intermediate evaluations that share the NGX feature's GPU state.
 
 ## 2026-11-28 — Hold DLSS-G scene inputs through interpolation
 
