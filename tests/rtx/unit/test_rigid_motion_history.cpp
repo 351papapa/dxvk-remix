@@ -4,6 +4,7 @@
  */
 
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
@@ -11,8 +12,26 @@
 #include "../../../src/dxvk/rtx_render/rtx_options.h"
 #include "../../../src/frontends/translator/instance_matcher.h"
 
+struct remixapi_Interface;
+
 namespace dxvk {
   Logger Logger::s_instance("test_rigid_motion_history.log");
+
+  class RemixApiDevice;
+
+  namespace remix_api {
+    // The runtime option registry links the backend API object into this executable.
+    // Its D3D9 frontend calls are outside the matcher test, so fail if reached.
+    bool getD3D9SubmissionFrame(RemixApiDevice&, uint32_t&) {
+      std::fputs("Unexpected D3D9 frame API call in the rigid-motion test.\n", stderr);
+      std::abort();
+    }
+
+    void fillDeviceEntries(remixapi_Interface&) {
+      std::fputs("Unexpected D3D9 initialization API call in the rigid-motion test.\n", stderr);
+      std::abort();
+    }
+  }
 }
 
 namespace {

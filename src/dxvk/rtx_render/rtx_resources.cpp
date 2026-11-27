@@ -86,7 +86,8 @@ namespace dxvk {
                                                      const VkImageCreateFlags imageCreateFlags,
                                                      const VkImageUsageFlags extraUsageFlags,
                                                      const VkClearColorValue clearValue,
-                                                     const uint32_t mipLevels) {
+                                                     const uint32_t mipLevels,
+                                                     bool shareWithDlfgQueue) {
     assert (mipLevels > 0);
     // max mip levels a texture can have based on its size:
     assert (mipLevels <= static_cast<uint32_t>(std::floor(std::log2(std::max(extent.width, extent.height)))) + 1);
@@ -105,6 +106,7 @@ namespace dxvk {
     desc.access = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
     desc.tiling = VK_IMAGE_TILING_OPTIMAL;
     desc.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    desc.shareWithDlfgQueue = shareWithDlfgQueue;
 
     desc.format = format;
 
@@ -460,34 +462,80 @@ namespace dxvk {
     return needsNrdDenoisingGuideResources() || m_rtxdiGradientResourcesAllocated;
   }
 
-  // In-flight frame generation holds its own references, so the extra entries can be dropped immediately.
-  void Resources::createDlfgResourceQueues(Rc<DxvkContext>& ctx) {
-    const bool queueIsNeeded = ctx->isDLFGEnabled() || ctx->isFSRFGEnabled();
-    const Resource& firstDepth = m_raytracingOutput.m_primaryDepthQueue[0];
+  void Resources::selectFrameGenerationGuides(Rc<DxvkContext>& ctx) {
+    auto& output = m_raytracingOutput;
+    output.m_dlfgGuideRead = nullptr;
 
-    // Toggling frame generation reallocates only the queues rather than every render resolution resource.
-    if (queueIsNeeded == m_dlfgResourceQueueAllocated && firstDepth.isValid() &&
-        firstDepth.image->info().extent == m_downscaledExtent) {
+    const auto allocate = [&](const char* name, VkFormat format, bool dlfg) {
+      return createImageResource(ctx, name, m_downscaledExtent, format, 1, VK_IMAGE_TYPE_2D,
+        VK_IMAGE_VIEW_TYPE_2D, 0, VK_IMAGE_USAGE_STORAGE_BIT, {}, 1, dlfg);
+    };
+    if (ctx->isDLFGEnabled()) {
+      if (!m_dlfgGuides.empty() && m_dlfgGuides.front().depth.image->info().extent != m_downscaledExtent) {
+        m_dlfgGuides.clear();
+      }
+
+      // A queued present owns the read state until it submits its GPU work or abandons the frame.
+      // Reuse submitted guides only after their out-of-band read has completed.
+      const auto& end = ctx->getCommonObjects()->metaDLFG().getFrameEndSemaphore();
+      const uint64_t completed = end->value();
+      auto slot = m_dlfgGuides.begin();
+      uint64_t read = 0;
+      for (; slot != m_dlfgGuides.end(); ++slot) {
+        const bool unclaimed = slot->read->hasUniqueRef();
+        read = slot->read->completionValue.load(std::memory_order_acquire);
+        if (read ? read <= completed : unclaimed) {
+          break;
+        }
+      }
+      if (slot == m_dlfgGuides.end()) {
+        m_dlfgGuides.push_back({
+          allocate("DLSS-G primary depth", VK_FORMAT_R32_SFLOAT, true),
+          allocate("DLSS-G primary screen space motion vector", VK_FORMAT_R16G16_SFLOAT, true),
+          nullptr
+        });
+        slot = m_dlfgGuides.end() - 1;
+        if (m_dlfgGuides.size() > kDLFGMaxGPUFramesInFlight) {
+          Logger::info(str::format("[DLSS-G] Allocated guide slot ", m_dlfgGuides.size(),
+            " while earlier frames are pending at frame ", ctx->getDevice()->getCurrentFrameId()));
+        }
+      } else if (read) {
+        ctx->getCommandList()->addWaitSemaphore(end->handle(), read);
+      }
+      slot->read = new DlfgGuideRead;
+      output.m_dlfgGuideRead = slot->read;
+      output.m_primaryDepth = slot->depth;
+      output.m_primaryScreenSpaceMotionVector = slot->motionVectors;
       return;
     }
 
-    m_dlfgResourceQueueAllocated = queueIsNeeded;
-
-    for (uint32_t queueIndex = 0; queueIndex < kDLFGMaxGPUFramesInFlight; ++queueIndex) {
-      Resource& primaryDepth = m_raytracingOutput.m_primaryDepthQueue[queueIndex];
-      Resource& motionVector = m_raytracingOutput.m_primaryScreenSpaceMotionVectorQueue[queueIndex];
-
-      if (queueIndex == 0 || m_dlfgResourceQueueAllocated) {
-        primaryDepth = createImageResource(ctx, std::string("primary depth " + std::to_string(queueIndex)).c_str(), m_downscaledExtent, VK_FORMAT_R32_SFLOAT);
-        motionVector = createImageResource(ctx, std::string("primary screen space motion vector " + std::to_string(queueIndex)).c_str(), m_downscaledExtent, VK_FORMAT_R16G16_SFLOAT);
-      } else {
-        primaryDepth.reset();
-        motionVector.reset();
+    m_dlfgGuides.clear();
+    const bool fsr = ctx->isFSRFGEnabled();
+    const Resource& firstDepth = output.m_primaryDepthQueue[0];
+    if (fsr != m_fsrGuideQueueAllocated || !firstDepth.isValid() ||
+        firstDepth.image->info().extent != m_downscaledExtent) {
+      m_fsrGuideQueueAllocated = fsr;
+      for (uint32_t i = 0; i < kDLFGMaxGPUFramesInFlight; ++i) {
+        auto& depth = output.m_primaryDepthQueue[i];
+        auto& motion = output.m_primaryScreenSpaceMotionVectorQueue[i];
+        if (i == 0 || fsr) {
+          depth = allocate("primary depth", VK_FORMAT_R32_SFLOAT, false);
+          motion = allocate("primary screen space motion vector", VK_FORMAT_R16G16_SFLOAT, false);
+        } else {
+          depth.reset();
+          motion.reset();
+        }
       }
+      output.m_primaryDepthQueue.rewind();
+      output.m_primaryScreenSpaceMotionVectorQueue.rewind();
     }
 
-    m_raytracingOutput.m_primaryDepthQueue.rewind();
-    m_raytracingOutput.m_primaryScreenSpaceMotionVectorQueue.rewind();
+    if (fsr) {
+      output.m_primaryDepthQueue.next();
+      output.m_primaryScreenSpaceMotionVectorQueue.next();
+    }
+    output.m_primaryDepth = output.m_primaryDepthQueue.get();
+    output.m_primaryScreenSpaceMotionVector = output.m_primaryScreenSpaceMotionVectorQueue.get();
   }
 
   // Tracks the denoiser at frame granularity rather than through a resolution reset, so toggling the denoiser
@@ -563,27 +611,9 @@ namespace dxvk {
 
     updateDlssNeuralRenderingResources(ctx);
 
-    if (ctx->isDLFGEnabled()) {
-      const uint32_t currentFrameId = ctx->getDevice()->getCurrentFrameId();
-      const Rc<RtxSemaphore>& frameEndSemaphore = ctx->getCommonObjects()->metaDLFG().getFrameEndSemaphore();
-
-      // if we've launched N frames, wait on the current - Nth frame
-      if (currentFrameId >= kDLFGMaxGPUFramesInFlight) {
-        // xxxnsubtil: lots of problems when toggling the enable here and during init, leaving disabled for now
-        // at worst this may cause transient corruption
-        //ctx->getCommandList()->addWaitSemaphore(frameEndSemaphore->handle(), currentFrameId - kDLFGMaxGPUFramesInFlight);
-      } else {
-        // CPU sync when semaphore wraps around
-        if (currentFrameId == 0) {
-          ctx->getDevice()->waitForIdle();
-          // xxxnsubtil: spec does not allow signaling back to zero, but not clear how this should be handled --- recreate the semaphore?
-        }
-      }
-    }
-
     createNrdDenoisingGuideResources(ctx);
 
-    createDlfgResourceQueues(ctx);
+    selectFrameGenerationGuides(ctx);
 
     // A resource with no alias host is kept across frames; constructing it allocates and clears a new image.
     auto keepOrCreate = [&](AliasedResource& resource, const VkExtent3D& extent, const VkFormat format, const char* name) {

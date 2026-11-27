@@ -29,6 +29,7 @@
 #include "rtx_utils.h"
 #include "rtx/pass/raytrace_args.h"
 #include "rtx_common_object.h"
+#include "rtx_dlfg_guide.h"
 #include "rtx_geometry_utils.h"
 
 namespace dxvk 
@@ -276,7 +277,8 @@ namespace dxvk
       Resource m_primaryPerceptualRoughness;
       Resource m_primaryLinearViewZ;
       ResourceQueue m_primaryDepthQueue;
-      Resource m_primaryDepth;  // points at a resource from m_primaryDepthQueue
+      Resource m_primaryDepth;
+      Rc<DlfgGuideRead> m_dlfgGuideRead;
       Resource m_primaryAlbedo;
       AliasedResource m_primaryBaseReflectivity;
       AliasedResource m_primarySpecularAlbedo;
@@ -463,7 +465,6 @@ namespace dxvk
     bool needsNrdDenoisingGuideResources() const;
     void createNrdDenoisingGuideResources(Rc<DxvkContext>& ctx);
     bool needsPrimaryDenoisingNormal() const;
-    void createDlfgResourceQueues(Rc<DxvkContext>& ctx);
 
     static RtxTextureFormatCompatibilityCategory getFormatCompatibilityCategory(const VkFormat format);
     static bool areFormatsCompatible(const VkFormat format1, const VkFormat format2);
@@ -474,7 +475,8 @@ namespace dxvk
                                         const uint32_t numLayers = 1, const VkImageType imageType = VK_IMAGE_TYPE_2D,
                                         const VkImageViewType imageViewType = VK_IMAGE_VIEW_TYPE_2D,
                                         const VkImageCreateFlags imageCreateFlags = 0, const VkImageUsageFlags extraUsageFlags = VK_IMAGE_USAGE_STORAGE_BIT,
-                                        const VkClearColorValue clearValue = { 0.0f, 0.0f, 0.0f, 0.0f }, const uint32_t mipLevels = 1);
+                                        const VkClearColorValue clearValue = { 0.0f, 0.0f, 0.0f, 0.0f }, const uint32_t mipLevels = 1,
+                                        bool shareWithDlfgQueue = false);
 
 #ifdef REMIX_DEVELOPMENT
     static std::unordered_map<const DxvkImageView*, std::string> s_resourcesViewMap;
@@ -513,7 +515,14 @@ namespace dxvk
     bool m_rtxdiIlluminanceResourcesAllocated = true;
     bool m_nrdDenoisingGuideResourcesAllocated = false;
     bool m_primaryDenoisingNormalAllocated = false;
-    bool m_dlfgResourceQueueAllocated = false;
+    bool m_fsrGuideQueueAllocated = false;
+    struct DlfgGuideSlot {
+      Resource depth;
+      Resource motionVectors;
+      Rc<DlfgGuideRead> read;
+    };
+    std::vector<DlfgGuideSlot> m_dlfgGuides;
+    void selectFrameGenerationGuides(Rc<DxvkContext>& ctx);
     bool m_dlssNeuralRenderingResourcesAllocated = false;
     VkExtent3D m_targetExtent = { 0, 0, 0 };
 

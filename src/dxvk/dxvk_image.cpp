@@ -1,6 +1,7 @@
 #include "dxvk_image.h"
 
 #include "dxvk_device.h"
+#include "rtx_render/rtx_ngx_wrapper.h"
 
 namespace dxvk {
   
@@ -48,6 +49,20 @@ namespace dxvk {
     info.queueFamilyIndexCount = 0;
     info.pQueueFamilyIndices   = nullptr;
     info.initialLayout         = createInfo.initialLayout;
+
+    // Graphics and DLSS-G can access their shared images on different families.
+    uint32_t queueFamilies[2];
+    if (createInfo.shareWithDlfgQueue) {
+      const auto& queues = device->queues();
+      const auto& dlfgQueue = queues.__DLFG_QUEUE;
+      if (dlfgQueue.queueHandle != VK_NULL_HANDLE && queues.graphics.queueFamily != dlfgQueue.queueFamily) {
+        queueFamilies[0] = queues.graphics.queueFamily;
+        queueFamilies[1] = dlfgQueue.queueFamily;
+        info.sharingMode           = VK_SHARING_MODE_CONCURRENT;
+        info.queueFamilyIndexCount = 2;
+        info.pQueueFamilyIndices   = queueFamilies;
+      }
+    }
 
     m_shared = canShareImage(info, createInfo.sharing);
 

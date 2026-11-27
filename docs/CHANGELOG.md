@@ -1,5 +1,11 @@
 # Remix Plus changelog
 
+## 2026-11-28 — Hold DLSS-G scene inputs through interpolation
+
+The asynchronous DLSS-G presenter keeps each frame's motion vectors and depth
+available until its queued GPU reads finish. Guide images and the presenter
+back buffer allow access by the graphics and DLSS-G queue families.
+
 ## 2026-11-28 — Preserve motion history for small rigid draws
 
 Consecutive D3D9 draws with unchanged geometry can retain motion history through

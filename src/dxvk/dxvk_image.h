@@ -72,6 +72,9 @@ namespace dxvk {
 
     // Shared handle info
     DxvkSharedHandleInfo sharing;
+
+    // Graphics writes this image and the DLSS-G presenter reads it on its queue.
+    bool shareWithDlfgQueue = false;
     
     size_t hash() const {
       DxvkHashState result;
@@ -91,6 +94,8 @@ namespace dxvk {
       result.add(std::hash<VkImageType>()(type));
       result.add(std::hash<uint32_t>()(mipLevels));
       result.add(std::hash<uint32_t>()(numLayers));
+      if (shareWithDlfgQueue)
+        result.add(std::hash<bool>()(shareWithDlfgQueue));
       return result;
     }
   };
