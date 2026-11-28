@@ -28,6 +28,13 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-11-28 — Keep BLAS micromaps alive through GPU completion
+
+A physical BLAS now owns its opacity micromaps across pool reuse, compaction and relocation. Superseded bindings and retired BLAS addresses stay alive through the relevant GPU submission fence.
+
+- Options and defaults are unchanged.
+- Commits: this change.
+
 ## 2026-11-22
 
 ### Fix: color grades could flicker black with DLSS-NR
