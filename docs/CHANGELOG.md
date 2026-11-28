@@ -28,8 +28,14 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
-## 2026-11-28 — Keep BLAS micromaps alive through GPU completion
+## 2026-11-28
 
+### Fix: D3D9 draws return when they become visible again
+Re-describing a previously hidden retained draw now keeps its hidden state until the current frame's visibility update shows it. A rebuild no longer leaves the draw hidden after it returns.
+- Options: none.
+- Commits: the commit that adds this entry.
+
+### Keep BLAS micromaps alive through GPU completion
 A physical BLAS now owns its opacity micromaps across pool reuse, compaction and relocation. Superseded bindings and retired BLAS addresses stay alive through the relevant GPU submission fence.
 
 - Options and defaults are unchanged.
