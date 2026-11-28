@@ -1468,6 +1468,9 @@ namespace dxvk {
     }
 
     NGXDLFGContext::EvaluateResult res;
+    // The primary guide stores pixel offsets. DLSS-G consumes normalized offsets.
+    const auto& motionExtent = primaryScreenSpaceMotionVector->imageInfo().extent;
+    const Vector2 motionScale(1.f / float(motionExtent.width), 1.f / float(motionExtent.height));
 
     commandList->trackResource<DxvkAccess::Write>(outputImage);
     commandList->trackResource<DxvkAccess::Read>(colorBuffer);
@@ -1484,7 +1487,7 @@ namespace dxvk {
                                                     primaryScreenSpaceMotionVector,
                                                     primaryDepth,
                                                     camera,
-                                                    Vector2(1.0f, 1.0f),
+                                                    motionScale,
                                                     interpolatedFrameIndex,
                                                     interpolatedFrameCount,
                                                     resetHistory);

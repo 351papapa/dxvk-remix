@@ -30,6 +30,11 @@ Entry format:
 
 ## 2026-11-28
 
+### Fix: DLSS-G scales vectors to the motion guide's resolution
+The primary guide stores motion as pixel offsets. DLSS-G now receives conversion factors based on that guide's actual width and height.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ### Fix: DLSS-G keeps each frame's depth and motion guides
 The graphics and frame-generation queues can share the proxy images, and the runtime reuses a guide only after the GPU has finished reading it. If acquisition or submission fails, the presenter drops the incomplete interpolation batch.
 - Options: none.
