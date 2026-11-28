@@ -30,6 +30,11 @@ Entry format:
 
 ## 2026-11-28
 
+### Fix: DLSS-G orders evaluations that share intermediate state
+Within a frame-generation batch, each evaluation finishes updating the feature's shared state before the next one can use it.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ### Fix: DLSS-G scales vectors to the motion guide's resolution
 The primary guide stores motion as pixel offsets. DLSS-G now receives conversion factors based on that guide's actual width and height.
 - Options: none.

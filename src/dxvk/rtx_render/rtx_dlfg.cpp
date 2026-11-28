@@ -773,6 +773,17 @@ namespace dxvk {
             break;
           }
 
+          if (fgInterpolateIndex != 0) {
+            // Each evaluation uses the same NGX feature state. Complete the previous evaluation's
+            // writes before dispatching another intermediate frame.
+            const VkMemoryBarrier historyBarrier {
+              VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr,
+              VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT
+            };
+            m_device->vkd()->vkCmdPipelineBarrier(commandList->getCmdBuffer(),
+              VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
+              1, &historyBarrier, 0, nullptr, 0, nullptr);
+          }
           interpolateFrame(commandList, swapchainImage, present, fgInterpolateIndex);
           if (fgInterpolateIndex == 0) {
             // emit the timestamp query that the pacer will read
