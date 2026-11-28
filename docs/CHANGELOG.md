@@ -30,6 +30,11 @@ Entry format:
 
 ## 2026-11-28
 
+### Fix: clouds above transparent surfaces retain their depth
+The composite uses the transparent surface depth to blend the cloud between the camera and the surface. Clouds on the reflected and transmitted rays remain in the traced result.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ### Fix: DLSS-G orders evaluations that share intermediate state
 Within a frame-generation batch, each evaluation finishes updating the feature's shared state before the next one can use it.
 - Options: none.

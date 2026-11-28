@@ -717,13 +717,14 @@ void applyCloudComposite(
   float alphaBlendHitDistance,
   inout vec3 foregroundRadiance,
   float foregroundDepthKm,
+  float psrSurfaceKm,
   // Reflected rays already received their cloud contribution during path tracing.
   bool performedPSR,
   out vec4 cloudOverPixel)
 {
   cloudOverPixel = vec4(0.0f);
 #if COMPOSITE_SKY_PROVIDER
-  if (cb.skyProviderActive == 0 || cb.skyCloudsValid == 0)
+  if (cb.skyProviderActive == 0 || cb.skyCloudsValid == 0 || skyArgs.cloudRenderRTEnable == 0u)
   {
     return;
   }
@@ -735,6 +736,18 @@ void applyCloudComposite(
     SkyApSampler, pixelCoordinate, primaryMiss, viewDistance, backgroundAlpha, radianceThroughput,
     radianceOutput, alphaBlendOutput, alphaBlendSurfaceValid, alphaBlendHitDistance,
     foregroundRadiance, foregroundDepthKm, performedPSR, cloudOverPixel);
+  if (performedPSR && psrSurfaceKm > 0.0f)
+  {
+    const vec2 depthKm = SkyCloudDepth.Load(int3(pixelCoordinate, 0)).xy;
+    const vec4 cloud = SkyCloudRender.Load(int3(pixelCoordinate, 0));
+    const float opacity = saturate(1.0f - cloud.a);
+    const float visibility = numosCloudDepthVisibility(depthKm.x, depthKm.y, psrSurfaceKm, opacity);
+
+    // The path-traced result already has clouds on its replaced rays. Composite
+    // the portion on the camera ray before the surface without its throughput.
+    cloudOverPixel = vec4(cloud.rgb * visibility, opacity * visibility);
+    radianceOutput = radianceOutput * (1.0f - cloudOverPixel.a) + cloudOverPixel.rgb;
+  }
   radianceOutput /= scale;
   alphaBlendOutput /= scale;
   foregroundRadiance /= scale;
@@ -976,7 +989,10 @@ vec4 compositeResult(
 #else
   const vec4 foreground = vec4(0.0f);
 #endif
-  const bool separateForeground = foreground.w > 0.0f && !geometryFlags.performedAnyPSR();
+  const bool performedPSR = geometryFlags.performedAnyPSR();
+  const bool separateForeground = foreground.w > 0.0f && !performedPSR;
+  const bool psrAerialSurface = kSkyProvider && performedPSR && foreground.w > 0.0f && cb.skyProviderActive != 0;
+  const float psrSurfaceKm = psrAerialSurface ? foreground.w : 0.0f;
   vec3 foregroundRadiance = separateForeground ? min(max(foreground.rgb, vec3(0.0f)), max(sharedRadiance, vec3(0.0f))) : vec3(0.0f);
   radianceOutput += sharedRadiance - foregroundRadiance;
   if (separateForeground) {
@@ -996,19 +1012,19 @@ vec4 compositeResult(
   }
 
   // The sun and moon disks, behind the clouds.
-  applySkyDisks(primaryMiss, geometryFlags.performedAnyPSR(), primaryRayDirections.worldDirection, primaryAttenuation,
+  applySkyDisks(primaryMiss, performedPSR, primaryRayDirections.worldDirection, primaryAttenuation,
                 radianceOutput);
 
   // Clouds (NUMOS), before the aerial perspective: radianceOutput is the denoised surface radiance,
   // or on a sky pixel the cloudless sky the geometry resolver wrote (plus volumetrics). PSR pixels
-  // received their clouds along their paths while path tracing.
+  // receive screen clouds in front of the surface and traced clouds on the replaced rays.
   vec4 cloudOverPixel;
   applyCloudComposite(
     pixelCoordinate, primaryMiss, viewDistance, backgroundAlpha, primaryAttenuation,
     radianceOutput, alphaBlendOutput, alphaBlendSurfaceValid, alphaBlendHitDistance,
     foregroundRadiance, separateForeground ? foreground.w : 0.0f,
-    geometryFlags.performedAnyPSR(), cloudOverPixel);
-  // The cloud's opacity over the opaque result. It is 0 at PSR pixels, whose clouds come from path tracing.
+    psrSurfaceKm, performedPSR, cloudOverPixel);
+  // The cloud opacity over the background, after depth testing.
   cloudCoverage = cloudOverPixel.a;
   vec3 radianceLayer = vec3(0.0f);
   vec3 alphaBlendLayer = vec3(0.0f);
@@ -1018,7 +1034,7 @@ vec4 compositeResult(
       pixelCoordinate, primaryMiss, viewDistance, backgroundAlpha, primaryAttenuation,
       radianceLayer, alphaBlendLayer, alphaBlendSurfaceValid, alphaBlendHitDistance,
       foregroundLayer, separateForeground ? foreground.w : 0.0f,
-      geometryFlags.performedAnyPSR(), layerCloudOverPixel);
+      psrSurfaceKm, performedPSR, layerCloudOverPixel);
   }
 
   // A PSR pixel (water, glass, mirrors) sums up to two replaced paths and shared radiance,
@@ -1026,12 +1042,8 @@ vec4 compositeResult(
   //   * a path that hit something gets it at its own virtual distance, weighted by its own attenuation;
   //   * everything else gets it at the PSR surface's distance, where the air in front of the pixel ends.
   // The PSR surface distance comes from AtmosphereForeground.w, which the geometry resolver writes.
-  const bool psrAerialSurface = kSkyProvider &&
-                                geometryFlags.performedAnyPSR() &&
-                                foreground.w > 0.0f &&
-                                cb.skyProviderActive != 0;
   if (psrAerialSurface) {
-    const float psrSurfaceDistance = numosKmToWorld(foreground.w, skyArgs);
+    const float psrSurfaceDistance = numosKmToWorld(psrSurfaceKm, skyArgs);
     const vec3 psrSurfaceVolumeAttenuation = calcVolumetricAttenuation(cb.volumeArgs, none, false,
       psrSurfaceDistance, cameraGetWorldPosition(cb.camera), primaryRayDirections.worldDirection);
 
@@ -1060,8 +1072,7 @@ vec4 compositeResult(
     radianceOutput = primaryPart + secondaryPart + restPart;
 
     if (trackSkyLayer) {
-      // The layer so far (no clouds are composited over a PSR pixel; foreground is not split there)
-      // is split like the radiance: the whole of it rides in restPart.
+      // The foreground cloud belongs to the part at the PSR surface.
       vec3 primaryLayer = vec3(0.0f);
       vec3 secondaryLayer = vec3(0.0f);
       if (primaryHit) {
