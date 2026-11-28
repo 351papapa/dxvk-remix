@@ -26,6 +26,11 @@ namespace dxvk {
     uint32_t decRef() {
       return --m_refCount;
     }
+
+    // The caller must own a reference and control how new references can be acquired.
+    bool hasUniqueRef() const {
+      return m_refCount.load(std::memory_order_acquire) == 1;
+    }
     
   private:
     
