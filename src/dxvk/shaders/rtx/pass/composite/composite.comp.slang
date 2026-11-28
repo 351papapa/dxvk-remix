@@ -426,6 +426,81 @@ vec3 integrateVolumetricTransmittance(
   return accumulatedTransmittance;
 }
 
+#if COMPOSITE_SKY_PROVIDER
+struct VolumeCloudLayer
+{
+  float opacity;
+  float distance;
+};
+
+VolumeCloudLayer getVolumeCloudLayer(vec3 cloud, bool depthTest, float surfaceKm)
+{
+  VolumeCloudLayer layer = { 0.0f, 0.0f };
+  if (cloud.z <= 0.0f || cloud.x < 0.0f || cloud.y < cloud.x || !all(isfinite(cloud)))
+  {
+    return layer;
+  }
+
+  const float visibility = depthTest ? numosCloudDepthVisibility(cloud.x, cloud.y, surfaceKm, cloud.z) : 1.0f;
+  layer.opacity = cloud.z * visibility;
+  float depthKm = cloud.y;
+  if (visibility > 0.0f && visibility < 1.0f)
+  {
+    // Use the opacity-weighted depth of the visible cloud segment.
+    const float tau = -log(max(1.0f - layer.opacity, 1e-6f));
+    const float mean = tau < 0.05f
+      ? 0.5f - tau / 12.0f
+      : rcp(tau) - (1.0f - layer.opacity) / layer.opacity;
+    depthKm = min(depthKm, lerp(cloud.x, surfaceKm, saturate(mean)));
+  }
+  layer.distance = numosKmToWorld(depthKm, skyArgs);
+  return layer;
+}
+
+vec3 restoreVolumeInFrontOfCloud(
+  RNG randomState,
+  RNG froxelRandomState,
+  uint2 pixelCoordinate,
+  vec2 volumeUV,
+  vec3 cameraPosition,
+  vec3 viewDirection,
+  bool primaryMiss,
+  float hitDistance,
+  VolumeCloudLayer cloud,
+  vec3 totalScatter)
+{
+  if (cloud.opacity <= 0.0f || cloud.distance <= 0.0f || !any(totalScatter > 0.0f))
+  {
+    return vec3(0.0f);
+  }
+
+  VolumeArgs volumeArgs = cb.volumeArgs;
+  const float maxDistance = volumeArgs.froxelMaxDistance;
+  const float end = primaryMiss ? maxDistance
+    : clamp(hitDistance - (maxDistance / volumeArgs.froxelDepthSlices) * volumeArgs.depthOffset, 0.0f, maxDistance);
+
+  // The native integral accumulates only extinction beyond the froxel grid.
+  if (cloud.distance >= end)
+  {
+    return totalScatter * cloud.opacity;
+  }
+
+  const RNG savedFroxelRandomState = volumeSamplingRng;
+  volumeSamplingRng = froxelRandomState;
+  volumeArgs.depthOffset = 0.0f;
+  vec3 scatter = vec3(0.0f);
+  vec3 transmittance = vec3(1.0f);
+  integrateVolumetricNEE(
+    randomState, VolumeFilteredRadianceAge, VolumeFilteredRadianceY, VolumeFilteredRadianceCoCg,
+    volumeArgs, cb.timeSinceStartMS, pixelCoordinate, volumeUV, false, cameraPosition, cloud.distance, viewDirection,
+    scatter, transmittance);
+  volumeSamplingRng = savedFroxelRandomState;
+
+  // Independently spaced stochastic samples need not be monotonic each frame.
+  return min(max(scatter, vec3(0.0f)), max(totalScatter, vec3(0.0f))) * cloud.opacity;
+}
+#endif
+
 void applyVolumetricLighting(
   uint2 pixelCoordinate,
   inout RNG randomState,
@@ -437,6 +512,13 @@ void applyVolumetricLighting(
   float volumetricRadianceScale,
   vec3 remodulatedTotalSecondaryRadiance,
   vec3 sharedRadiance,
+#if COMPOSITE_SKY_PROVIDER
+  bool performedPSR,
+  float psrSurfaceKm,
+  out vec3 volumeCloudRestore,
+  out vec3 alphaVolumeCloudRestore,
+  out vec3 nativeAlphaVolumeScatter,
+#endif
   out vec3 volumetricPreintegratedRadiance,
   out vec3 volumeAttenuation,
   out vec3 controlMaskVolumeAttenuation,
@@ -475,14 +557,36 @@ void applyVolumetricLighting(
   const bool fullRateVolumetrics = primaryMiss
     ? !bool(cb.sparseRenderingArgs.enableSparseVolumetricsPrimaryMiss)
     : !bool(cb.sparseRenderingArgs.enableSparseVolumetricsPrimaryHit);
+#if COMPOSITE_SKY_PROVIDER
+  volumeCloudRestore = vec3(0.0f);
+  alphaVolumeCloudRestore = vec3(0.0f);
+  nativeAlphaVolumeScatter = vec3(0.0f);
+  vec3 cloud = vec3(-1.0f, 0.0f, 0.0f);
+  if (cb.volumeArgs.enable && cb.skyProviderActive != 0 && cb.skyCloudsValid != 0
+      && skyArgs.cloudRenderRTEnable != 0u && (!performedPSR || psrSurfaceKm > 0.0f))
+  {
+    cloud = vec3(SkyCloudDepth.Load(int3(pixelCoordinate, 0)).xy,
+                 saturate(1.0f - SkyCloudRender.Load(int3(pixelCoordinate, 0)).a));
+  }
+#endif
   if (pixelIsActive || fullRateVolumetrics)
   {
     vec2 volumeUV = cameraPixelCoordinateToScreenUV(cb.camera, pixelCoordinate);
     volumeUV.x /= cb.volumeArgs.numFroxelVolumes;
+#if COMPOSITE_SKY_PROVIDER
+    const RNG volumeRandomState = randomState;
+    const RNG froxelRandomState = volumeSamplingRng;
+#endif
     integrateVolumetricNEE(
       randomState, VolumeFilteredRadianceAge, VolumeFilteredRadianceY, VolumeFilteredRadianceCoCg,
       cb.volumeArgs, cb.timeSinceStartMS, pixelCoordinate, volumeUV, primaryMiss, cameraGetWorldPosition(cb.camera), viewDistance, primaryRayDirections.worldDirection,
       volumetricPreintegratedRadiance, volumeAttenuation);
+#if COMPOSITE_SKY_PROVIDER
+    const VolumeCloudLayer layer = getVolumeCloudLayer(cloud, performedPSR, psrSurfaceKm);
+    volumeCloudRestore = restoreVolumeInFrontOfCloud(volumeRandomState, froxelRandomState,
+      pixelCoordinate, volumeUV, cameraGetWorldPosition(cb.camera), primaryRayDirections.worldDirection,
+      primaryMiss, viewDistance, layer, volumetricPreintegratedRadiance) * volumetricRadianceScale;
+#endif
     controlMaskVolumeAttenuation = volumeAttenuation;
   }
   else
@@ -585,13 +689,29 @@ void applyVolumetricLighting(
         volumeUV.x /= cb.volumeArgs.numFroxelVolumes;
         
         vec3 alphaVolumetricPreintegratedRadiance = vec3(0.0f, 0.0f, 0.0f);
+#if COMPOSITE_SKY_PROVIDER
+        const RNG volumeRandomState = randomState;
+        const RNG froxelRandomState = volumeSamplingRng;
+#endif
         integrateVolumetricNEE(
           randomState, VolumeFilteredRadianceAge, VolumeFilteredRadianceY, VolumeFilteredRadianceCoCg,
           cb.volumeArgs, cb.timeSinceStartMS, pixelCoordinate, volumeUV, false, cameraGetWorldPosition(cb.camera), surface.hitT, primaryRayDirections.worldDirection,
           alphaVolumetricPreintegratedRadiance, alphaVolumeAttenuation);
 
         alphaBlendOutput *= alphaVolumeAttenuation * (1 - backgroundAlpha);
-        alphaBlendOutput += alphaVolumetricPreintegratedRadiance * (1 - backgroundAlpha);
+        const vec3 coveredScatter = alphaVolumetricPreintegratedRadiance * (1.0f - backgroundAlpha);
+        alphaBlendOutput += coveredScatter;
+#if COMPOSITE_SKY_PROVIDER
+        nativeAlphaVolumeScatter = coveredScatter;
+        if (!performedPSR)
+        {
+          const VolumeCloudLayer layer = getVolumeCloudLayer(cloud, true, numosWorldToKm(surface.hitT, skyArgs));
+          alphaVolumeCloudRestore = restoreVolumeInFrontOfCloud(volumeRandomState, froxelRandomState,
+            pixelCoordinate, volumeUV, cameraPosition, primaryRayDirections.worldDirection,
+            false, surface.hitT, layer, alphaVolumetricPreintegratedRadiance) * (1.0f - backgroundAlpha);
+          nativeAlphaVolumeScatter = coveredScatter * (1.0f - layer.opacity) + alphaVolumeCloudRestore;
+        }
+#endif
       }
       else
       {
@@ -673,11 +793,22 @@ void applyAerialPerspective(
   {
     return;
   }
+  // NUMOS begins at the handoff. Only extinction before it attenuates its in-scatter.
+  vec3 hazeVolumeAttenuation = volumeAttenuation;
+  if (cb.volumeArgs.enable && !cb.volumeArgs.enableNoiseFieldDensity && cb.skyHostSkyOverride == 0
+      && skyArgs.apFroxelSizeX != 0u && skyArgs.apStartDistance > 0.0f
+      && (primaryMiss || viewDistance > skyArgs.apStartDistance))
+  {
+    const vec2 screenUV = cameraPixelCoordinateToScreenUV(cb.camera, ivec2(pixelCoordinate));
+    const vec3 direction = cameraScreenUVToDirection(cb.camera, screenUV, false).worldDirection;
+    hazeVolumeAttenuation = calcVolumetricAttenuation(cb.volumeArgs, none, false,
+      skyArgs.apStartDistance, cameraGetWorldPosition(cb.camera), direction);
+  }
   const float scale = cb.skyRadianceScale;
   radianceOutput *= scale;
   numosApplyAerialPerspective(cb.camera, skyArgs, cb.skyHostSkyOverride != 0,
     SkyApNearScatter, SkyApFarScatter, SkyApFarTransmittance, SkyApFroxelAux, SkyApLights, SkyApLightClusters,
-    SkyApSampler, pixelCoordinate, primaryMiss, viewDistance, volumeAttenuation, radianceThroughput,
+    SkyApSampler, pixelCoordinate, primaryMiss, viewDistance, hazeVolumeAttenuation, radianceThroughput,
     cloudOverPixel, radianceOutput);
   radianceOutput /= scale;
 #endif
@@ -968,10 +1099,25 @@ vec4 compositeResult(
     sharedRadiance,
     remodulatedTotalPrimaryRadiance, remodulatedTotalSecondaryRadiance);
 
+  const bool performedPSR = geometryFlags.performedAnyPSR();
+#if COMPOSITE_SKY_PROVIDER
+  const vec4 foreground = AtmosphereForeground[pixelCoordinate];
+  vec3 volumeCloudRestore;
+  vec3 alphaVolumeCloudRestore;
+  vec3 nativeAlphaVolumeScatter;
+#else
+  const vec4 foreground = vec4(0.0f);
+#endif
+  const bool psrAerialSurface = kSkyProvider && performedPSR && foreground.w > 0.0f && cb.skyProviderActive != 0;
+  const float psrSurfaceKm = psrAerialSurface ? foreground.w : 0.0f;
+
   // Calculate volumetric lighting
   applyVolumetricLighting(
     pixelCoordinate, randomState, primaryRayDirections, pixelIsActive, primaryMiss, viewDistance,
     radianceScale, volumetricRadianceScale, remodulatedTotalSecondaryRadiance, sharedRadiance,
+#if COMPOSITE_SKY_PROVIDER
+    performedPSR, psrSurfaceKm, volumeCloudRestore, alphaVolumeCloudRestore, nativeAlphaVolumeScatter,
+#endif
     volumetricPreintegratedRadiance, volumeAttenuation, controlMaskVolumeAttenuation,
     alphaBlendOutput, backgroundAlpha, radianceOutput,
     alphaBlendSurfaceValid, alphaBlendHitDistance, alphaVolumeAttenuation);
@@ -984,15 +1130,7 @@ vec4 compositeResult(
   // Shared radiance also contains transparent foreground emission, which must not
   // receive the background's atmospheric extinction.
   // Without a sky provider the split only moves radiance between two sums, so the base variant skips it.
-#if COMPOSITE_SKY_PROVIDER
-  const vec4 foreground = AtmosphereForeground[pixelCoordinate];
-#else
-  const vec4 foreground = vec4(0.0f);
-#endif
-  const bool performedPSR = geometryFlags.performedAnyPSR();
   const bool separateForeground = foreground.w > 0.0f && !performedPSR;
-  const bool psrAerialSurface = kSkyProvider && performedPSR && foreground.w > 0.0f && cb.skyProviderActive != 0;
-  const float psrSurfaceKm = psrAerialSurface ? foreground.w : 0.0f;
   vec3 foregroundRadiance = separateForeground ? min(max(foreground.rgb, vec3(0.0f)), max(sharedRadiance, vec3(0.0f))) : vec3(0.0f);
   radianceOutput += sharedRadiance - foregroundRadiance;
   if (separateForeground) {
@@ -1026,6 +1164,22 @@ vec4 compositeResult(
     psrSurfaceKm, performedPSR, cloudOverPixel);
   // The cloud opacity over the background, after depth testing.
   cloudCoverage = cloudOverPixel.a;
+#if COMPOSITE_SKY_PROVIDER
+  radianceOutput += volumeCloudRestore;
+  alphaBlendOutput += alphaVolumeCloudRestore;
+
+  // This scatter is produced in front of the NUMOS handoff.
+  const bool separateNativeScatter = cb.volumeArgs.enable && cb.skyProviderActive != 0
+    && cb.skyCameraInMedium == 0 && cb.skyHostSkyOverride == 0 && skyArgs.apFroxelSizeX != 0u
+    && (skyArgs.apDebugView == kApDebugViewOff || skyArgs.apDebugView == kApDebugViewNoSunOrSky);
+  const vec3 nativeVolumeScatter = volumetricPreintegratedRadiance * volumetricRadianceScale
+    * (1.0f - cloudCoverage) + volumeCloudRestore;
+  if (separateNativeScatter)
+  {
+    radianceOutput -= nativeVolumeScatter;
+    alphaBlendOutput -= nativeAlphaVolumeScatter;
+  }
+#endif
   vec3 radianceLayer = vec3(0.0f);
   vec3 alphaBlendLayer = vec3(0.0f);
   if (trackSkyLayer) {
@@ -1110,6 +1264,13 @@ vec4 compositeResult(
     }
   }
 
+#if COMPOSITE_SKY_PROVIDER
+  if (separateNativeScatter)
+  {
+    radianceOutput += nativeVolumeScatter;
+    alphaBlendOutput += nativeAlphaVolumeScatter;
+  }
+#endif
   radianceOutput += foregroundRadiance;
   radianceLayer += foregroundLayer;
 

@@ -30,6 +30,11 @@ Entry format:
 
 ## 2026-11-28
 
+### Fix: preserve foreground volumetric lighting at the NUMOS handoff
+The composite preserves native volumetric scatter in front of a NUMOS cloud and the aerial-perspective handoff. In homogeneous fog, NUMOS in-scatter uses the native transmittance up to the handoff distance.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ### Fix: clouds above transparent surfaces retain their depth
 The composite uses the transparent surface depth to blend the cloud between the camera and the surface. Clouds on the reflected and transmitted rays remain in the traced result.
 - Options: none.
