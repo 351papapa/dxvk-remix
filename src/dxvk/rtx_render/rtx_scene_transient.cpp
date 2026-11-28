@@ -223,7 +223,7 @@ namespace dxvk {
       key.material = drawCall.materialIndependentGeometry ? drawCall.geometryShareKey : drawCall.getMaterialData().getHash();
       key.owner = entry.skinned || state.deforming ? entry.id : 0;
       bool jumped = false;
-      Geometry* geometry = m_retained.acquireGeometry(ctx, key, drawCall, &jumped);
+      Geometry* geometry = m_retained.acquireGeometry(ctx, key, drawCall, false, &jumped);
       sub.geometry = geometry;
       if (state.deforming) {
         geometry->blas.deforming = true;

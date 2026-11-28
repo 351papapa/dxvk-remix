@@ -30,6 +30,11 @@ Entry format:
 
 ## 2026-11-28
 
+### Fix: moving rigid D3D9 draws keep their motion history
+Thin rigid parts can keep their previous transform when unchanged geometry follows a single consistent trajectory across consecutive frames. Stale, ambiguous, or discontinuous matches still reset history.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ### Fix: D3D9 draws return when they become visible again
 Re-describing a previously hidden retained draw now keeps its hidden state until the current frame's visibility update shows it. A rebuild no longer leaves the draw hidden after it returns.
 - Options: none.

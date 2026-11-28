@@ -50,6 +50,8 @@ namespace dxvk {
         float otherMaterialDistanceSqr = 0.f;
         // A slot farther than this is another object that left its place, and is not taken.
         float maxDistanceSqr = std::numeric_limits<float>::infinity();
+        // An unchanged rigid draw can continue one unambiguous slot from the previous frame outside its own extent.
+        float rigidMotionToleranceSqr = 0.f;
         // The draw is identified by what it draws (DrawInputs::coarseKey), so look-alike objects share its key. A slot
         // with the draw's content signature ranks above every slot without it, whatever their distances, and a slot
         // without it is taken only when it was drawn in the previous frame.

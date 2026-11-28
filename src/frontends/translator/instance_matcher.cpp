@@ -75,15 +75,30 @@ namespace dxvk {
           bool bestRecent = false;
           const auto sameContent = m_contentSlots.find(contentGroup);
           if (sameContent != m_contentSlots.end() && sameContent->second.size() <= kContentNearLimit) {
-            const float maxDistanceSqr = std::min(RtxOptions::getUniqueObjectDistanceSqr(), query.maxDistanceSqr);
+            const float worldLimitSqr = RtxOptions::getUniqueObjectDistanceSqr();
+            const float maxDistanceSqr = std::min(worldLimitSqr, query.maxDistanceSqr);
             float best = std::numeric_limits<float>::infinity();
+            uint32_t continued = ~0u;
+            bool ambiguousContinuation = false;
             for (const uint32_t slot : sameContent->second) {
               if (!claimable(slot) || !sameMaterialAs(slot)) {
                 continue;
               }
-              const float distance = lengthSqr(known[slot].position - position);
-              const bool recent = known[slot].lastFrame + 1 == frame;
-              if (!(distance <= maxDistanceSqr) || (!recent && distance > query.staleDistanceSqr)) {
+              const PositionSlot& candidate = known[slot];
+              const Vector3 displacement = position - candidate.position;
+              const float distance = lengthSqr(displacement);
+              const bool recent = candidate.lastFrame + 1 == frame;
+              if (!(distance <= maxDistanceSqr)) {
+                // A farther match needs identical known content and material and a unique recent trajectory.
+                if (recent && query.material && candidate.material == query.material &&
+                    query.rigidMotionToleranceSqr > 0.f &&
+                    RtxOptions::isContinuousRigidMotion(displacement, candidate.velocity, query.rigidMotionToleranceSqr, worldLimitSqr)) {
+                  ambiguousContinuation |= continued != ~0u;
+                  continued = slot;
+                }
+                continue;
+              }
+              if (!recent && distance > query.staleDistanceSqr) {
                 continue;
               }
               if (chosen == ~0u || (recent != bestRecent ? recent : distance < best || (distance == best && slot < chosen))) {
@@ -91,6 +106,9 @@ namespace dxvk {
                 bestRecent = recent;
                 chosen = slot;
               }
+            }
+            if (!bestRecent && continued != ~0u && !ambiguousContinuation) {
+              chosen = continued;
             }
           }
           if (chosen != ~0u) {

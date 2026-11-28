@@ -2108,6 +2108,19 @@ namespace dxvk {
     static uint32_t getNumFramesToPutLightsToSleep() { return numFramesToKeepLights() /2; }
     static float getMeterToWorldUnitScale() { return 100.f * sceneScale(); } // RTX Remix world unit is in 1cm 
 
+    static float getRigidMotionToleranceSqr() {
+      // Allow uncertainty in a consecutive rigid draw's translation in scene units.
+      const float tolerance = 1.5f * getMeterToWorldUnitScale();
+      return tolerance * tolerance;
+    }
+
+    static bool isContinuousRigidMotion(const Vector3& displacement, const Vector3& previousDisplacement,
+                                        float toleranceSqr, float maxDistanceSqr) {
+      const float distanceSqr = lengthSqr(displacement);
+      return distanceSqr <= maxDistanceSqr &&
+        (distanceSqr <= toleranceSqr || lengthSqr(displacement - previousDisplacement) <= toleranceSqr);
+    }
+
     // Returns shared enablement composed of multiple enablement inputs
     static bool needsMeshBoundingBox();
     
