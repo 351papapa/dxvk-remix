@@ -1,5 +1,9 @@
 # Remix Plus changelog
 
+## 2026-11-28 — Keep complete NUMOS haze light lists
+
+NUMOS now retains Haze light candidates across crowded clusters and screen columns, so changes in candidate order do not discard a spotlight at the old per-cell index limit. The shader set preserves the record layout and sampling and falls back to the library passes as a set when an overlay is unavailable. No settings or defaults change.
+
 The record of major Remix Plus changes on the trunk, newest first.
 
 **What counts as major:**

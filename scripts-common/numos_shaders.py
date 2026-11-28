@@ -1,6 +1,6 @@
 """Builds and installs NUMOS's compute shaders for the runtime (submodules/numos).
 
-  build:   numos_shaders.py build <numos dir> <slangc> <spirv out dir> <stamp file>
+  build:   numos_shaders.py build <numos dir> <slangc> <spirv out dir> <stamp file> [<spirv-val>]
   install: numos_shaders.py install <numos dir> <spirv dir> <destination dir>
 
 build compiles every NUMOS pass with Remix's slangc through NUMOS's own tools/build_shaders.py, then
@@ -18,18 +18,22 @@ import shutil
 import subprocess
 import sys
 
+from numos_haze_shaders import build_haze_shaders
 
-def build(numos, slangc, out, stamp):
+
+def build(numos, slangc, out, stamp, spirvval=None):
     tools = numos / 'tools'
     subprocess.run([sys.executable, str(tools / 'build_shaders.py'), '--slangc', str(slangc), '--out', str(out),
                     '--jobs', '4'], check=True)
     subprocess.run([sys.executable, str(tools / 'gen_pass_table.py'), '--spirv', str(out),
                     '--out', str(numos / 'src' / 'generated' / 'passes.inc'), '--check'], check=True)
+    build_haze_shaders(numos, slangc, out / 'haze', spirvval, originals=out)
     pathlib.Path(stamp).write_text('\n'.join(sorted(p.name for p in out.glob('*.spv'))) + '\n')
 
 
 def install(numos, spirv, dest):
-    for src, sub, pattern in ((spirv, 'spirv', '*.spv'), (numos / 'assets' / 'nightsky', 'nightsky', '*')):
+    for src, sub, pattern in ((spirv, 'spirv', '*.spv'), (spirv / 'haze', 'spirv', '*.spv'),
+                              (spirv / 'haze', 'spirv', '*.meta'), (numos / 'assets' / 'nightsky', 'nightsky', '*')):
         dst = dest / 'numos' / sub
         dst.mkdir(parents=True, exist_ok=True)
         for f in src.glob(pattern):
@@ -43,7 +47,9 @@ def install(numos, spirv, dest):
 def main():
     mode, numos = sys.argv[1], pathlib.Path(sys.argv[2])
     if mode == 'build':
-        build(numos, pathlib.Path(sys.argv[3]), pathlib.Path(sys.argv[4]), sys.argv[5])
+        if len(sys.argv) not in (6, 7):
+            sys.exit('build expects numos, slangc, output, stamp, and optional spirv-val')
+        build(numos, pathlib.Path(sys.argv[3]), pathlib.Path(sys.argv[4]), sys.argv[5], *sys.argv[6:7])
     elif mode == 'install':
         install(numos, pathlib.Path(sys.argv[3]), pathlib.Path(sys.argv[4]))
     else:

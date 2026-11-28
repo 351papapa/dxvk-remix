@@ -333,6 +333,9 @@ numos_shader_script = join_paths(global_src_root_norm, 'scripts-common/numos_sha
 numos_spirv_dir = join_paths(current_build_dir_norm, 'src/dxvk/numos_spirv')
 # NV-DXVK end
 
+numos_haze_script = join_paths(global_src_root_norm, 'scripts-common/numos_haze_shaders.py')
+numos_haze_overlay = join_paths(current_build_dir_norm, 'src/dxvk/numos_haze_include')
+
 # GLSL Compiler
 
 glsl_args = [ '-V', '--vn', '@BASENAME@', '@INPUT@', '-o', '@OUTPUT@', '--target-env', 'vulkan1.2', '@EXTRA_ARGS@' ]
@@ -394,6 +397,7 @@ rtx_shaders_command_arguments = [
   '-include', rtxcr_include_path_string,
   '-include', submodules_include_path_string,
   '-include', volumetrics_include_path_string,
+  '-include', numos_haze_overlay,
   # NV-DXVK start: NUMOS host shader API (submodules/numos). numos_shim first: it maps NUMOS's vendored
   # numos/util/* copies onto the Remix headers they came from.
   '-include', join_paths(shader_directory, 'numos_shim'),
@@ -416,6 +420,7 @@ rtx_shaders_runtime_command_arguments = rtx_shaders_command_arguments + [ '-bina
 # A release build runs spirv-opt over the embedded shaders. The runtime recompilation arguments above do not include it.
 if release_build
   spirv_opt = find_program('external/spirv_tools/spirv-opt')
+  spirv_val = find_program('external/spirv_tools/spirv-val')
   rtx_shaders_command_arguments += [ '-spirvopt', fs.as_posix(spirv_opt.full_path()) ]
 endif
 

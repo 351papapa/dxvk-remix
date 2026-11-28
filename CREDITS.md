@@ -125,6 +125,7 @@ No code from these projects is copied. The ideas are reimplemented here.
 
 - **The sky, atmosphere, volumetric clouds and weather** come from NUMOS, a separate project by
   Kim2091 under the Apache License 2.0 (public repository: https://github.com/Kim2091/numos-sky).
+  The generated Haze light-list shaders retain NUMOS's notices and identify the Remix Plus changes.
   It is used as the `submodules/numos` submodule and keeps its own `LICENSE`, `NOTICE` and
   third-party notices. The runtime's adapter for it (`rtx_numos*`) is part of this repository.
 

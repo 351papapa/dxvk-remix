@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <fstream>
 
 #include "../dxvk_device.h"
 #include "../dxvk_shader.h"
@@ -20,6 +21,37 @@ namespace dxvk {
     constexpr size_t kBufferTailPad = 256;
     constexpr size_t kConstantsRingBytes = 1 << 20;
     constexpr size_t kPlaceholderBufferBytes = 65536;
+
+    std::vector<uint32_t> loadHazeSpirv(const numos::PassInfo& info, const std::string& directory) {
+      std::string path = directory + "/" + info.spirvFile;
+      path.replace(path.size() - 4, 4, ".haze.spv");
+      std::ifstream metadata(path.substr(0, path.size() - 4) + ".meta");
+      uint64_t sourceHash = 0;
+      uint64_t expectedHash = 0;
+      metadata >> std::hex >> sourceHash >> expectedHash;
+      uint32_t version = 0;
+      metadata >> std::dec >> version;
+      if (!metadata || sourceHash != info.spirvHash || version != 1) {
+        return {};
+      }
+      std::ifstream file(path, std::ios::binary | std::ios::ate);
+      const std::streamoff length = file ? std::streamoff(file.tellg()) : 0;
+      if (length < 20 || length % 4 || length > 64 * 1024 * 1024) {
+        return {};
+      }
+      std::vector<uint32_t> words(size_t(length) / 4);
+      file.seekg(0);
+      file.read(reinterpret_cast<char*>(words.data()), length);
+      uint64_t hash = 14695981039346656037ull;
+      const auto* bytes = reinterpret_cast<const uint8_t*>(words.data());
+      for (size_t i = 0; i < size_t(length); ++i) {
+        hash = (hash ^ bytes[i]) * 1099511628211ull;
+      }
+      if (!file || words[0] != 0x07230203u || hash != expectedHash) {
+        return {};
+      }
+      return words;
+    }
 
     VkFormat toVkFormat(numos::Format format) {
       switch (format) {
@@ -430,6 +462,29 @@ namespace dxvk {
     return v;
   }
 
+  void NumosGpu::prepareHazeShaders() {
+    if (m_hazeChecked) {
+      return;
+    }
+    m_hazeChecked = true;
+    constexpr numos::PassId passes[] = {
+      numos::PassId::aerial_perspective_light_cull,
+      numos::PassId::aerial_perspective_froxel_lighting,
+      numos::PassId::aerial_perspective_froxel_lighting_traced
+    };
+    std::vector<std::vector<uint32_t>> candidates(numos::passCount());
+    for (numos::PassId pass : passes) {
+      candidates[uint32_t(pass)] = loadHazeSpirv(numos::passInfo(uint32_t(pass)), m_spirvDirectory);
+      if (candidates[uint32_t(pass)].empty()) {
+        Logger::warn("NUMOS: missing or stale HAZE shader set; all light-list passes use the library layout");
+        return;
+      }
+    }
+    // All three shaders must agree on the light-list format.
+    m_hazeWords = std::move(candidates);
+    Logger::info("NUMOS: HAZE complete grouped light lists ready (layout 1, three validated passes)");
+  }
+
   Rc<DxvkShader> NumosGpu::shaderFor(uint32_t pass) {
     Pass& p = m_passes[pass];
     if (p.loaded) {
@@ -437,12 +492,16 @@ namespace dxvk {
     }
     p.loaded = true;
     const numos::PassInfo& info = numos::passInfo(pass);
-    const std::vector<uint32_t> words = numos::loadPassSpirv(numos::PassId(pass), m_spirvDirectory);
+    prepareHazeShaders();
+    std::vector<uint32_t> words = numos::loadPassSpirv(numos::PassId(pass), m_spirvDirectory);
     if (words.empty()) {
       // loadPassSpirv logged why (through the NUMOS log callback).
       Logger::err(str::format("NUMOS: pass ", info.name, " has no valid SPIR-V in ", m_spirvDirectory));
       m_shaderLoadFailed = true;
       return nullptr;
+    }
+    if (pass < m_hazeWords.size() && !m_hazeWords[pass].empty()) {
+      words = std::move(m_hazeWords[pass]);
     }
     std::vector<DxvkResourceSlot> slots;
     slots.reserve(info.bindingCount);

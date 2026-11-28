@@ -115,7 +115,11 @@ namespace dxvk {
     std::unordered_map<numos::GpuHandle, Resource> m_resources;
     numos::GpuHandle m_nextHandle = 1;
     std::vector<Pass> m_passes;
+    std::vector<std::vector<uint32_t>> m_hazeWords;
+    bool m_hazeChecked = false;
     bool m_shaderLoadFailed = false;
+
+    void prepareHazeShaders();
 
     // Constants ring: one device-local buffer written in the command stream, rewound every frame.
     // Larger than DXVK's 256 KB rename limit, and never written whole, so it is never renamed.

@@ -620,22 +620,44 @@ submodules_dep = declare_dependency(
 )
 
 generated_dxvk_shaders = glsl_generator.process(dxvk_shaders)
+numos_haze_sources = files(
+  '../../scripts-common/numos_haze_shaders.py',
+  'shaders/numos_haze/numos_haze_helpers.slangh',
+  '../../submodules/numos/shaders/numos/lib/aerial_perspective_lights.slangh',
+  '../../submodules/numos/shaders/numos/passes/aerial_perspective_light_cull.comp.slang',
+  '../../submodules/numos/shaders/numos/passes/aerial_perspective_froxel_lighting.comp.slang',
+)
+numos_haze_headers = custom_target(
+  'numos_haze_headers',
+  build_by_default: true,
+  output: ['_numos_haze_headers.txt'],
+  depend_files: numos_haze_sources,
+  command: [python_interpreter, numos_haze_script, 'emit-overlay', numos_root, numos_haze_overlay],
+  capture: true
+)
 rtx_shaders = custom_target(
   'rtx_shaders',
   build_by_default: true,
   output: ['_built_shaders.txt'],
+  depends: [numos_haze_headers],
   command: [ python_interpreter ] + rtx_shaders_command_arguments
 )
 
 # NV-DXVK start: NUMOS sky provider (submodules/numos): the CPU library, and its passes built with
 # this tree's slangc and checked against the library's pass table (passes.inc changes whenever a
 # submodule bump changes a shader, which re-runs the build).
+numos_build_command = [python_interpreter, numos_shader_script, 'build', numos_root,
+  slang_compiler.full_path(), numos_spirv_dir, '@OUTPUT@']
+if release_build
+  numos_build_command += [spirv_val.full_path()]
+endif
 numos_shaders = custom_target(
   'numos_shaders',
   build_by_default: true,
   output: ['_numos_shaders.txt'],
-  depend_files: files('../../submodules/numos/src/generated/passes.inc'),
-  command: [ python_interpreter, numos_shader_script, 'build', numos_root, slang_compiler.full_path(), numos_spirv_dir, '@OUTPUT@' ]
+  depend_files: numos_haze_sources + files('../../submodules/numos/src/generated/passes.inc',
+    '../../scripts-common/numos_shaders.py'),
+  command: numos_build_command
 )
 
 numos_lib = static_library('numos', files([

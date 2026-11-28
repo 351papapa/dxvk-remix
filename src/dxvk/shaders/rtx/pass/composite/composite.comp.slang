@@ -55,6 +55,9 @@
 #include "rtx/pass/sparse_rendering/compact_active_pixels.slangh"
 #include "numos/host/numos_host.slangh"
 
+// The embedded consumer must decode both the built-in and sidecar lists.
+static const uint kNumosHazeLayoutMarker = kApHazeBitsetMarker;
+
 static const bool kSkyProvider = COMPOSITE_SKY_PROVIDER != 0;
 
 float3 sampleDomeLightTexture(Sampler2D<float3> DomeLight, float3 worldDirection, float4x4 worldToDomeLightTransform)

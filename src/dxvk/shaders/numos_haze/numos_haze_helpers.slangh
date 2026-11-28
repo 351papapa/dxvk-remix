@@ -1,0 +1,83 @@
+// Copyright (c) 2026 Remix Plus contributors
+// SPDX-License-Identifier: Apache-2.0
+// Host-owned NUMOS integration: complete light lists, without changing its buffer ABI.
+
+#pragma once
+
+static const uint kApHazeBitsetMarker = 0x80000000u;
+static const uint kApHazeWordCount = 16u;
+static const uint kApHazeBitCount = 512u;
+
+uint apHazeGroupSize(uint lightCount) {
+  return max(lightCount / kApHazeBitCount + uint(lightCount % kApHazeBitCount != 0u), 1u);
+}
+
+// A set bit represents the entire consecutive group, including any conservatively added lights.
+// The low header bits count actual candidates before the groups are expanded.
+struct ApHazeLightIterator {
+  uint offset;
+  uint lightCount;
+  uint groupSize;
+  uint wordIndex;
+  uint wordMask;
+  uint groupNext;
+  uint groupEnd;
+  uint legacyNext;
+  uint legacyCount;
+  bool bitset;
+};
+
+ApHazeLightIterator apHazeLightIterator(StructuredBuffer<uint> records, uint offset, uint lightCount) {
+  ApHazeLightIterator it;
+  it.offset = offset;
+  it.lightCount = lightCount;
+  it.groupSize = apHazeGroupSize(lightCount);
+  it.wordIndex = 0u;
+  it.wordMask = 0u;
+  it.groupNext = 0u;
+  it.groupEnd = 0u;
+  it.legacyNext = 0u;
+  const uint header = records[offset];
+  it.bitset = (header & kApHazeBitsetMarker) != 0u;
+  it.legacyCount = min(header, kApHazeWordCount);
+  if ((header & ~kApHazeBitsetMarker) == 0u || lightCount == 0u) {
+    it.wordIndex = kApHazeWordCount;
+    it.legacyCount = 0u;
+  }
+  return it;
+}
+
+bool apHazeNextLight(StructuredBuffer<uint> records, inout ApHazeLightIterator it, out uint lightIndex) {
+  lightIndex = 0u;
+  if (!it.bitset) {
+    while (it.legacyNext < it.legacyCount) {
+      const uint index = records[it.offset + 1u + it.legacyNext++];
+      if (index < it.lightCount) {
+        lightIndex = index;
+        return true;
+      }
+    }
+    return false;
+  }
+  if (it.groupNext < it.groupEnd) {
+    lightIndex = it.groupNext++;
+    return true;
+  }
+  while (it.wordMask != 0u || it.wordIndex < kApHazeWordCount) {
+    if (it.wordMask == 0u) {
+      it.wordMask = records[it.offset + 1u + it.wordIndex++];
+      if (it.wordMask == 0u) {
+        continue;
+      }
+    }
+    const uint bit = (it.wordIndex - 1u) * 32u + uint(firstbitlow(it.wordMask));
+    it.wordMask &= it.wordMask - 1u;
+    it.groupNext = bit * it.groupSize;
+    it.groupEnd = min(it.groupNext + it.groupSize, it.lightCount);
+    if (it.groupNext < it.groupEnd) {
+      lightIndex = it.groupNext++;
+      return true;
+    }
+  }
+  return false;
+}
