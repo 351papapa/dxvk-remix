@@ -30,6 +30,11 @@ Entry format:
 
 ## 2026-11-28
 
+### Fix: DLSS-G keeps each frame's depth and motion guides
+The graphics and frame-generation queues can share the proxy images, and the runtime reuses a guide only after the GPU has finished reading it. If acquisition or submission fails, the presenter drops the incomplete interpolation batch.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ### Fix: moving rigid D3D9 draws keep their motion history
 Thin rigid parts can keep their previous transform when unchanged geometry follows a single consistent trajectory across consecutive frames. Stale, ambiguous, or discontinuous matches still reset history.
 - Options: none.

@@ -749,15 +749,6 @@ namespace dxvk {
 
         Resources::RaytracingOutput& rtOutput = getResourceManager().getRaytracingOutput();
 
-        // The queues hold a single entry unless frame generation runs, see Resources::createDlfgResourceQueues.
-        if (rtOutput.m_primaryDepthQueue[1].isValid()) {
-          rtOutput.m_primaryDepthQueue.next();
-          rtOutput.m_primaryScreenSpaceMotionVectorQueue.next();
-        }
-
-        rtOutput.m_primaryDepth = rtOutput.m_primaryDepthQueue.get();
-        rtOutput.m_primaryScreenSpaceMotionVector = rtOutput.m_primaryScreenSpaceMotionVectorQueue.get();
-
         getCommonObjects()->getTextureManager().prepareSamplerFeedback(this);
 
         // Generate ray tracing constant buffer
@@ -3227,6 +3218,9 @@ namespace dxvk {
       m_resetHistory,
       dlfg ? m_common->metaDLFG().getInterpolatedFrameCount() : 1,
     };
+    if (dlfg) {
+      dlfgInfo.dlfgGuideRead = rtOutput.m_dlfgGuideRead;
+    }
     if (fsrfg) {
       dlfgInfo.hudLessColor = m_common->metaFSRFrameGen().copyHudLessColor(this, finalOutput);
       dlfgInfo.frameTimeMs = GlobalTime::get().realDeltaTimeMs();

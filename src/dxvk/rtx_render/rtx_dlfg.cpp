@@ -31,6 +31,7 @@ namespace {
   constexpr uint32_t kLitePreset = 3;
   std::atomic<uint32_t> s_dlfgPreset = { kFullPreset };
   std::atomic<uint32_t> s_dlfgPresetRequest = { 0 };
+  std::mutex s_dlfgGuideSubmitMutex;
 
   // 6x frame generation: 1 rendered frame + up to 5 interpolated frames
   constexpr uint32_t kDLFGMaxInterpolatedFrames = 6;
@@ -147,7 +148,7 @@ namespace dxvk {
     }
   }
 
-  void DxvkDLFGCommandList::submit() {
+  VkResult DxvkDLFGCommandList::submit() {
     ScopedCpuProfileZone();
 
     VkTimelineSemaphoreSubmitInfo timelineInfo;
@@ -174,12 +175,13 @@ namespace dxvk {
     submitInfo.signalSemaphoreCount = m_numSignalSemaphores;
     submitInfo.pSignalSemaphores = m_signalSemaphores.data();
 
-    m_device->vkd()->vkQueueSubmit(queue().queueHandle, 1, &submitInfo, m_signalFence);
+    const VkResult result = m_device->vkd()->vkQueueSubmit(queue().queueHandle, 1, &submitInfo, m_signalFence);
     // assert(m_device->vkd()->vkQueueWaitIdle(m_device->queues().__DLFG_QUEUE.queueHandle) == VK_SUCCESS);
 
     m_numWaitSemaphores = 0;
     m_numSignalSemaphores = 0;
     m_signalFence = nullptr;
+    return result;
   }
 
   inline void DxvkDLFGCommandList::reset() {
@@ -382,6 +384,7 @@ namespace dxvk {
     info.tiling           = VK_IMAGE_TILING_OPTIMAL;
     info.layout           = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     info.shared           = VK_FALSE;
+    info.shareWithDlfgQueue = true;
 
     DxvkImageViewCreateInfo viewInfo;
     viewInfo.type         = VK_IMAGE_VIEW_TYPE_2D;
@@ -732,23 +735,8 @@ namespace dxvk {
 
         reflex.beginOutOfBandRendering(present.present.cachedReflexFrameId);
 
-        // pre-DLFG barriers
-        // xxxnsubtil: missing queue transfers here
-        //
-        // the VK spec requires a queue ownership transfer barrier when switching an image created with
-        // VK_SHARING_MODE_EXCLUSIVE (which is all of them in dxvk) between queues; not doing so is not
-        // a spec violation, but it allows the driver to leave the image contents undefined on the target
-        // queue
-        //
-        // we colud do the present side queue transfer here, but it needs a corresponding release from graphics,
-        // which we can not do on this thread; doing it in dxvk-cs requires teaching dxvk about queues, which
-        // is a wider change, and doing only one half of the queue transfer results in VL errors
-        //
-        // we can also get around this by using VK_SHARING_MODE_CONCURRENT, but that requires queues be set up
-        // in DxvkDevice before any of the implicit singleton objects that hold images are constructed (as
-        // we need to specify all the queue families up front when creating the image), which is also a wider change
-        //
-        // for now, SHARING_MODE_EXCLUSIVE + no queue transfer barriers works fine
+        // The proxy backbuffer and interpolation guides share ownership across the
+        // graphics and DLSS-G queue families. These barriers change their layouts.
 
         {
           ScopedGpuProfileZone_Present(m_device, commandList->getCmdBuffer(), "DLFG pre-eval barriers");
@@ -780,9 +768,9 @@ namespace dxvk {
         for (uint32_t fgInterpolateIndex = 0; fgInterpolateIndex < present.frameInterpolation.interpolatedFrameCount; fgInterpolateIndex++) {
           SwapchainImage& swapchainImage = interpolatedSwapchainImages[fgInterpolateIndex];
           if (!swapchainAcquire(swapchainImage)) {
-            // got an error, bail until it's handled
+            // The partially recorded interpolation batch cannot be presented.
             commandList->reset();
-            continue;
+            break;
           }
 
           interpolateFrame(commandList, swapchainImage, present, fgInterpolateIndex);
@@ -825,12 +813,31 @@ namespace dxvk {
 
           // pacer thread will do a CPU wait on this command list before signaling the semaphores below
           pacer.lastCmdListFence = commandList->getSignalFence();
+          // Give timeline values the same order as their queue submissions.
+          const std::lock_guard guideSubmitLock(s_dlfgGuideSubmitMutex);
+          const auto& read = present.frameInterpolation.dlfgGuideRead;
+          uint64_t completion = 0;
+          if (read != nullptr) {
+            auto& dlfg = m_device->getCommon()->metaDLFG();
+            completion = ++dlfg.frameEndSemaphoreValue();
+            commandList->trackResource<DxvkAccess::Read>(present.frameInterpolation.motionVectors->image());
+            commandList->trackResource<DxvkAccess::Read>(present.frameInterpolation.depth->image());
+            commandList->addSignalSemaphore(m_dlfgFrameEndSemaphore->handle(), completion);
+          }
           commandList->endRecording();
-          commandList->submit();
+          const VkResult result = commandList->submit();
+          if (result != VK_SUCCESS) {
+            m_lastPresentStatus = result;
+          } else if (read != nullptr) {
+            read->completionValue.store(completion, std::memory_order_release);
+          }
         }
         commandList = nullptr;
 
         reflex.endOutOfBandRendering(present.present.cachedReflexFrameId);
+        if (m_lastPresentStatus != VK_SUCCESS) {
+          continue;
+        }
 
         // try to use present metering if enabled, fall back to CPU metering if it fails
         bool usePresentMetering = DxvkDLFG::enablePresentMetering();

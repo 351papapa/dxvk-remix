@@ -122,7 +122,7 @@ namespace dxvk {
   }
 
   uint64_t RtxSemaphore::value() const {
-    uint64_t value;
+    uint64_t value = 0;
     m_device->vkd()->vkGetSemaphoreCounterValue(m_device->handle(),
                                                 m_sema, &value);
     return value;

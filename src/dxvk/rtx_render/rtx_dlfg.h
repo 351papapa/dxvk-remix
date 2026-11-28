@@ -86,7 +86,7 @@ namespace dxvk {
     }
     
     // Submits to the queue chosen at creation.
-    void submit();
+    VkResult submit();
 
     template<DxvkAccess Access>
     void trackResource(Rc<DxvkResource> rc) {

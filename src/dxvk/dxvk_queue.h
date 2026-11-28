@@ -13,6 +13,7 @@
 
 #include "dxvk_cmdlist.h"
 #include "rtx_render/rtx_camera.h"
+#include "rtx_render/rtx_dlfg_guide.h"
 
 namespace dxvk {
   
@@ -92,6 +93,8 @@ namespace dxvk {
     Rc<DxvkImage>     hudLessColor;
     // The real frame time in milliseconds. DLSS-G does not use it.
     float             frameTimeMs = 0.0f;
+    // The DLSS-G presenter publishes the guide read's timeline value when it submits the interpolation.
+    Rc<DlfgGuideRead> dlfgGuideRead;
     
     bool valid() const {
       return motionVectors.ptr() &&
@@ -106,6 +109,7 @@ namespace dxvk {
       interpolatedFrameCount = 0;
       hudLessColor = nullptr;
       frameTimeMs = 0.0f;
+      dlfgGuideRead = nullptr;
     }
   };
   // NV-DXVK end
