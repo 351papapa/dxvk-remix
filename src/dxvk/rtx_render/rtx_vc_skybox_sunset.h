@@ -8,6 +8,10 @@
 
 namespace dxvk::vc_skybox_sunset {
   inline constexpr char kGameValue[] = "__vc.skyboxSunset.v1";
+  inline constexpr int kDawnStart = 5 * 60;
+  inline constexpr int kDawnEnd = 6 * 60;
+  inline constexpr int kDuskStart = 18 * 60;
+  inline constexpr int kDuskEnd = 19 * 60;
 
   struct Band {
     std::array<float, 3> sunDirection{};
@@ -38,8 +42,8 @@ namespace dxvk::vc_skybox_sunset {
     }
 
     const auto [minute, outgoing, incoming, mix, x, y, z, disk] = fields;
-    const bool dawn = minute > 260 && minute < 460;
-    const bool dusk = minute > 1020 && minute < 1225;
+    const bool dawn = minute > kDawnStart && minute < kDawnEnd;
+    const bool dusk = minute > kDuskStart && minute < kDuskEnd;
     if (!wire.empty() || (!dawn && !dusk) || mix < 0 || mix > 1000 ||
         outgoing < 0 || outgoing > 6 || incoming < 0 || incoming > 6 ||
         x < -10000 || x > 10000 || y < -10000 || y > 10000 || z < -10000 || z > 10000 ||
@@ -50,9 +54,11 @@ namespace dxvk::vc_skybox_sunset {
     if (length < 9000.0f || length > 11000.0f)
       return {};
 
-    const float intensity = dawn
-      ? smoothRamp(260.0f, 345.0f, float(minute)) * (1.0f - smoothRamp(380.0f, 460.0f, float(minute)))
-      : smoothRamp(1020.0f, 1120.0f, float(minute)) * (1.0f - smoothRamp(1175.0f, 1225.0f, float(minute)));
+    const float clockMinute = static_cast<float>(minute);
+    const float rise = dawn ? static_cast<float>(kDawnStart) : static_cast<float>(kDuskStart);
+    const float end = dawn ? static_cast<float>(kDawnEnd) : static_cast<float>(kDuskEnd);
+    const float intensity = smoothRamp(rise, rise + (dawn ? 20.0f : 19.0f), clockMinute) *
+      (1.0f - smoothRamp(end - (dawn ? 12.0f : 10.0f), end, clockMinute));
     const float weatherMix = float(mix) * 0.001f;
     const auto weight = [&](int weather) {
       return intensity * ((outgoing == weather ? 1.0f - weatherMix : 0.0f)

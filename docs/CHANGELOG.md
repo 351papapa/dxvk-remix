@@ -4,8 +4,10 @@
 
 The optional skybox twilight bands tint the Numos atmospheric haze near
 the sun in Sunny and ExtraSunny weather. Dawn uses amber and dusk uses
-red-orange. The composite preserves the haze luminance and leaves the
-sun disk, local-light haze and atmospheric transmittance in place.
+red-orange. The direct sunset backdrop grades from amber and coral near
+the horizon to violet above. The visible cloud aureole and nearby air take on
+the twilight hue while retaining their luminance. The sun disk, local-light
+haze and atmospheric transmittance are preserved.
 
 ## 2026-12-03 — Numos haze with the original sky
 

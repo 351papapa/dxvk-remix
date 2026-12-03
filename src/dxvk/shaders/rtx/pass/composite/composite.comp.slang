@@ -867,6 +867,62 @@ void applySkyContribution(
   radianceOutput += skyContribution;
 }
 
+#if COMPOSITE_SKY_PROVIDER
+float rasterizedTwilightDiskMask(float sunCos)
+{
+  return cb.sunHazeDirectionAndDisk.w < 1.0f
+    ? smoothstep(cb.sunHazeWeatherAndPhase.z, cb.sunHazeDirectionAndDisk.w, sunCos) : 0.0f;
+}
+
+float rasterizedTwilightWeight(vec3 direction)
+{
+  const float twilight = cb.sunHazeWeatherAndPhase.x + cb.sunHazeWeatherAndPhase.y;
+  const float sunCos = dot(direction, cb.sunHazeDirectionAndDisk.xyz);
+  // Spread warmth along the horizon and taper it more quickly above and below the sun.
+  const float aroundSun = smoothstep(0.7880108f, 0.9876883f, sunCos); // 38 to 9 degrees.
+  const float vertical = 1.0f - smoothstep(0.21f, 0.43f, abs(direction.z - cb.sunHazeDirectionAndDisk.z));
+  return twilight * aroundSun * vertical * (1.0f - rasterizedTwilightDiskMask(sunCos));
+}
+
+vec3 rasterizedDuskBackdropDelta(vec3 backdrop, vec3 direction)
+{
+  const vec4 phase = cb.sunHazeWeatherAndPhase;
+  const float weatherWeight = 0.88f * phase.x + 0.94f * phase.y;
+  if (weatherWeight <= 0.0f || phase.w > 0.5f) {
+    return vec3(0.0f);
+  }
+
+  const vec3 sun = cb.sunHazeDirectionAndDisk.xyz;
+  const float height = direction.z;
+  const float weight = weatherWeight * smoothstep(-0.054f, -0.010f, height) *
+    (1.0f - rasterizedTwilightDiskMask(dot(direction, sun)));
+  if (weight <= 0.0f) {
+    return vec3(0.0f);
+  }
+
+  const float azimuthLength = sqrt(max(dot(direction.xy, direction.xy) * dot(sun.xy, sun.xy), 1e-8f));
+  const float sunward = smoothstep(0.62f, 0.995f, dot(direction.xy, sun.xy) / azimuthLength);
+  const float amber = sunward * (1.0f - smoothstep(0.018f, 0.115f, height));
+  const vec3 horizon = lerp(vec3(0.94f, 0.28f, 0.27f), vec3(1.0f, 0.49f, 0.22f), amber);
+  vec3 palette = lerp(horizon, vec3(0.76f, 0.13f, 0.43f), smoothstep(0.0f, 0.125f, height));
+  palette = lerp(palette, vec3(0.31f, 0.055f, 0.76f), smoothstep(0.085f, 0.248f, height));
+  palette = lerp(palette, vec3(0.19f, 0.038f, 0.68f), smoothstep(0.25f, 0.52f, height));
+
+  // Retain the backdrop's lighting variation while deepening the upper violet sky.
+  const float luminance = calcBt709Luminance(backdrop) * lerp(0.96f, 0.57f, smoothstep(0.065f, 0.42f, height));
+  const vec3 graded = palette * (luminance / calcBt709Luminance(palette));
+  return (graded - backdrop) * weight;
+}
+
+vec3 warmSunScatterDelta(vec3 scatter, float weight)
+{
+  const vec3 hue = cb.sunHazeWeatherAndPhase.w > 0.5f
+    ? vec3(1.0f, 0.34f, 0.065f) : vec3(1.0f, 0.095f, 0.048f);
+  const vec3 warmScatter = hue * (calcBt709Luminance(scatter) / calcBt709Luminance(hue));
+  return (warmScatter - scatter) * weight;
+}
+#endif
+
 // Aerial perspective takes cloudOverPixel to account for the air already included in the clouds.
 // Numos works in its pre-exposed scale (cb.skyRadianceScale).
 
@@ -919,12 +975,8 @@ void applyAerialPerspective(
   if (rasterizedSkyMiss && twilight > 0.0f && skyArgs.apDebugView == kApDebugViewOff) {
     const vec2 screenUV = cameraPixelCoordinateToScreenUV(cb.camera, ivec2(pixelCoordinate));
     const CameraDirections ray = cameraScreenUVToDirection(cb.camera, screenUV, false);
-    const float sunCos = dot(ray.worldDirection, cb.sunHazeDirectionAndDisk.xyz);
-    // Feather the tint between 27 and 8 degrees from the sun and around the native disk.
-    const float aroundSun = smoothstep(0.8910065f, 0.9902681f, sunCos);
-    const float diskMask = cb.sunHazeDirectionAndDisk.w < 1.0f
-      ? smoothstep(cb.sunHazeWeatherAndPhase.z, cb.sunHazeDirectionAndDisk.w, sunCos) : 0.0f;
-    const float strength = 0.72f * twilight * aroundSun * (1.0f - diskMask);
+    const float grade = cb.sunHazeWeatherAndPhase.w > 0.5f ? 0.94f : 0.70f;
+    const float strength = grade * rasterizedTwilightWeight(ray.worldDirection);
     if (strength > 0.0f) {
       const float rangeWorld = skyArgs.apFroxelRange / max(abs(ray.viewDirection.z), 1e-6f);
       // Subtract the local lamp and beam glow that the near-field integration already added.
@@ -933,10 +985,7 @@ void applyAerialPerspective(
       const vec3 localAir = localAirCached
         ? previousAirlight * hazeVolumeAttenuation * radianceThroughput : vec3(0.0f);
       const vec3 haze = max(airInScatter - localAir, vec3(0.0f));
-      const vec3 hue = cb.sunHazeWeatherAndPhase.w > 0.5f
-        ? vec3(1.0f, 0.44f, 0.045f) : vec3(1.0f, 0.11f, 0.018f);
-      const vec3 warmHaze = hue * (calcBt709Luminance(haze) / calcBt709Luminance(hue));
-      radianceOutput += (warmHaze - haze) * strength;
+      radianceOutput += warmSunScatterDelta(haze, strength);
     }
   }
   if (skyArgs.apDebugView != kApDebugViewOff && skyArgs.apDebugView != kApDebugViewNoSunOrSky) {
@@ -1325,7 +1374,15 @@ vec4 compositeResult(
 
   const bool separateForeground = foreground.w > 0.0f && !performedPSR;
   vec3 foregroundRadiance = separateForeground ? min(max(foreground.rgb, vec3(0.0f)), max(sharedRadiance, vec3(0.0f))) : vec3(0.0f);
-  radianceOutput += sharedRadiance - foregroundRadiance;
+  const vec3 backdrop = sharedRadiance - foregroundRadiance;
+  radianceOutput += backdrop;
+#if COMPOSITE_SKY_PROVIDER
+  if (cloudsOverRasterizedSky && primaryMiss && !performedPSR && geometryFlags.portalSpace == PORTAL_SPACE_NONE &&
+      !cb.domeLightArgs.active && !cb.skyCameraInMedium && !cb.skyHostSkyOverride && skyArgs.apDebugView == kApDebugViewOff) {
+    // The camera sees the game's matte here, with foreground emission separated above and clouds still to be composited.
+    radianceOutput += rasterizedDuskBackdropDelta(backdrop, primaryRayDirections.worldDirection);
+  }
+#endif
   if (cb.debugViewIdx == DEBUG_VIEW_BEFORE_SKY_COMPOSITE) {
     storeInDebugView(pixelCoordinate, (radianceOutput + foregroundRadiance) * backgroundAlpha + alphaBlendOutput);
   }
@@ -1394,7 +1451,19 @@ vec4 compositeResult(
     foregroundRadiance, separateForeground ? foreground.w : 0.0f,
     psrSurfaceDistance,
     performedPSR, cloudRadianceGain, cloudOverPixel);
+  vec3 cloudTwilightDelta = vec3(0.0f);
 #if COMPOSITE_SKY_PROVIDER
+  if (cloudsOverRasterizedSky && primaryMiss && !performedPSR && cloudOverPixel.a > 0.0f &&
+      !cb.skyCameraInMedium && !cb.skyHostSkyOverride && skyArgs.apDebugView == kApDebugViewOff &&
+      cb.sunHazeWeatherAndPhase.x + cb.sunHazeWeatherAndPhase.y > 0.0f) {
+    // The visible cloud radiance contains the solar aureole and the air in front of the cloud.
+    const float cloudGrade = cb.sunHazeWeatherAndPhase.w > 0.5f ? 0.40f : 0.44f;
+    const float weight = cloudGrade * rasterizedTwilightWeight(primaryRayDirections.worldDirection);
+    const vec3 delta = warmSunScatterDelta(cloudOverPixel.rgb, weight);
+    cloudOverPixel.rgb += delta;
+    cloudTwilightDelta = delta / cb.skyRadianceScale;
+    radianceOutput += cloudTwilightDelta;
+  }
   radianceOutput += volumeCloudRestore;
   alphaBlendOutput += alphaVolumeCloudRestore;
 #endif
@@ -1427,6 +1496,7 @@ vec4 compositeResult(
       foregroundLayer, separateForeground ? foreground.w : 0.0f,
       psrSurfaceDistance,
       performedPSR, cloudRadianceGain, layerCloudOverPixel);
+    radianceLayer += cloudTwilightDelta;
   }
 
   // A PSR pixel (water, glass, mirrors) sums up to two replaced paths and shared radiance,
