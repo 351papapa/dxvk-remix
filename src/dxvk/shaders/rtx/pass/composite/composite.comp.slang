@@ -923,24 +923,29 @@ vec3 rasterizedDuskColorDelta(vec3 skyRadiance, vec3 direction)
     return vec3(0.0f);
   }
 
+  const vec3 sun = cb.sunHazeDirectionAndDisk.xyz;
   const float height = direction.z;
-  const float weight = strength * (1.0f - rasterizedTwilightDiskMask(dot(direction, cb.sunHazeDirectionAndDisk.xyz)));
+  const float azimuthLength = sqrt(max(dot(direction.xy, direction.xy) * dot(sun.xy, sun.xy), 1e-8f));
+  const float azimuthCos = clamp(dot(direction.xy, sun.xy) / azimuthLength, -1.0f, 1.0f);
+  const float azimuthHalfSine = sqrt(0.5f * (1.0f - azimuthCos));
+  const float offSun = smoothstep(0.045f, 0.88f, azimuthHalfSine);
+  // The sky converges to the same deep violet at the zenith, where azimuth is undefined.
+  const float deepViolet = lerp(offSun, 1.0f, smoothstep(0.85f, 0.995f, height));
+
+  const float weight = strength * (1.0f - rasterizedTwilightDiskMask(dot(direction, sun)));
   const float luminance = calcBt709Luminance(skyRadiance);
-  const float upperWeight = smoothstep(0.14f, 0.34f, height);
-  const vec3 violet = vec3(0.23f, 0.036f, 0.74f);
-  const float upperLuminance = lerp(0.85f, 0.48f, smoothstep(0.17f, 0.43f, height));
+  const float upperWeight = smoothstep(lerp(0.14f, 0.10f, deepViolet), lerp(0.34f, 0.30f, deepViolet), height);
+  const vec3 violet = lerp(vec3(0.23f, 0.036f, 0.74f), vec3(0.13f, 0.024f, 0.68f), deepViolet);
+  const float upperLuminance = lerp(0.85f, 0.48f, smoothstep(0.17f, 0.43f, height)) * lerp(1.0f, 0.65f, deepViolet);
   const vec3 upper = violet * (luminance * upperLuminance / calcBt709Luminance(violet));
   vec3 delta = (upper - skyRadiance) * upperWeight;
 
   const float lowerWeight = (1.0f - upperWeight) * smoothstep(-0.075f, -0.012f, height) *
     (1.0f - smoothstep(0.155f, 0.260f, height));
   if (lowerWeight > 0.0f) {
-    const vec3 sun = cb.sunHazeDirectionAndDisk.xyz;
     const float sunHeight = sun.z;
     const float redAtHorizon = smoothstep(-0.054f, -0.018f, sunHeight) *
       (1.0f - smoothstep(0.016f, 0.120f, sunHeight));
-    const float azimuthLength = sqrt(max(dot(direction.xy, direction.xy) * dot(sun.xy, sun.xy), 1e-8f));
-    const float azimuthCos = clamp(dot(direction.xy, sun.xy) / azimuthLength, -1.0f, 1.0f);
     const float crestTaper = lerp(2.5f, 6.5f, smoothstep(0.55f, 0.95f, redAtHorizon));
     const float crest = exp(-crestTaper * (1.0f - azimuthCos));
     // These overlapping glows rise and broaden toward the sun. None has a flat color band.
