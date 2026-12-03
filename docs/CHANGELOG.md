@@ -12,8 +12,13 @@ haze and atmospheric transmittance are preserved.
 The upper dusk sky also receives a deeper blue-violet grade after NUMOS
 composition so clouds and air follow the same color. The lower bands
 grade upward through thin gold and warm white into violet. The
-orange-red glow comes in at sun level as it approaches the horizon
-and fades out after it sets. The sun disk retains its original color.
+orange-red glow comes in at sun level as it approaches the horizon,
+peaks above the solar azimuth, and tapers toward either side. It fades
+after sunset. The sun disk retains its original color.
+
+Vice City can optionally tint NUMOS dust with the game's live SunCorona
+color. The tint is applied to the active weather settings for rendering,
+without editing the selected preset or the game timecycle.
 
 ## 2026-12-03 — Numos haze with the original sky
 

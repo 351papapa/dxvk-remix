@@ -934,20 +934,26 @@ vec3 rasterizedDuskColorDelta(vec3 skyRadiance, vec3 direction)
   const float lowerWeight = (1.0f - upperWeight) * smoothstep(-0.055f, -0.012f, height) *
     (1.0f - smoothstep(0.15f, 0.222f, height));
   if (lowerWeight > 0.0f) {
-    // Keep the orange-red band level with the sun, then blend through gold and warm white.
-    const float sunHeight = cb.sunHazeDirectionAndDisk.z;
-    const float aboveSun = height - sunHeight;
+    // Keep the center of the orange-red band at the sun, then blend through gold and warm white.
+    const vec3 sun = cb.sunHazeDirectionAndDisk.xyz;
+    const float sunHeight = sun.z;
     // The reddish glow is strongest with the sun within about one degree of the horizon.
     const float redAtHorizon = smoothstep(-0.054f, -0.018f, sunHeight) *
       (1.0f - smoothstep(0.016f, 0.048f, sunHeight));
+    const float azimuthLength = sqrt(max(dot(direction.xy, direction.xy) * dot(sun.xy, sun.xy), 1e-8f));
+    const float azimuthCos = clamp(dot(direction.xy, sun.xy) / azimuthLength, -1.0f, 1.0f);
+    // The cosine falloff approximates a Gaussian in angular distance near its peak.
+    const float crest = exp(-6.5f * (1.0f - azimuthCos));
+    const float aboveSun = height - sunHeight + redAtHorizon * (1.0f - crest) * 0.030f;
+    const float emberWeight = redAtHorizon * crest;
     const float gold = smoothstep(0.024f, 0.039f, aboveSun);
     const float pale = smoothstep(0.050f, 0.076f, aboveSun);
     const float lavender = smoothstep(0.094f, 0.178f, aboveSun);
-    const vec3 ember = lerp(vec3(1.0f, 0.72f, 0.48f), vec3(1.0f, 0.18f, 0.12f), redAtHorizon);
+    const vec3 ember = lerp(vec3(1.0f, 0.72f, 0.48f), vec3(1.0f, 0.18f, 0.12f), emberWeight);
     vec3 lowerPalette = lerp(ember, vec3(1.0f, 0.58f, 0.22f), gold);
     lowerPalette = lerp(lowerPalette, vec3(1.0f, 0.87f, 0.78f), pale);
     lowerPalette = lerp(lowerPalette, vec3(0.64f, 0.29f, 0.77f), lavender);
-    const float lowerLuminance = lerp(lerp(0.84f, 0.66f, redAtHorizon), 0.92f, gold);
+    const float lowerLuminance = lerp(lerp(0.84f, 0.66f, emberWeight), 0.92f, gold);
     const vec3 lower = lowerPalette * (luminance * lowerLuminance / calcBt709Luminance(lowerPalette));
     delta += (lower - skyRadiance) * lowerWeight;
   }

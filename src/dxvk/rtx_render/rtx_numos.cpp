@@ -5,10 +5,12 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cstring>
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <string_view>
 
 #include "numos/renderer.h"
 #include "numos/weather.h"
@@ -43,6 +45,39 @@ namespace dxvk {
       const auto mode = RtxOptions::skyMode();
       return mode == SkyMode::Numos ||
         (mode == SkyMode::SkyboxRasterization && NumosRasterizedSky::cloudsInRasterizedSky());
+    }
+
+    void applyVcSunDustTint(numos::Settings& settings) {
+      std::string value;
+      if (!fork_game_state::GameStateStore::get().tryGet("__vc.sunCoronaColor.v1", value) ||
+          value.empty() || value.size() > 11)
+        return;
+
+      std::string_view wire(value);
+      std::array<int, 3> color {};
+      for (int& channel : color) {
+        if (wire.empty())
+          return;
+        const char* end = wire.data() + wire.size();
+        const auto result = std::from_chars(wire.data(), end, channel);
+        if (result.ec != std::errc{} || channel < 0 || channel > 255 ||
+            (result.ptr != end && *result.ptr != ' '))
+          return;
+        wire.remove_prefix(size_t(result.ptr - wire.data()) + (result.ptr != end));
+      }
+      const auto [red, green, blue] = color;
+      const int peak = std::max({red, green, blue});
+      if (!wire.empty() || peak == 0)
+        return;
+
+      // Dust Tint scales Mie scattering and absorption. Preserve the authored
+      // weather preset and keep each channel's coefficient at least half intact.
+      constexpr float tintStrength = 0.5f / 255.0f;
+      const auto scale = [&](int channel) { return 1.0f - float(peak - channel) * tintStrength; };
+      settings.aerosolTint = settings.aerosolTint * numos::Vector3(scale(red), scale(green), scale(blue));
+      ONCE(Logger::info(str::format("[NUMOS] Dust Tint is using VC SunCorona RGB ", red, "/", green, "/", blue)));
+      if (red == 255 && green == 0 && blue == 0)
+        ONCE(Logger::info("[NUMOS] Sunset SunCorona 255/0/0 applied to Dust Tint"));
     }
 
     // External view indices of NumosGpu.
@@ -437,6 +472,7 @@ namespace dxvk {
     // reaches NUMOS inside the settings, so FrameInputs::weather stays null.
     const auto& weather = ctx.getCommonObjects()->metaNumosWeather();
     numos::Settings settings = weather.current();
+    applyVcSunDustTint(settings);
     holdBackUncompiledPasses(ctx, settings);
     m_impl->renderer.setSettings(settings);
     m_impl->renderer.setWeatherBlending(weather.isBlending());
