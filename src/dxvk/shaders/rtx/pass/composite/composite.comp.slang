@@ -894,7 +894,8 @@ vec3 rasterizedDuskBackdropDelta(vec3 backdrop, vec3 direction)
 
   const vec3 sun = cb.sunHazeDirectionAndDisk.xyz;
   const float height = direction.z;
-  const float weight = weatherWeight * smoothstep(-0.054f, -0.010f, height) *
+  // Leave the lower sky to the post-cloud, sun-centered glow.
+  const float weight = weatherWeight * smoothstep(0.065f, 0.210f, height) *
     (1.0f - rasterizedTwilightDiskMask(dot(direction, sun)));
   if (weight <= 0.0f) {
     return vec3(0.0f);
@@ -931,29 +932,31 @@ vec3 rasterizedDuskColorDelta(vec3 skyRadiance, vec3 direction)
   const vec3 upper = violet * (luminance * upperLuminance / calcBt709Luminance(violet));
   vec3 delta = (upper - skyRadiance) * upperWeight;
 
-  const float lowerWeight = (1.0f - upperWeight) * smoothstep(-0.055f, -0.012f, height) *
-    (1.0f - smoothstep(0.15f, 0.222f, height));
+  const float lowerWeight = (1.0f - upperWeight) * smoothstep(-0.075f, -0.012f, height) *
+    (1.0f - smoothstep(0.155f, 0.260f, height));
   if (lowerWeight > 0.0f) {
-    // Keep the center of the orange-red band at the sun, then blend through gold and warm white.
     const vec3 sun = cb.sunHazeDirectionAndDisk.xyz;
     const float sunHeight = sun.z;
-    // The reddish glow is strongest with the sun within about one degree of the horizon.
     const float redAtHorizon = smoothstep(-0.054f, -0.018f, sunHeight) *
-      (1.0f - smoothstep(0.016f, 0.048f, sunHeight));
+      (1.0f - smoothstep(0.016f, 0.120f, sunHeight));
     const float azimuthLength = sqrt(max(dot(direction.xy, direction.xy) * dot(sun.xy, sun.xy), 1e-8f));
     const float azimuthCos = clamp(dot(direction.xy, sun.xy) / azimuthLength, -1.0f, 1.0f);
-    // The cosine falloff approximates a Gaussian in angular distance near its peak.
-    const float crest = exp(-6.5f * (1.0f - azimuthCos));
-    const float aboveSun = height - sunHeight + redAtHorizon * (1.0f - crest) * 0.030f;
-    const float emberWeight = redAtHorizon * crest;
-    const float gold = smoothstep(0.024f, 0.039f, aboveSun);
-    const float pale = smoothstep(0.050f, 0.076f, aboveSun);
-    const float lavender = smoothstep(0.094f, 0.178f, aboveSun);
-    const vec3 ember = lerp(vec3(1.0f, 0.72f, 0.48f), vec3(1.0f, 0.18f, 0.12f), emberWeight);
-    vec3 lowerPalette = lerp(ember, vec3(1.0f, 0.58f, 0.22f), gold);
-    lowerPalette = lerp(lowerPalette, vec3(1.0f, 0.87f, 0.78f), pale);
-    lowerPalette = lerp(lowerPalette, vec3(0.64f, 0.29f, 0.77f), lavender);
-    const float lowerLuminance = lerp(lerp(0.84f, 0.66f, emberWeight), 0.92f, gold);
+    const float crestTaper = lerp(2.5f, 6.5f, smoothstep(0.55f, 0.95f, redAtHorizon));
+    const float crest = exp(-crestTaper * (1.0f - azimuthCos));
+    // These overlapping glows rise and broaden toward the sun. None has a flat color band.
+    const float extent = lerp(0.48f, 1.0f, crest);
+    const float centeredHeight = (height - sunHeight + lerp(0.070f, 0.013f, crest)) / extent;
+    const float redDistance = centeredHeight / 0.060f;
+    const float goldDistance = (centeredHeight - 0.053f) / 0.036f;
+    const float paleDistance = (centeredHeight - 0.108f) / 0.058f;
+    const float brightCrest = crest * crest;
+    const float emberWeight = 1.65f * redAtHorizon * crest * exp(-0.5f * redDistance * redDistance);
+    const float goldWeight = 0.63f * brightCrest * exp(-0.5f * goldDistance * goldDistance);
+    const float paleWeight = 0.86f * brightCrest * exp(-0.5f * paleDistance * paleDistance);
+    const vec3 airColor = lerp(vec3(1.0f, 0.58f, 0.59f), vec3(0.65f, 0.30f, 0.77f), smoothstep(-0.018f, 0.225f, height));
+    const vec3 lowerPalette = airColor * 0.58f + vec3(1.0f, 0.18f, 0.12f) * emberWeight +
+      vec3(1.0f, 0.58f, 0.22f) * goldWeight + vec3(1.0f, 0.87f, 0.78f) * paleWeight;
+    const float lowerLuminance = 0.94f - 0.14f * emberWeight;
     const vec3 lower = lowerPalette * (luminance * lowerLuminance / calcBt709Luminance(lowerPalette));
     delta += (lower - skyRadiance) * lowerWeight;
   }
