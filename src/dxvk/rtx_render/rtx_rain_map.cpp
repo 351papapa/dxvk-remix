@@ -49,7 +49,7 @@ namespace dxvk {
   void RtxRainMap::prepare(RtxContext& ctx, RaytraceArgs& constants) {
     ScopedCpuProfileZone();
     WetnessArgs& args = constants.wetnessArgs;
-    m_enabled = WetnessOptions::enabled() && WetnessOptions::rainMapEnabled();
+    m_enabled = args.enabled != 0 && WetnessOptions::rainMapEnabled();
     m_preparedFrame = constants.frameIdx;
     m_traced = false;
     args.rainMapEnabled = m_enabled;

@@ -12,7 +12,6 @@
 #include "../../../src/dxvk/rtx_render/rtx_materials.h"
 #include "../../../src/dxvk/rtx_render/rtx_wetness_zones.h"
 #include "../../../src/dxvk/rtx_render/rtx_wetness_preset.h"
-#include "../../../src/dxvk/rtx_render/rtx_wetness_transition.h"
 #include "../../../src/dxvk/rtx_render/rtx_wetness_dff_rules.h"
 #include "../../../src/frontends/translator/draw_key.h"
 
@@ -64,7 +63,7 @@ namespace dxvk {
     }
   }
 
-  void testZonesAndTransition() {
+  void testZones() {
     WetnessZoneIndex zones;
     require(zones.update("1 2 0 1 0 1 0 1 4 6 4 6 4 6"), "Valid no-rain zones rejected");
     require(zones.contains(0.5f, 0.5f, 0.5f), "First leaf missing");
@@ -76,10 +75,6 @@ namespace dxvk {
       require(zones.contains(5, 5, 5), "Invalid input discarded the last valid zone snapshot");
     }
     require(zones.update("1 0") && zones.nodes().empty(), "Empty zone update did not clear zones");
-    WetnessTransition transition;
-    require(transition.update(true, std::numeric_limits<float>::quiet_NaN(), 1) == 0, "NaN time changed transition");
-    require(transition.update(true, 1, 1) == 1, "Rain transition did not reach its target");
-    require(transition.update(false, 1, 1) == 0, "Dry transition did not return to authored roughness");
   }
 
   void testPresetBlend() {
@@ -128,29 +123,23 @@ namespace dxvk {
     require(base.puddleWaveStrength == 0.25f, "Invalid authored parameter reached the renderer");
   }
 
-  void testRules(const std::filesystem::path& parent) {
+  void testTextureNames(const std::filesystem::path& parent) {
     const auto root = parent / std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
     require(!std::filesystem::exists(root), "Test folder already exists");
     std::filesystem::create_directories(root);
     std::ofstream(root / "road.json") << R"({"schema":1,"dff":"ROAD_test.dff","meshes":[{"materials":[{"texture":"ROADTEX","draw_calls":[{"hashes":[{"remix_mesh_hash":"0x11","texture0_hash":"aa"},{"remix_mesh_hash":"22"}]}]}]}]})";
     std::ofstream(root / "other.json") << R"({"schema":1,"dff":"other.dff","meshes":[{"unmatched_draw_calls":[{"hashes":[{"remix_mesh_hash":"22"}]}]}]})";
     std::ofstream(root / "invalid.json") << "not json";
-    WetnessDffRules rules;
-    rules.refresh(root, " road ", "test");
+    OriginalTextureNames names;
+    names.refresh(root);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (rules.loading() && std::chrono::steady_clock::now() < deadline) {
+    while (names.loading() && std::chrono::steady_clock::now() < deadline) {
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
-      rules.refresh(root, " road ", "test");
+      names.refresh(root);
     }
-    require(!rules.loading(), "Capture mapping load timed out");
-    require(rules.rule(0x11) == WetnessDffRules::Rule::Disable, "Disable did not win over enable");
-    require(rules.rule(0x22) == WetnessDffRules::Rule::Default, "Ambiguous shared mesh received guessed rules");
-    require(rules.originalTextureName(0xaa) && *rules.originalTextureName(0xaa) == "roadtex", "Original texture mapping missing");
-    require(rules.ambiguousHashes() == 1 && rules.skippedFiles() == 1, "Capture diagnostics incorrect");
-    rules.refresh(root, "road", "");
-    require(rules.rule(0x11) == WetnessDffRules::Rule::Enable, "Rule change was not applied live");
-    rules.refresh(root, "", "");
-    require(rules.rule(0x11) == WetnessDffRules::Rule::Default, "Removed rule remained latched");
+    require(!names.loading(), "Capture mapping load timed out");
+    require(names.originalTextureName(0xaa) && *names.originalTextureName(0xaa) == "roadtex", "Original texture mapping missing");
+    require(names.mappedTextures() == 1 && names.skippedFiles() == 1, "Capture diagnostics incorrect");
   }
 }
 
@@ -158,10 +147,10 @@ int main(int argc, char** argv) {
   try {
     dxvk::require(argc == 2, "Pass a test output directory");
     dxvk::testPackingAndIdentity();
-    dxvk::testZonesAndTransition();
-    dxvk::testRules(argv[1]);
+    dxvk::testZones();
+    dxvk::testTextureNames(argv[1]);
     dxvk::testPresetBlend();
-    std::cout << "Wetness packing, retained identity, zones, transitions and DFF rules passed\n";
+    std::cout << "Wetness packing, retained identity, zones and texture names passed\n";
   } catch (const dxvk::DxvkError& error) {
     dxvk::Logger::err(error.message());
     return 1;

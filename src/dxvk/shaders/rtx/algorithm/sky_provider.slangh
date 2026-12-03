@@ -9,11 +9,40 @@
 // divided out (cb.skyRadianceUnscale), so the path tracer sees physical radiance.
 
 #include "numos/host/numos_host.slangh"
+#include "rtx/algorithm/numos_rasterized_cloud.slangh"
+
+static const uint kRasterizedSkyWithNumosClouds = 2u;
 
 // True while the sky provider replaces the rasterized sky.
 bool skyProviderActive()
 {
   return cb.skyMode == 1;
+}
+
+bool skyProviderTracksCloudDepth()
+{
+  return skyProviderActive() || cb.skyMode == kRasterizedSkyWithNumosClouds;
+}
+
+// PSR rays see the host sky along their own directions, with Numos clouds
+// premultiplied over it in the path tracer's radiance units.
+vec3 skyProviderCompositeCloudDome(vec3 directionWorld, vec3 hostSky)
+{
+  if (cb.skyMode != kRasterizedSkyWithNumosClouds || !skyArgs.cloudSecondaryLutEnable)
+  {
+    return hostSky;
+  }
+
+  const vec3 directionYUp = normalize(worldToAtmosphereYUp(directionWorld, skyArgs.isZUp != 0u, skyArgs.flipUpAxis != 0u));
+  const vec4 cloud = sampleCloudDomeLutSmooth(AtmosphereCloudSecondaryLut, AtmosphereSkyViewSampler, cloudDomeDirToUv(directionYUp), 0.0f);
+  const float transmittance = saturate(cloud.a);
+  float gain = 1.0f;
+  if (!cb.domeLightArgs.active && transmittance < 1.0f - 1e-4f)
+  {
+    const vec3 numosSky = sampleSkyViewLutForRay(directionYUp, AtmosphereSkyViewLut, AtmosphereSkyViewSampler);
+    gain = numosRasterizedCloudGain(cloud.rgb, 1.0f - transmittance, hostSky / cb.skyRadianceUnscale, numosSky);
+  }
+  return hostSky * transmittance + cloud.rgb * (cb.skyRadianceUnscale * gain);
 }
 
 // Returns the radiance of the sky along a ray that left the scene. Camera rays (isPrimaryRay) get the sky

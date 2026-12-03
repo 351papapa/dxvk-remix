@@ -30,6 +30,7 @@
 #include "rtx_imgui.h"
 #include "rtx_context.h"
 #include "rtx_options.h"
+#include "rtx_numos_rasterized_sky.h"
 #include "rtx_global_volumetrics.h"
 #include "rtx_ray_reconstruction.h"
 #include "rtx_restir_gi_rayquery.h"
@@ -510,7 +511,8 @@ namespace dxvk {
       compositeArgs.skyWorldUnitsPerKm, compositeArgs.skyRadianceScale, compositeArgs.skyHostSkyOverride,
       compositeArgs.skyCloudsValid);
     // Depth-based fog covers only a sky that nothing authored. The game's sky draws carry the game's own fog.
-    const bool skyAuthored = settings.gameSkyRasterized || compositeArgs.skyProviderActive || domeLightArgs.active;
+    const bool fullNumosSky = compositeArgs.skyProviderActive == NumosRasterizedSky::kFullSky;
+    const bool skyAuthored = settings.gameSkyRasterized || fullNumosSky || domeLightArgs.active;
     compositeArgs.fogApplyToSky = fogApplyToSky() && !skyAuthored;
     // A submerged camera (any start-in medium): no aerial perspective, see composite_args.h.
     compositeArgs.skyCameraInMedium =
@@ -601,7 +603,7 @@ namespace dxvk {
       ? moonDiskBrightness / std::max(PreExposure::trackedExposure(), 1.0f)
       : moonDiskBrightness;
     const auto skyLook = ctx->getCommonObjects()->metaNumosWeather().nightAppearanceState();
-    const bool nightAppearance = compositeArgs.skyProviderActive && skyLook.nightAppearance;
+    const bool nightAppearance = fullNumosSky && skyLook.nightAppearance;
     if (nightAppearance) {
       compositeArgs.nightStarBrightness = skyLook.starBrightness;
       const float magnitude = skyLook.starMagnitudeLimit;

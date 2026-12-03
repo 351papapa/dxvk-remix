@@ -24,7 +24,6 @@ namespace dxvk {
 namespace {
 namespace gpu = remixapi::water::gpu;
 constexpr uint64_t kMesh = 0x574C475055535246ull;
-constexpr uint64_t kMaterial = 0x57415445524C4142ull;
 struct WaterVertex { float position[3], normal[3], uv[2]; uint32_t color; };
 static_assert(sizeof(WaterVertex) == 36);
 static_assert(sizeof(WaterSurfaceArgs) == 28);
@@ -204,7 +203,7 @@ void WaterGpuSurface::submit(const Rc<DxvkContext>& ctx, bool enabled, bool simu
   if (m_mapping && !m_shared) {
     m_shared = static_cast<gpu::Frame*>(MapViewOfFile(m_mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(gpu::Frame)));
   }
-  const auto material = reinterpret_cast<remixapi_MaterialHandle>(kMaterial);
+  const auto material = SceneDraw::oceanWaterMaterial();
   const bool available = enabled && assets->accessExternalMaterial(material) != nullptr;
   m_waterLevelActive = available && m_waterLevelActive;
   if (available && m_shared) { ensureResources(ctx); updateBeachMask(ctx); }
@@ -240,7 +239,7 @@ void WaterGpuSurface::submit(const Rc<DxvkContext>& ctx, bool enabled, bool simu
     m_simulation->submitFoam(ctx, m_input, m_positions, false);
     return;
   }
-  // This generated mesh uses only the shared-protocol ocean material (kMaterial),
+  // This generated mesh uses only the shared-protocol ocean material,
   // the same identity used by Surface::isOceanWater. Authored pools and fountains
   // never enter this displacement path.
   const auto finiteOption = [](float value, float fallback, float low, float high) {

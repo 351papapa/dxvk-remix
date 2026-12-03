@@ -9,6 +9,7 @@
 #include "rtx_imgui.h"
 #include "rtx_options.h"
 #include "rtx_numos_ui.h"
+#include "rtx_numos_rasterized_sky.h"
 
 namespace dxvk {
 
@@ -66,6 +67,7 @@ namespace dxvk {
   void showSkyImguiSettings(DxvkContext* ctx) {
     constexpr ImGuiSliderFlags sliderFlags = ImGuiSliderFlags_AlwaysClamp;
     const bool skyProvider = RtxOptions::skyMode() == SkyMode::Numos;
+    const bool rasterizedNumos = !skyProvider && NumosRasterizedSky::cloudsInRasterizedSky();
 
     ImGui::PushID("SkySettings");
     skyModeCombo.getKey(&RtxOptions::skyModeObject());
@@ -73,12 +75,23 @@ namespace dxvk {
 
     if (skyProvider) {
       showNumosNotes(ctx);
+    } else {
+      RemixGui::Checkbox("Numos clouds and haze", &NumosRasterizedSky::cloudsInRasterizedSkyObject());
+      RemixGui::SetTooltipToLastWidgetOnHover("Adds Numos clouds and distance haze from the active weather to the original game sky.");
     }
     if (ImGui::BeginTabBar("SkyPages", ImGuiTabBarFlags_FittingPolicyScroll)) {
       if (skyProvider) {
         showNumosTabs(ctx);
       } else if (ImGui::BeginTabItem("Sky")) {
         RemixGui::DragFloat("Sky Brightness", &RtxOptions::skyBrightnessObject(), 0.01f, 0.01f, FLT_MAX, "%.3f", sliderFlags);
+        ImGui::EndTabItem();
+      }
+      if (rasterizedNumos && ImGui::BeginTabItem("Clouds")) {
+        showNumosUserClouds(ctx);
+        ImGui::EndTabItem();
+      }
+      if (rasterizedNumos && ImGui::BeginTabItem("Haze")) {
+        showNumosUserHaze(ctx);
         ImGui::EndTabItem();
       }
       if (ImGui::BeginTabItem("Setup")) {

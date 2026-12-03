@@ -42,16 +42,12 @@ jobs:
     - name: Setup Meson
       run: pip install meson==1.1.0
 
-    - name: Fetch pinned DLSS / NGX DLL bundle
-      shell: pwsh
-      run: .\scripts\update-dlss-dlls.ps1
-
     - name: Build
       shell: pwsh
       run: |
         Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope Process
         . .\build_common.ps1
-        PerformBuild -BuildFlavour ${{matrix.build-flavour}} -BuildSubDir ${{matrix.output-subdir}} -Backend ninja -EnableTracy false copy_output
+        PerformBuild -BuildFlavour ${{matrix.build-flavour}} -BuildSubDir ${{matrix.output-subdir}} -Backend ninja -EnableTracy false copy_output -ExtraMesonArgs '-Denable_d3d11=true','-Denable_dxgi=true'
 
     - name: Upload build logs
       if: ${{ always() }}
@@ -77,20 +73,25 @@ jobs:
         name: rtx-remix-for-x64-games-${{github.run_number}}-${{env.GITHUB_SHA_SHORT}}-${{matrix.build-flavour}}
         path: |
           _output\*.dll
+          _output\*.exe
           _output\*.pdb
           _output\*.txt
           _output\LICENSE
           _output\LICENSE-MIT
           _output\CREDITS.md
           _output\usd\*
+          _output\numos\**
+          _output\d3d11-forwarders\*
 
     - name: Move DXVK
       shell: pwsh
       run: |
         mkdir _output\.trex
         Move-Item -Path _output\*.dll -Destination _output\.trex\
+        Move-Item -Path _output\*.exe -Destination _output\.trex\
         Move-Item -Path _output\*.pdb -Destination _output\.trex\
         Move-Item -Path _output\usd -Destination _output\.trex\usd
+        Move-Item -Path _output\numos -Destination _output\.trex\numos
 
     - name: Build Bridge
       shell: pwsh
@@ -122,37 +123,4 @@ jobs:
           _output\.trex\*.exe
           _output\.trex\*.pdb
           _output\.trex\usd\*
-
-  notify-slack-on-failure:
-    runs-on: ubuntu-latest
-    needs: build-windows
-    if: ${{ failure() }}
-
-    steps:
-    - name: Notify Slack
-      uses: slackapi/slack-github-action@v3
-      with:
-        webhook: ${{ secrets.SLACK_WEBHOOK_URL }}
-        webhook-type: incoming-webhook
-        payload: |
-          text: "<!here> Build workflow failed for ${{ github.repository }}"
-          blocks:
-            - type: section
-              text:
-                type: mrkdwn
-                text: "<!here> :rotating-light-red: *Build workflow failed* for `${{ github.repository }}`"
-            - type: section
-              fields:
-                - type: mrkdwn
-                  text: "*Ref:*\n`${{ github.ref_name }}`"
-                - type: mrkdwn
-                  text: "*Commit:*\n`${{ github.sha }}`"
-                - type: mrkdwn
-                  text: "*Event:*\n`${{ github.event_name }}`"
-            - type: actions
-              elements:
-                - type: button
-                  text:
-                    type: plain_text
-                    text: View workflow run
-                  url: "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          _output\.trex\numos\**

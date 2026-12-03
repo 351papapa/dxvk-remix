@@ -13,6 +13,9 @@
 static uint previousAirlightEnd;
 static float3 previousAirlight;
 static bool hasPreviousAirlight = false;
+static uint previousBeamEnd;
+static float3 previousBeamAirlight;
+static bool hasPreviousBeamAirlight = false;
 
 float3 compositeLocalLightAirlight(StructuredBuffer<AerialPerspectiveLight> lights, StructuredBuffer<uint> clusters,
                                    Texture3D<float4> froxelAux, SamplerState volumeSampler, AtmosphereArgs args,
@@ -30,4 +33,69 @@ float3 compositeLocalLightAirlight(StructuredBuffer<AerialPerspectiveLight> ligh
   previousAirlightEnd = endBits;
   hasPreviousAirlight = true;
   return previousAirlight;
+}
+
+// Adds only the missing local beam scattering within the native volume.
+float3 compositeBeforeHandoffBeams(StructuredBuffer<AerialPerspectiveLight> lights, StructuredBuffer<uint> clusters,
+                                   Texture3D<float4> froxelAux, SamplerState volumeSampler, AtmosphereArgs args,
+                                   VolumeArgs volumeArgs, float2 screenUv, float3 direction,
+                                   float forwardPerDistance, float endWorld) {
+  if (!(endWorld > 0.0f)) {
+    return float3(0.0f);
+  }
+  const uint endBits = asuint(endWorld);
+  if (hasPreviousBeamAirlight && endBits == previousBeamEnd) {
+    return previousBeamAirlight;
+  }
+
+  const uint2 tile = min(uint2(screenUv * vec2(args.apFroxelSizeX, args.apFroxelSizeY)) / AERIAL_PERSPECTIVE_LIGHT_TILE_SIZE,
+                         uint2(args.apLocalLightTilesX, args.apLocalLightTilesY) - 1u);
+  const uint offset = apLightTileOffset(tile, args);
+  ApHazeLightIterator lightIterator = apHazeLightIterator(clusters, offset, args.apLocalLightCount);
+  const float nativeScattering = dot(volumeArgs.scatteringCoefficient, float3(1.0f / 3.0f)) * args.apWorldUnitsPerKm;
+  const ApPhaseMix fogPhase = {0.0f, 0.0f, 1.0f};
+  float3 total = float3(0.0f);
+  uint lightIndex;
+  while (apHazeNextLight(clusters, lightIterator, lightIndex)) {
+    const AerialPerspectiveLight light = lights[lightIndex];
+    // The host packer reserves +/-2 for opted-in lights without changing the original window test.
+    const float extraScattering = light.padLight1 - nativeScattering;
+    if (abs(light.falloffWindow) <= 1.0f || !(extraScattering > 0.0f)) {
+      continue;
+    }
+    const float3 toLight = light.position - args.cameraPosition;
+    const float t0 = dot(toLight, direction);
+    float start = 0.0f;
+    float end = endWorld;
+    if (!apClipSpotBeam(light, toLight, direction, t0, start, end)) {
+      continue;
+    }
+    const float h = max(length(toLight - direction * t0), max(light.equivalentRadius, 1e-4f));
+    const float thetaStart = atan((start - t0) / h);
+    const float thetaStep = (atan((end - t0) / h) - thetaStart) / float(kApAirlightTaps);
+    float3 sum = float3(0.0f);
+    for (uint i = 0u; i < kApAirlightTaps; ++i) {
+      const float theta = thetaStart + (float(i) + 0.5f) * thetaStep;
+      const float cosTheta = cos(theta);
+      const float distance = t0 + h * tan(theta);
+      const float3 position = args.cameraPosition + distance * direction;
+      ApHazeTapGeometry geometry;
+      if (!apHazeEvaluateTapGeometry(light, position, true, geometry)) {
+        continue;
+      }
+      const float3 radiance = apHazeFinishTapRadiance(light, geometry, direction, fogPhase, args);
+      const float visibility = froxelAux.SampleLevel(volumeSampler,
+        float3(screenUv, apFroxelSliceCoordBefore(distance * forwardPerDistance, endWorld * forwardPerDistance, args)), 0).b;
+      const float3 attenuation = calcVolumetricAttenuation(volumeArgs, none, false, distance, args.cameraPosition, direction);
+      const float lengthKm = numosWorldToAirKm(h * thetaStep / (cosTheta * cosTheta), args);
+      sum += radiance * attenuation * (extraScattering * visibility * lengthKm);
+    }
+    if (all(isfinite(sum))) {
+      total += sum;
+    }
+  }
+  previousBeamAirlight = total * args.apLocalLightIntensity;
+  previousBeamEnd = endBits;
+  hasPreviousBeamAirlight = true;
+  return previousBeamAirlight;
 }

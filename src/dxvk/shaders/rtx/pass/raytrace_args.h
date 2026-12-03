@@ -409,7 +409,7 @@ struct RaytraceArgs {
   uint enableHeuristicSingleScatteringTransmission;
 
   float skyBrightness;
-  uint skyMode;  // 0 = skybox rasterization, 1 = sky provider (sky_provider.slangh)
+  uint skyMode;  // 0 = rasterized sky, 1 = full Numos, 2 = rasterized sky with Numos clouds.
 
   uint isLastCompositeOutputValid;
   uint isZUp; // Note: Indicates if the Z axis is the "up" axis in world space if true, otherwise the Y axis if false.

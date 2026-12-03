@@ -82,6 +82,7 @@
 #include "dxvk_scoped_annotation.h"
 #include "imgui/dxvk_imgui.h"
 
+#include <chrono>
 #include <ctime>
 #include <nvapi.h>
 
@@ -104,11 +105,7 @@ namespace dxvk {
   bool g_allowSrgbConversionForOutput = true;
   bool g_forceKeepObjectPickingImage = false;
 
-  void RtxContext::takeScreenshot(std::string imageName, Rc<DxvkImage> image) {
-    // NOTE: Improve this, I'd like all textures from the same frame to have the same time code...  Currently sampling the time on each "dump op" results in different timecodes.
-    auto t = std::time(nullptr);
-    auto tm = *std::localtime(&t);
-
+  static std::string getScreenshotDirectory() {
     std::string path = env::getEnvVar("DXVK_SCREENSHOT_PATH");
 
     if (path.empty()) {
@@ -116,6 +113,14 @@ namespace dxvk {
     } else if (*path.rbegin() != '/') {
       path += '/';
     }
+
+    return path;
+  }
+
+  void RtxContext::takeScreenshot(std::string imageName, Rc<DxvkImage> image) {
+    auto t = std::time(nullptr);
+    auto tm = *std::localtime(&t);
+    const auto path = getScreenshotDirectory();
 
     auto& exporter = getCommonObjects()->metaExporter();
     exporter.dumpImageToFile(this, path, str::format(imageName, "_", tm.tm_mday, tm.tm_mon, tm.tm_year, "-", tm.tm_hour, tm.tm_min, tm.tm_sec, ".dds"), image);
@@ -774,8 +779,12 @@ namespace dxvk {
         recordGpuStageTiming("RaytraceArgsAfterAtmosphere");
         preGateFlush(2);
 
-        getCommonObjects()->metaRainMap().dispatch(*this, rtOutput);
-        recordGpuStageTiming("RainMap");
+        m_common->metaWater().dispatchLocalCameraProbe(*this, rtOutput);
+        recordGpuStageTiming("LocalWaterCameraProbe");
+        if (rtOutput.m_raytraceArgs.wetnessArgs.rainMapEnabled) {
+          getCommonObjects()->metaRainMap().dispatch(*this, rtOutput);
+          recordGpuStageTiming("RainMap");
+        }
 
         // Volumetric Lighting
         dispatchVolumetrics(rtOutput);
@@ -923,6 +932,32 @@ namespace dxvk {
             takeScreenshot("worldNormals", rtOutput.m_primaryWorldShadingNormal.image);
             takeScreenshot("worldMotion", rtOutput.m_primaryVirtualMotionVector.image(Resources::AccessType::Read));
             takeScreenshot("linearZ", rtOutput.m_primaryLinearViewZ.image);
+
+            if (isDLFGEnabled() && m_common->metaDebugView().debugViewIdx() == DEBUG_VIEW_DISABLED) {
+              const auto& motion = rtOutput.m_primaryScreenSpaceMotionVector.image;
+              const auto& depth = rtOutput.m_primaryDepth.image;
+              const auto color = rtOutput.m_finalOutput.resource(Resources::AccessType::Read).image;
+              const auto canDump = [](const Rc<DxvkImage>& image, VkFormat format) {
+                return image != nullptr && image->info().format == format
+                  && (image->info().usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
+              };
+
+              if (canDump(motion, VK_FORMAT_R16G16_SFLOAT) && canDump(depth, VK_FORMAT_R32_SFLOAT)
+                  && canDump(color, VK_FORMAT_R16G16B16A16_SFLOAT)) {
+                const auto unixTimeUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                  std::chrono::system_clock::now().time_since_epoch()).count();
+                const auto frameId = m_device->getCurrentFrameId();
+                const auto stem = str::format("fg-guide-frame-", frameId, "-us-", unixTimeUs);
+                const auto path = getScreenshotDirectory();
+                auto& exporter = getCommonObjects()->metaExporter();
+                exporter.dumpImageToFile(this, path, stem + "-motion.dds", motion);
+                exporter.dumpImageToFile(this, path, stem + "-depth.dds", depth);
+                // This is the same producer image as rtxImagePostTonemapping, before the debug view.
+                exporter.dumpImageToFile(this, path, stem + "-color.dds", color);
+              } else {
+                Logger::warn("FG guide screenshot skipped: missing image, unexpected format, or no transfer-source usage");
+              }
+            }
           }
         }
 
@@ -2018,7 +2053,6 @@ namespace dxvk {
     constants.volumeArgs = globalVolumetrics.getVolumeArgs(cameraManager, getSceneManager().getFogState(), enablePortalVolumes,
       getCommonObjects()->metaNumosWeather().volumetricState(RtxGlobalVolumetrics::baseWeatherState()));
     constants.startInMediumMaterialIndex = getSceneManager().getStartInMediumMaterialIndex();
-    updateWetnessZones();
     auto& weather = getCommonObjects()->metaNumosWeather();
     getSceneManager().getWindowLights().fillShaderParams(constants.windowLightArgs);
     WetnessOptions::fillShaderParams(constants.wetnessArgs);
@@ -2029,6 +2063,15 @@ namespace dxvk {
       && constants.wetnessArgs.weatherWetnessActive == 65535u;
     constants.wetnessArgs.weatherWetness = m_surfaceWetness.update(constants.wetnessArgs.rainIntensity,
       GlobalTime::get().deltaTime(), WetnessOptions::surfaceHoldSeconds(), WetnessOptions::surfaceDrySeconds(), retainWetness);
+    // Skip per-hit rain and puddle work if authored weather fully overrides the surface
+    // tags and neither current rain nor retained wetness remains. Shore wetting is separate.
+    if (constants.wetnessArgs.weatherWetnessActive == 65535u
+        && constants.wetnessArgs.rainIntensity <= 0.0f && constants.wetnessArgs.weatherWetness <= 0.0f) {
+      constants.wetnessArgs.enabled = 0;
+    }
+    if (!m_wetnessZoneBuffer.ptr() || (constants.wetnessArgs.enabled && constants.wetnessArgs.respectNoRainZones)) {
+      updateWetnessZones();
+    }
     getCommonObjects()->metaRainMap().prepare(*this, constants);
     const float authoredWetnessWeight = std::clamp(float(constants.wetnessArgs.weatherWetnessActive) / 65535.0f, 0.0f, 1.0f);
     constants.wetnessArgs.contactWetness = 1.0f + (constants.wetnessArgs.weatherWetness - 1.0f) * authoredWetnessWeight;
@@ -2039,17 +2082,6 @@ namespace dxvk {
       constants.wetnessArgs.waterWaveScale *= std::clamp(WaterSystem::detailScale(), 0.25f, 4.0f);
     }
     constants.wetnessArgs.noRainNodeCount = static_cast<uint32_t>(m_wetnessZones.nodes().size());
-    std::string rainEnding;
-    const bool ending = fork_game_state::GameStateStore::get().tryGet("__wetness.rain_ending", rainEnding) && rainEnding == "1";
-    const float deltaSeconds = std::clamp(GlobalTime::get().deltaTimeMs() * 0.001f, 0.0f, 1.0f);
-    m_rainEndKeySeconds = ending ? m_rainEndKeySeconds + deltaSeconds : 0.0f;
-    const bool applyEnding = WetnessOptions::enabled() && WetnessOptions::rainEndRoughnessEnabled() && ending
-      && m_rainEndKeySeconds <= std::max(10.0f, WetnessOptions::rainEndTransitionSeconds());
-    constants.wetnessArgs.rainEndRoughnessWeight = m_rainEndRoughness.update(
-      applyEnding, deltaSeconds, WetnessOptions::rainEndTransitionSeconds());
-    if (!WetnessOptions::enabled()) {
-      constants.wetnessArgs.rainEndRoughnessWeight = 0.0f;
-    }
     OpaqueMaterialOptions::fillShaderParams(constants.opaqueMaterialArgs);
     constants.opaqueMaterialArgs.legacySpecularLevel = std::clamp(LegacyMaterialDefaults::specularLevel(), 0.0f, 1.0f);
     constants.opaqueMaterialArgs.legacyFresnelGrazing = std::clamp(LegacyMaterialDefaults::fresnelGrazing(), 0.0f, 1.0f);

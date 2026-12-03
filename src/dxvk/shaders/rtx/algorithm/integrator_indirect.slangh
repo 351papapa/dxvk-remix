@@ -444,8 +444,13 @@ void integratePathVertex(
     }
     else
     {
-      // Skybox rasterization mode
       skyRadiance = cb.skyBrightness * SkyProbe.SampleLevel(pathState.direction, 0);
+      // Opacity transmission can see the sky behind a cutout even when the primary
+      // ray hit its surface. Use the same cloud backdrop as other specular paths.
+      if (!pathState.skyGatherEligible)
+      {
+        skyRadiance = skyProviderCompositeCloudDome(pathState.direction, skyRadiance);
+      }
     }
     
     emissiveRadiance += skyRadiance * radianceAttenuation;
@@ -1420,9 +1425,8 @@ void integrateIndirectPath(
   pathState.enableNeeCacheAfterFirstBounce =
     (geometryFlags.performPSRR || NEECache.shouldUseHigherBounceNeeCache(geometryFlags.firstSampledLobeIsSpecular, calcRoughness(firstHitPerceptualRoughness)));
   pathState.gbufferPerceptualRoughness = firstHitPerceptualRoughness;
-  // The first indirect ray inherits its sky-scale eligibility from the primary surface's first sampled lobe,
-  // and a non-specular lobe is eligible. firstSampledLobeIsSpecular is the only lobe class available here,
-  // so a first-bounce alpha cutout reads as eligible.
+  // The first indirect ray inherits its sky-scale eligibility from the first sampled lobe.
+  // The primary pass classifies straight-through opacity transmission as specular.
   pathState.skyGatherEligible = !geometryFlags.firstSampledLobeIsSpecular;
 #if ENABLE_SHARC
   // firstSampledLobeIsSpecular is the only lobe class available here.

@@ -42,6 +42,20 @@ static const bool SurfaceIgnoreTangents = false;
 
 // Surface Interaction Helper Functions
 
+uint windowLightCellHash(int2 cell)
+{
+  return uint(cell.x) * 0x165667B1u ^ uint(cell.y) * 0x27D4EB2Fu ^ cb.windowLightArgs.nightSeed;
+}
+
+bool windowLightHashIsDark(uint hash)
+{
+  hash = (hash ^ (hash >> 16)) * 0x7FEB352Du;
+  hash = (hash ^ (hash >> 15)) * 0x846CA68Bu;
+  hash = hash ^ (hash >> 16);
+  const float randomValue = float(hash & 0xFFFFFFu) * (1.0f / 16777216.0f);
+  return randomValue >= saturate(cb.windowLightArgs.litRatio);
+}
+
 // Texture Gradient from Ray Cone Helper
 // [2021, "Improved Shader and Texture Level of Detail Using Ray Cones"] (Listing 1)
 // Computes the texture gradients for anisotropic texture filtering based on the intersection of a ray cone with a triangle.
@@ -628,11 +642,18 @@ SurfaceInteraction surfaceInteractionCreate<let GenerateTangents : bool>(
     // (potentially useful for say cubemap sampling, but Remix has little use to actually render cubemaps properly outside
     // of say sky capturing since ray traced reflections will replace most cubemap effects).
     vec2 texcoords[3];
+    vec2 authoredTexcoords[3];
+    const bool useWindowUvGrid = cb.windowLightArgs.enabled != 0 && surface.windowLightClass == 3u &&
+      surface.texcoordGenerationMode == uint(TexGenMode::None);
 
     for (uint i = 0; i < 3; i++)
     {
       // Cascaded view positions give the first cascade's coordinates here, and the remap below picks the cascade.
       const vec4 rawTextureCoordinate = surfaceRawTextureCoordinate(surface, idx[i], worldPositions[i]);
+      if (useWindowUvGrid)
+      {
+        authoredTexcoords[i] = rawTextureCoordinate.xy;
+      }
 
       const vec2 transformedTextureCoordinate = mul(surface.textureTransform, rawTextureCoordinate);
 
@@ -644,6 +665,17 @@ SurfaceInteraction surfaceInteractionCreate<let GenerateTangents : bool>(
       // 1 component case as sampling from a 1D texture will just ignore the second coordinate, though not sure
       // what would happen with a 2D texture given only a 1D transform result...).
       texcoords[i] = transformedTextureCoordinate;
+    }
+
+    if (useWindowUvGrid)
+    {
+      // Keep a coordinate authored on an integer grid line exact across the whole triangle.
+      const vec2 uv0 = authoredTexcoords[0];
+      const vec2 authoredUv = sanitize(uv0 + (authoredTexcoords[1] - uv0) * bary.y +
+        (authoredTexcoords[2] - uv0) * bary.z, vec2(0.0f));
+      const int2 cell = int2(floor(authoredUv));
+      // Every hit in the same authored cell shares the nightly decision across surfaces and instances.
+      surfaceInteraction.windowUvGridDark = windowLightHashIsDark(windowLightCellHash(cell));
     }
 
     const vec2 interpolatedTextureCoordinates = interpolateHitAttribute(texcoords, bary);

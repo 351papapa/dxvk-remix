@@ -23,6 +23,7 @@
 #include <array>
 #include <cassert>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <tuple>
 #include <unordered_set>
@@ -54,6 +55,7 @@
 #include "rtx_render/rtx_shader_manager.h"
 #include "rtx_render/rtx_camera.h"
 #include "rtx_render/rtx_context.h"
+#include "rtx_render/rtx_window_light.h"
 #include "rtx_render/rtx_geometry_utils.h"
 #include "rtx_render/rtx_pathtracer_integrate_direct.h"
 #include "rtx_render/rtx_pathtracer_gbuffer.h"
@@ -3464,6 +3466,10 @@ namespace dxvk {
 
       if (RemixGui::CollapsingHeader("Water", collapsingHeaderClosedFlags)) {
         WaterSystem::showImguiSettings();
+        ImGui::Indent();
+        RemixGui::DragFloat("Water Texture wave strength", &WetnessOptions::waterWaveStrengthObject(), 0.01f, 0.0f, 100.0f);
+        RemixGui::DragFloat("Water Texture wave scale", &WetnessOptions::waterWaveScaleObject(), 0.01f, 0.0f, 100.0f);
+        ImGui::Unindent();
       }
       if (RemixGui::CollapsingHeader("Procedural Grass", collapsingHeaderClosedFlags)) {
         ImGui::Indent();
@@ -3471,6 +3477,9 @@ namespace dxvk {
         RemixGui::InputText("Grass USD path", &GrassSystem::assetPathObject());
         RemixGui::InputText("Replacement texture names", &GrassSystem::diffuseTexturesObject());
         RemixGui::InputText("Original texture names", &GrassSystem::originalTexturesObject());
+        if (ImGui::Button("Reload captured texture names")) {
+          m_device->getCommon()->getSceneManager().m_originalTextureNames.requestReload();
+        }
         RemixGui::DragFloat("Radius", &GrassSystem::radiusObject(), 0.1f, 1.0f, 200.0f);
         RemixGui::Checkbox("Front/rear range", &GrassSystem::frontRearRangeObject());
         RemixGui::Checkbox("Cull distant offscreen grass", &GrassSystem::frustumCullObject());
@@ -3500,13 +3509,29 @@ namespace dxvk {
       if (RemixGui::CollapsingHeader("Window Lighting", collapsingHeaderClosedFlags)) {
         ImGui::Indent();
         RemixGui::Checkbox("Enable window lighting", &WindowLightOptions::enabledObject());
-        drawNameRules("Window texture names", WindowLightOptions::textureNamesObject(), m_windowTextureEditor);
-        RemixGui::SliderFloat("Lit share at night start", &WindowLightOptions::litRatioObject(), 0.0f, 1.0f);
+        bool randomizeWindows = !WindowLightState::syncWithStreetLamps();
+        {
+          auto& syncWithStreetLamps = WindowLightState::syncWithStreetLampsObject();
+          RemixGui::RtxOptionUxWrapper wrapper(&syncWithStreetLamps);
+          const bool changed = RemixGui::Checkbox("Randomize Lighting", &randomizeWindows);
+          if (ImGui::IsItemHovered()) {
+            RemixGui::SetTooltipUnformatted("Randomize regular windows and UV grid tiles by game time. When disabled, they switch together at the night hours. Weather only affects street lamps.");
+          }
+          if (changed) {
+            RemixGui::CheckRtxOptionPopups(&syncWithStreetLamps);
+            syncWithStreetLamps.setDeferred(!randomizeWindows);
+          }
+        }
+        if (randomizeWindows) {
+          RemixGui::SliderFloat("Lit share at night start", &WindowLightOptions::litRatioObject(), 0.0f, 1.0f);
+          RemixGui::InputInt("Night seed", &WindowLightOptions::nightSeedObject());
+        }
         RemixGui::SliderFloat("Night start hour", &WindowLightOptions::startHourObject(), 0.0f, 24.0f);
         RemixGui::SliderFloat("Night end hour", &WindowLightOptions::endHourObject(), 0.0f, 24.0f);
-        RemixGui::InputInt("Night seed", &WindowLightOptions::nightSeedObject());
         RemixGui::Checkbox("Enable street lamps", &WindowLightOptions::streetLampsEnabledObject());
+        drawNameRules("Window texture names", WindowLightOptions::textureNamesObject(), m_windowTextureEditor);
         drawNameRules("Street lamp texture names", WindowLightOptions::streetLampTextureNamesObject(), m_streetLampTextureEditor);
+        drawNameRules("UV grid texture names", WindowLightOptions::uvGridTextureNamesObject(), m_uvGridTextureEditor);
         ImGui::Unindent();
       }
 
@@ -3516,13 +3541,6 @@ namespace dxvk {
         RemixGui::Checkbox("Respect no rain zones", &WetnessOptions::respectNoRainZonesObject());
         RemixGui::DragFloat("No-rain edge feather (m)", &WetnessOptions::noRainZoneFeatherMetersObject(), 0.05f, 0.0f, 100.0f);
         RemixGui::DragFloat("No-rain corner radius (m)", &WetnessOptions::noRainZoneCornerRadiusMetersObject(), 0.05f, 0.0f, 100.0f);
-        RemixGui::Checkbox("Non road roughness only", &WetnessOptions::nonRoadRoughnessOnlyObject());
-        RemixGui::Checkbox("Road only", &WetnessOptions::roadOnlyObject());
-        RemixGui::InputText("Force enable dff", &WetnessOptions::forceEnableDffObject());
-        RemixGui::InputText("Force disable dff", &WetnessOptions::forceDisableDffObject());
-        RemixGui::Checkbox("Rain end roughness enabled", &WetnessOptions::rainEndRoughnessEnabledObject());
-        RemixGui::DragFloat("Rain end roughness", &WetnessOptions::rainEndRoughnessObject(), 0.01f, 0.0f, 100.0f);
-        RemixGui::DragFloat("Rain end transition seconds", &WetnessOptions::rainEndTransitionSecondsObject(), 0.01f, 0.0f, 100.0f);
         RemixGui::Checkbox("Terrain rain map", &WetnessOptions::rainMapEnabledObject());
         RemixGui::Checkbox("Retain wet surfaces after rain", &WetnessOptions::surfaceRetentionEnabledObject());
         RemixGui::DragInt("Rain map resolution", &WetnessOptions::rainMapResolutionObject(), 8.0f, 64, 2048);
@@ -3552,9 +3570,6 @@ namespace dxvk {
         RemixGui::DragFloat("Ripple grid scale", &WetnessOptions::rippleGridScaleObject(), 0.01f, 0.0f, 100.0f);
         RemixGui::DragFloat("Ripple spawn period", &WetnessOptions::rippleSpawnPeriodObject(), 0.01f, 0.0f, 100.0f);
         RemixGui::DragFloat("Ripple radius", &WetnessOptions::rippleRadiusObject(), 0.01f, 0.0f, 100.0f);
-        RemixGui::DragFloat("Ripple vehicle grid scale", &WetnessOptions::rippleVehicleGridScaleObject(), 0.01f, 0.0f, 100.0f);
-        RemixGui::DragFloat("Ripple vehicle spawn period", &WetnessOptions::rippleVehicleSpawnPeriodObject(), 0.01f, 0.0f, 100.0f);
-        RemixGui::DragFloat("Ripple vehicle radius", &WetnessOptions::rippleVehicleRadiusObject(), 0.01f, 0.0f, 100.0f);
         RemixGui::DragFloat("Drop density", &WetnessOptions::dropDensityObject(), 0.01f, 0.0f, 100.0f);
         RemixGui::DragFloat("Drop size", &WetnessOptions::dropSizeObject(), 0.01f, 0.0f, 100.0f);
         RemixGui::DragFloat("Drop strength", &WetnessOptions::dropStrengthObject(), 0.01f, 0.0f, 100.0f);
@@ -3563,11 +3578,6 @@ namespace dxvk {
         RemixGui::DragFloat("Streak cycle", &WetnessOptions::streakCycleObject(), 0.01f, 0.0f, 100.0f);
         RemixGui::DragFloat("Streak length", &WetnessOptions::streakLengthObject(), 0.01f, 0.0f, 100.0f);
         RemixGui::DragFloat("Streak size", &WetnessOptions::streakSizeObject(), 0.01f, 0.0f, 100.0f);
-        RemixGui::DragFloat("Water wave strength", &WetnessOptions::waterWaveStrengthObject(), 0.01f, 0.0f, 100.0f);
-        RemixGui::DragFloat("Water wave scale", &WetnessOptions::waterWaveScaleObject(), 0.01f, 0.0f, 100.0f);
-        auto& rules = m_device->getCommon()->getSceneManager().m_wetnessDffRules;
-        if (ImGui::Button("Reload captured asset mappings")) { rules.requestReload(); }
-        ImGui::Text("Captured meshes: %zu | Ambiguous: %zu | Invalid files: %zu", rules.mappedHashes(), rules.ambiguousHashes(), rules.skippedFiles());
         ImGui::Unindent();
       }
 
@@ -4580,6 +4590,13 @@ namespace dxvk {
   }
 
   void ImGUI::drawNameRules(const char* label, RtxOption<std::string>& option, NameRuleEditor& editor) {
+    constexpr char payloadType[] = "WindowLightNameRule";
+    struct NameRuleDrag {
+      RtxOption<std::string>* source;
+      const RtxOptionLayer* layer;
+      size_t index;
+    };
+
     const auto parse = [](const std::string& text) {
       std::vector<std::string> entries;
       size_t begin = 0;
@@ -4597,17 +4614,19 @@ namespace dxvk {
       }
       return entries;
     };
-    const auto commit = [&](const std::vector<std::string>& entries) {
+    const auto ruleKey = [](std::string entry) {
+      for (char& c : entry) {
+        if (c >= 'A' && c <= 'Z') {
+          c += 'a' - 'A';
+        }
+      }
+      return entry;
+    };
+    const auto serialize = [&](const std::vector<std::string>& entries) {
       std::string serialized;
       std::unordered_set<std::string> seen;
       for (const auto& entry : entries) {
-        auto key = entry;
-        for (char& c : key) {
-          if (c >= 'A' && c <= 'Z') {
-            c += 'a' - 'A';
-          }
-        }
-        if (!seen.insert(key).second) {
+        if (!seen.insert(ruleKey(entry)).second) {
           continue;
         }
         if (!serialized.empty()) {
@@ -4615,11 +4634,24 @@ namespace dxvk {
         }
         serialized += entry;
       }
-      RemixGui::CheckRtxOptionPopups(&option);
-      option.setDeferred(serialized);
+      // The config reader treats a blank value as absent. A separator by itself keeps the list empty on reload.
+      if (serialized.empty()) {
+        serialized = ";";
+      }
+      return serialized;
     };
-    auto entries = parse(option.get());
+    const auto commit = [&](const std::vector<std::string>& entries) {
+      RemixGui::CheckRtxOptionPopups(&option);
+      option.setDeferred(serialize(entries));
+    };
+    std::string currentValue;
+    {
+      const std::lock_guard<std::mutex> lock(RtxOptionImpl::getUpdateMutex());
+      currentValue = option.getValueNoLock();
+    }
+    auto entries = parse(currentValue);
     ImGui::PushID(label);
+    ImGui::BeginGroup();
     {
       RemixGui::RtxOptionUxWrapper wrapper(&option);
       ImGui::TextUnformatted(label);
@@ -4659,11 +4691,21 @@ namespace dxvk {
       ImGui::RenderTextClippedEx(ImGui::GetWindowDrawList(), ImVec2(lower.x + style.FramePadding.x, lower.y + style.FramePadding.y),
         ImVec2(upper.x - style.FramePadding.x, upper.y - style.FramePadding.y),
         entry.data(), entry.data() + entry.size(), nullptr, ImVec2(0.0f, 0.0f));
+      if (ImGui::BeginDragDropSource()) {
+        const ImGuiPayload* activePayload = ImGui::GetDragDropPayload();
+        if (!activePayload || !activePayload->IsDataType(payloadType)) {
+          m_draggedNameRules = currentValue;
+        }
+        const NameRuleDrag drag{ &option, option.getTargetLayer(), i };
+        ImGui::SetDragDropPayload(payloadType, &drag, sizeof(drag), ImGuiCond_Once);
+        ImGui::TextUnformatted(entry.c_str());
+        ImGui::EndDragDropSource();
+      }
       if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s\nDouble-click to edit or remove", entry.c_str());
+        ImGui::SetTooltip("%s\nDrag to move to another list. Double-click to edit or remove.", entry.c_str());
         if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
           editor.m_selected = i;
-          editor.m_original = option.get();
+          editor.m_original = currentValue;
           editor.m_edit.assign(std::max(size_t(1024), entry.size() + 1), 0);
           std::memcpy(editor.m_edit.data(), entry.data(), entry.size());
           editor.m_focusEdit = true;
@@ -4673,12 +4715,66 @@ namespace dxvk {
       ImGui::EndGroup();
       ImGui::PopID();
     }
+    ImGui::EndGroup();
+    if (ImGui::BeginDragDropTarget()) {
+      const ImGuiPayload* activePayload = ImGui::GetDragDropPayload();
+      if (activePayload && activePayload->IsDataType(payloadType) &&
+          activePayload->DataSize == static_cast<int>(sizeof(NameRuleDrag))) {
+        NameRuleDrag drag{};
+        std::memcpy(&drag, activePayload->Data, sizeof(drag));
+        if (drag.source != &option) {
+          // Queue both list changes before the command submission thread resolves the options.
+          const std::lock_guard<std::mutex> lock(RtxOptionImpl::getUpdateMutex());
+          const auto* targetLayer = option.getTargetLayer();
+          const auto hasStrongerLayer = [targetLayer](const RtxOption<std::string>& list) {
+            for (const auto& [key, value] : list.getLayerValueQueue()) {
+              if (!(key < targetLayer->getLayerKey())) {
+                break;
+              }
+              if (value.blendStrength >= value.blendThreshold && RtxOptionManager::getLayer(key)) {
+                return true;
+              }
+            }
+            return false;
+          };
+          const bool canMove = targetLayer && targetLayer == drag.layer &&
+            targetLayer == drag.source->getTargetLayer() &&
+            targetLayer->isActive() &&
+            !option.isDirty() && !drag.source->isDirty() &&
+            !hasStrongerLayer(option) && !hasStrongerLayer(*drag.source) &&
+            option.getValueNoLock() == currentValue && drag.source->getValueNoLock() == m_draggedNameRules;
+          if (!canMove) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_NotAllowed);
+          } else if (ImGui::AcceptDragDropPayload(payloadType)) {
+            auto sourceEntries = parse(m_draggedNameRules);
+            if (drag.index < sourceEntries.size()) {
+              const std::string entry = sourceEntries[drag.index];
+              const std::string key = ruleKey(entry);
+              sourceEntries.erase(std::remove_if(sourceEntries.begin(), sourceEntries.end(), [&](const std::string& rule) {
+                return ruleKey(rule) == key;
+              }), sourceEntries.end());
+              entries.push_back(entry);
+              const std::string destinationValue = serialize(entries);
+              Config movedRules;
+              movedRules.setOption(drag.source->getFullName(), serialize(sourceEntries));
+              if (destinationValue != currentValue) {
+                movedRules.setOption(option.getFullName(), destinationValue);
+                option.readOption(movedRules, targetLayer);
+              }
+              drag.source->readOption(movedRules, targetLayer);
+              targetLayer->onLayerValueChanged();
+            }
+          }
+        }
+      }
+      ImGui::EndDragDropTarget();
+    }
     if (openEditor) {
       ImGui::OpenPopup("Edit name rule");
     }
     if (ImGui::BeginPopup("Edit name rule")) {
       // A layer reset or config reload must not redirect an edit to a different rule.
-      if (editor.m_original != option.get() || editor.m_selected >= entries.size() || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+      if (editor.m_original != currentValue || editor.m_selected >= entries.size() || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
         ImGui::CloseCurrentPopup();
       } else {
         ImGui::TextUnformatted("Edit name rule");

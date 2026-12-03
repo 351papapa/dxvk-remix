@@ -533,6 +533,19 @@ struct SceneDraw {
   uint32_t wetnessTag = 0;
   uint64_t wetnessMeshHash = 0;
 
+  // Set when the source model's draw groups share one resolved material.
+  bool useAuthoredWaterTransmittance = false;
+  bool sourceIsOceanWater = false;
+
+  bool isOceanWater() const {
+    return testCategoryFlags(InstanceCategories::AnimatedWater) &&
+      (sourceIsOceanWater || getGeometryData().externalMaterial == oceanWaterMaterial());
+  }
+
+  static remixapi_MaterialHandle oceanWaterMaterial() {
+    return reinterpret_cast<remixapi_MaterialHandle>(0x57415445524C4142ull);
+  }
+
   bool isUsingRaytracedRenderTarget = false;
 
   // The draw's geometry is new every frame, as the particle system's output is. Its instance is collected the first

@@ -44,6 +44,7 @@
 #include "rtx_option_manager.h"
 #include "rtx_options.h"
 #include "rtx_texture_manager.h"
+#include "rtx_water.h"
 
 namespace dxvk {
   bool keepsOrdinaryAlphaOmmFactor(const RtInstance&, const InstanceManager&,
@@ -888,6 +889,7 @@ namespace dxvk {
       return "replacement: description";
     }
     const RasterGeometry& original = state.inlineSubmeshes->front();
+    state.drawCall.sourceIsOceanWater = state.drawCall.isOceanWater();
     const SceneDraw& drawCall = state.drawCall;
     std::shared_ptr<const MaterialData> running = state.resolvedMaterial;
     std::vector<RasterGeometry> submeshes;
@@ -964,6 +966,12 @@ namespace dxvk {
     lightBounds = scratch.lightBoundingBox;
 
     state.inlineSubmeshes = std::make_shared<const std::vector<RasterGeometry>>(std::move(submeshes));
+    const bool sourceHasSingleMaterial = state.assetKeys.has_value() &&
+      WaterSystem::singleMaterialLegacyMeshes().count(state.assetKeys->mesh);
+    state.drawCall.useAuthoredWaterTransmittance = !state.drawCall.sourceIsOceanWater &&
+      std::any_of(parts.begin(), parts.end(), [](const ExternalDrawState::SubmeshPart& part) {
+        return part.categories.any(InstanceCategories::AnimatedWater);
+      }) && bucket.hasSingleTranslucentWaterMaterial(sourceHasSingleMaterial);
     state.inlineSubmeshParts = std::make_shared<const std::vector<ExternalDrawState::SubmeshPart>>(std::move(parts));
     // Empty replacements keep the original description but own no drawable submeshes.
     if (!state.inlineSubmeshes->empty()) {
@@ -1588,6 +1596,10 @@ namespace dxvk {
     RasterGeometry& replacementGeometry = replacementDrawCall.modifyGeometryData();
     replacementGeometry = submeshes[0];
     replacementGeometry.cullMode = state.doubleSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
+    replacementDrawCall.sourceIsOceanWater = replacementDrawCall.isOceanWater();
+    replacementDrawCall.useAuthoredWaterTransmittance = !replacementDrawCall.sourceIsOceanWater &&
+      replacementDrawCall.testCategoryFlags(InstanceCategories::AnimatedWater) &&
+      m_scene.hasSingleExternalMaterial(state, submeshes);
     replacementGeometry.externalMaterial = nullptr;
 
     MaterialData renderMaterialData(LegacyMaterialData::createDefault());

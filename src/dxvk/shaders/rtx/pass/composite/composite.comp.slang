@@ -59,6 +59,7 @@
 // The host include overlay reads both grouped HAZE bitsets and legacy light indices.
 #if COMPOSITE_SKY_PROVIDER
 #include "rtx/pass/composite/composite_haze_cache.slangh"
+#include "rtx/algorithm/numos_rasterized_cloud.slangh"
 #define apLocalLightAirlight compositeLocalLightAirlight
 #endif
 #include "numos/host/numos_host.slangh"
@@ -72,6 +73,8 @@
 static const uint kNumosHazeLayoutMarker = kApHazeBitsetMarker;
 
 static const bool kSkyProvider = COMPOSITE_SKY_PROVIDER != 0;
+static const uint kNumosFullAtmosphere = 1u;
+static const uint kNumosCloudsOverRasterizedSky = 2u;
 
 float3 sampleDomeLightTexture(Sampler2D<float3> DomeLight, float3 worldDirection, float4x4 worldToDomeLightTransform)
 {
@@ -864,10 +867,8 @@ void applySkyContribution(
   radianceOutput += skyContribution;
 }
 
-// Sky provider composite. While rtx.skyMode is 1, NUMOS's clouds and then the aerial perspective are
-// laid over the image here. The aerial perspective takes cloudOverPixel, so the air in front of the
-// clouds is not counted twice. NUMOS works in its pre-exposed scale (cb.skyRadianceScale), and
-// cloudOverPixel stays in that scale between the two calls.
+// Aerial perspective takes cloudOverPixel to account for the air already included in the clouds.
+// Numos works in its pre-exposed scale (cb.skyRadianceScale).
 
 // The air between the camera and a surface at viewDistance (world units), or the sky on a primary
 // miss. radianceThroughput weights the in-scatter.
@@ -880,18 +881,19 @@ void applyAerialPerspective(
   vec3 volumeAttenuation,
   vec3 radianceThroughput,
   vec4 cloudOverPixel,
-  inout vec3 radianceOutput)
+  inout vec3 radianceOutput,
+  float beamSurfaceDistance = -1.0f)
 {
 #if COMPOSITE_SKY_PROVIDER
-  if (cb.skyProviderActive == 0 || cb.skyCameraInMedium != 0)
+  if (cb.skyProviderActive == 0 || cb.skyCameraInMedium != 0 ||
+      cb.skyHostSkyOverride != 0 || skyArgs.apFroxelSizeX == 0u)
   {
     return;
   }
   // Haze starts at the native handoff in ray-distance world units. A homogeneous
   // native far tail attenuates the background but lies behind this in-scatter.
   vec3 hazeVolumeAttenuation = volumeAttenuation;
-  if (cb.volumeArgs.enable && !cb.volumeArgs.enableNoiseFieldDensity && cb.skyHostSkyOverride == 0 &&
-      skyArgs.apFroxelSizeX != 0u && skyArgs.apStartDistance > 0.0f &&
+  if (cb.volumeArgs.enable && !cb.volumeArgs.enableNoiseFieldDensity && skyArgs.apStartDistance > 0.0f &&
       (primaryMiss || viewDistance > skyArgs.apStartDistance))
   {
     const vec2 screenUV = cameraPixelCoordinateToScreenUV(cb.camera, ivec2(pixelCoordinate));
@@ -901,10 +903,27 @@ void applyAerialPerspective(
   }
   const float scale = cb.skyRadianceScale;
   radianceOutput *= scale;
-  numosApplyAerialPerspective(cb.camera, skyArgs, cb.skyHostSkyOverride != 0,
+  // The rasterized sky is the distant background. Only the Numos sky already contains the
+  // atmospheric column that the miss path replaces.
+  const bool rasterizedSkyMiss = primaryMiss && cb.skyProviderActive == kNumosCloudsOverRasterizedSky;
+  numosApplyAerialPerspective(cb.camera, skyArgs, false,
     SkyApNearScatter, SkyApFarScatter, SkyApFarTransmittance, SkyApFroxelAux, SkyApLights, SkyApLightClusters,
-    SkyApSampler, pixelCoordinate, primaryMiss, viewDistance, hazeVolumeAttenuation, radianceThroughput,
+    SkyApSampler, pixelCoordinate, primaryMiss && !rasterizedSkyMiss,
+    rasterizedSkyMiss ? kApNoSurface : viewDistance, hazeVolumeAttenuation, radianceThroughput,
     cloudOverPixel, radianceOutput);
+  if (cb.volumeArgs.enable && skyArgs.apStartDistance > 0.0f &&
+      skyArgs.padApDebug0 > 0.0f &&
+      (skyArgs.apDebugView == kApDebugViewOff || skyArgs.apDebugView == kApDebugViewNoSunOrSky))
+  {
+    const vec2 screenUV = cameraPixelCoordinateToScreenUV(cb.camera, ivec2(pixelCoordinate));
+    const CameraDirections ray = cameraScreenUVToDirection(cb.camera, screenUV, false);
+    const float forwardPerDistance = max(abs(ray.viewDirection.z), 1e-6f);
+    const float endWorld = min(skyArgs.apStartDistance, skyArgs.apFroxelRange / forwardPerDistance);
+    const float surface = beamSurfaceDistance > 0.0f ? min(beamSurfaceDistance, viewDistance) : viewDistance;
+    const float beamEnd = primaryMiss ? endWorld : min(endWorld, surface);
+    radianceOutput += compositeBeforeHandoffBeams(SkyApLights, SkyApLightClusters, SkyApFroxelAux, SkyApSampler,
+      skyArgs, cb.volumeArgs, screenUV, ray.worldDirection, forwardPerDistance, beamEnd) * radianceThroughput;
+  }
   radianceOutput /= scale;
 #endif
 }
@@ -918,7 +937,7 @@ void applySkyDisks(bool primaryMiss, bool performedPSR, vec3 directionWorld, vec
                    inout vec3 radianceOutput)
 {
 #if COMPOSITE_SKY_PROVIDER
-  if (cb.skyProviderActive == 0 || cb.skyHostSkyOverride != 0 || !primaryMiss || performedPSR)
+  if (cb.skyProviderActive != kNumosFullAtmosphere || cb.skyHostSkyOverride != 0 || !primaryMiss || performedPSR)
   {
     return;
   }
@@ -932,6 +951,32 @@ void applySkyDisks(bool primaryMiss, bool performedPSR, vec3 directionWorld, vec
   radianceOutput += numosSkyDisks(directionWorld, diskArgs, diskArgs.isZUp != 0u) * radianceThroughput / cb.skyRadianceScale;
 #endif
 }
+
+#if COMPOSITE_SKY_PROVIDER
+float rasterizedCloudRadianceGain(uint2 pixelCoordinate)
+{
+  if (!cb.skyCloudsValid || !skyArgs.cloudRenderRTEnable || cb.domeLightArgs.active)
+  {
+    return 1.0f;
+  }
+
+  const vec4 cloud = SkyCloudRender.Load(int3(pixelCoordinate, 0));
+  const float opacity = saturate(1.0f - cloud.a);
+  if (opacity <= 1e-4f)
+  {
+    return 1.0f;
+  }
+
+  // Use the same matte and exposure as the camera's rasterized sky miss. The matte has no
+  // scene geometry or glass in it, so the gain follows the sky continuously behind both.
+  const vec2 screenUV = cameraPixelCoordinateToScreenUV(cb.camera, ivec2(pixelCoordinate));
+  const CameraDirections ray = cameraScreenUVToDirection(cb.camera, screenUV, false);
+  const vec3 directionYUp = normalize(worldToAtmosphereYUp(ray.worldDirection, skyArgs.isZUp != 0u, skyArgs.flipUpAxis != 0u));
+  const vec3 numosSky = sampleSkyViewLutForRay(directionYUp, AtmosphereSkyViewLut, AtmosphereSkyViewSampler);
+  const vec3 rasterSky = SkyLight.SampleLevel(screenUV, 0) * (cb.skyBrightness * cb.skyRadianceScale);
+  return numosRasterizedCloudGain(cloud.rgb, opacity, rasterSky, numosSky);
+}
+#endif
 
 // This frame's clouds over the sky and the surfaces in front of or inside them: the opaque result,
 // the separate foreground layer (depth foregroundDepthKm) and alpha-blended surfaces.
@@ -955,6 +1000,7 @@ void applyCloudComposite(
   float psrSurfaceDistance,
   // Reflected rays already received their cloud contribution during path tracing.
   bool performedPSR,
+  float cloudRadianceGain,
   out vec4 cloudOverPixel)
 {
   cloudOverPixel = vec4(0.0f);
@@ -963,7 +1009,9 @@ void applyCloudComposite(
   {
     return;
   }
-  const float scale = cb.skyRadianceScale;
+  // The conversion cancels on background radiance. Dividing it by the gain
+  // scales the in-scatter NUMOS adds to each layer, while keeping transmittance unchanged.
+  const float scale = cb.skyRadianceScale / cloudRadianceGain;
   radianceOutput *= scale;
   alphaBlendOutput *= scale;
   foregroundRadiance *= scale;
@@ -991,6 +1039,7 @@ void applyCloudComposite(
   radianceOutput /= scale;
   alphaBlendOutput /= scale;
   foregroundRadiance /= scale;
+  cloudOverPixel.rgb *= cloudRadianceGain;
 #endif
 }
 
@@ -1119,6 +1168,7 @@ vec4 compositeResult(
   // step adds its S (and attenuates what earlier steps added), and the host's own radiance never
   // enters it.
   const bool trackSkyLayer = kSkyProvider && cb.skyWriteBiasMask != 0;
+  const bool cloudsOverRasterizedSky = kSkyProvider && cb.skyProviderActive == kNumosCloudsOverRasterizedSky;
   skyLayerOutput = vec3(0.0f);
   RNG randomState = createRNG(pixelCoordinate, cb.frameIdx, 0);
 
@@ -1220,16 +1270,16 @@ vec4 compositeResult(
   const vec4 foreground = vec4(0.0f);
 #endif
   const bool performedPSR = geometryFlags.performedAnyPSR();
-  const bool psrAerialSurface = kSkyProvider && performedPSR &&
-                                foreground.w > 0.0f && cb.skyProviderActive != 0;
-  const float psrSurfaceDistance = psrAerialSurface ? numosKmToWorld(foreground.w, skyArgs) : 0.0f;
+  const bool hasPsrSurfaceDepth = kSkyProvider && performedPSR && foreground.w > 0.0f && cb.skyProviderActive != 0;
+  const bool psrAerialSurface = hasPsrSurfaceDepth;
+  const float psrSurfaceDistance = hasPsrSurfaceDepth ? numosKmToWorld(foreground.w, skyArgs) : 0.0f;
 
   // Calculate volumetric lighting
   applyVolumetricLighting(
     pixelCoordinate, randomState, primaryRayDirections, pixelIsActive, primaryMiss, viewDistance,
     volumetricRadianceScale, remodulatedTotalSecondaryRadiance, sharedRadiance,
 #if COMPOSITE_SKY_PROVIDER
-    performedPSR, psrAerialSurface ? foreground.w : 0.0f, volumeCloudRestore, alphaVolumeCloudRestore,
+    performedPSR, hasPsrSurfaceDepth ? foreground.w : 0.0f, volumeCloudRestore, alphaVolumeCloudRestore,
     nativeVolumeScatter, nativeAlphaVolumeScatter,
 #endif
     volumeAttenuation, controlMaskVolumeAttenuation,
@@ -1280,7 +1330,7 @@ vec4 compositeResult(
   }
 
 #ifdef COMPOSITE_NIGHT_APPEARANCE
-  if (cb.skyProviderActive && !cb.skyHostSkyOverride && !cb.skyCameraInMedium && primaryMiss && !performedPSR) {
+  if (cb.skyProviderActive == kNumosFullAtmosphere && !cb.skyHostSkyOverride && !cb.skyCameraInMedium && primaryMiss && !performedPSR) {
     const vec3 adjustment = numosNightAppearanceAdjustment(primaryRayDirections.worldDirection, primaryAttenuation);
     if (any(adjustment != vec3(0.0f))) {
       radianceOutput = max(radianceOutput + adjustment, vec3(0.0f));
@@ -1288,18 +1338,30 @@ vec4 compositeResult(
   }
 #endif
 
+  if (cloudsOverRasterizedSky) {
+    // The dome sky is added separately from the ray miss and needs the same cloud transmittance.
+    applySkyContribution(pixelCoordinate, primaryRayDirections, primaryMiss, radianceScale, volumeAttenuation, radianceOutput);
+  }
+
   // Clouds (NUMOS), before the aerial perspective: radianceOutput is the denoised surface radiance,
   // or on a sky pixel the cloudless sky the geometry resolver wrote (plus volumetrics). PSR pixels
   // receive path-traced clouds, plus screen clouds whose depth is in front of the PSR surface.
   const bool diagnoseCloud = cb.debugViewIdx == DEBUG_VIEW_CLOUD_COMPOSITE_CHANGE;
   const vec3 beforeCloud = diagnoseCloud ? (radianceOutput + foregroundRadiance) * backgroundAlpha + alphaBlendOutput : vec3(0.0f);
+  float cloudRadianceGain = 1.0f;
+#if COMPOSITE_SKY_PROVIDER
+  if (cloudsOverRasterizedSky)
+  {
+    cloudRadianceGain = rasterizedCloudRadianceGain(pixelCoordinate);
+  }
+#endif
   vec4 cloudOverPixel;
   applyCloudComposite(
     pixelCoordinate, primaryMiss, viewDistance, backgroundAlpha, primaryAttenuation,
     radianceOutput, alphaBlendOutput, alphaBlendSurfaceValid, alphaBlendHitDistance,
     foregroundRadiance, separateForeground ? foreground.w : 0.0f,
     psrSurfaceDistance,
-    performedPSR, cloudOverPixel);
+    performedPSR, cloudRadianceGain, cloudOverPixel);
 #if COMPOSITE_SKY_PROVIDER
   radianceOutput += volumeCloudRestore;
   alphaBlendOutput += alphaVolumeCloudRestore;
@@ -1332,7 +1394,7 @@ vec4 compositeResult(
       radianceLayer, alphaBlendLayer, alphaBlendSurfaceValid, alphaBlendHitDistance,
       foregroundLayer, separateForeground ? foreground.w : 0.0f,
       psrSurfaceDistance,
-      performedPSR, layerCloudOverPixel);
+      performedPSR, cloudRadianceGain, layerCloudOverPixel);
   }
 
   // A PSR pixel (water, glass, mirrors) sums up to two replaced paths and shared radiance,
@@ -1361,18 +1423,18 @@ vec4 compositeResult(
     vec3 secondaryLayer = vec3(0.0f);
     if (primaryHit) {
       applyAerialPerspective(pixelCoordinate, false, viewDistance, volumeAttenuation,
-        primaryWeight, vec4(0.0f), primaryPart);
+        primaryWeight, vec4(0.0f), primaryPart, psrSurfaceDistance);
       if (trackSkyLayer) {
         applyAerialPerspective(pixelCoordinate, false, viewDistance, volumeAttenuation,
-          primaryWeight, vec4(0.0f), primaryLayer);
+          primaryWeight, vec4(0.0f), primaryLayer, psrSurfaceDistance);
       }
     }
     if (secondaryHit) {
       applyAerialPerspective(pixelCoordinate, false, secondaryHitDistance, volumeAttenuation,
-        secondaryWeight, vec4(0.0f), secondaryPart);
+        secondaryWeight, vec4(0.0f), secondaryPart, psrSurfaceDistance);
       if (trackSkyLayer) {
         applyAerialPerspective(pixelCoordinate, false, secondaryHitDistance, volumeAttenuation,
-          secondaryWeight, vec4(0.0f), secondaryLayer);
+          secondaryWeight, vec4(0.0f), secondaryLayer, psrSurfaceDistance);
       }
     }
     applyAerialPerspective(pixelCoordinate, false, psrSurfaceDistance, psrSurfaceVolumeAttenuation,
@@ -1419,8 +1481,9 @@ vec4 compositeResult(
     storeInDebugView(pixelCoordinate, radianceOutput * backgroundAlpha + alphaBlendOutput - beforeAir + foregroundAirChange);
   }
 
-  // Add sky radiance
-  applySkyContribution(pixelCoordinate, primaryRayDirections, primaryMiss, radianceScale, volumeAttenuation, radianceOutput);
+  if (!cloudsOverRasterizedSky) {
+    applySkyContribution(pixelCoordinate, primaryRayDirections, primaryMiss, radianceScale, volumeAttenuation, radianceOutput);
+  }
 
   // Apply fog
   // NV-DXVK start: Classify sky independently of the reconstructed miss depth.

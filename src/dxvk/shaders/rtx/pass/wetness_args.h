@@ -34,9 +34,9 @@ struct WetnessArgs {
   float rippleSpawnPeriod = 1.5f;    // seconds between drops per cell
   float rippleRadius = 1.0f;         // ring expansion speed multiplier
 
-  float rippleVehicleGridScale = 4.25f;
-  float rippleVehicleSpawnPeriod = 3.0f;
-  float rippleVehicleRadius = 0.5f;
+  uint padVehicle0 = 0;
+  uint padVehicle1 = 0;
+  uint padVehicle2 = 0;
 
   float dropDensity = 1.3f;
   float dropSize = 3.0f;
@@ -52,11 +52,11 @@ struct WetnessArgs {
   float waterWaveScale = 1.0f;       // wave size multiplier (larger = bigger, sparser chop)
 
   uint noRainNodeCount = 0;
-  uint roadOnly = 0;
-  float rainEndRoughnessWeight = 0.0f;
-  float rainEndRoughness = 0.75f;
+  uint padNoRain0 = 0;
+  uint padNoRain1 = 0;
+  uint padNoRain2 = 0;
   uint respectNoRainZones = 0;
-  uint nonRoadRoughnessOnly = 0;
+  uint padNoRain3 = 0;
 
   uint enabled = 0;
 
@@ -117,21 +117,12 @@ namespace dxvk {
 struct WetnessOptions {
   friend class ImGUI;
 
-  RTX_OPTION("rtx.wetness", bool, enabled, false, "Master switch for the wetness/rain surface system. Off: no wet sheen, puddles, road ripples, vehicle droplets or streaks, and the rain-ending roughness override stops being applied. Weather and rain particles are unaffected.");
-  RTX_OPTION("rtx.wetness", bool, respectNoRainZones, false, "Disable wetness inside no-rain cullzones. DFF enable rules override this restriction; rain is still required.");
+  RTX_OPTION("rtx.wetness", bool, enabled, false, "Enable wet surface sheen, puddles, rain ripples, vehicle droplets and streaks.");
+  RTX_OPTION("rtx.wetness", bool, respectNoRainZones, false, "Keep wetness out of native no-rain cullzones.");
   RTX_OPTION_ARGS("rtx.wetness", float, noRainZoneFeatherMeters, 0.0f, "Horizontal meters over which wet ground and puddles return beyond no-rain zones. 0 keeps a hard edge.",
                   args.minValue = 0.0f, args.maxValue = 100.0f);
   RTX_OPTION_ARGS("rtx.wetness", float, noRainZoneCornerRadiusMeters, 0.0f, "Meters to expand the dry ground footprint of each no-rain zone, rounding its outer corners. 0 keeps the original dry footprint.",
                   args.minValue = 0.0f, args.maxValue = 100.0f);
-  RTX_OPTION("rtx.wetness", bool, nonRoadRoughnessOnly, false, "In road-only mode, allow rain-driven roughness on non-road world surfaces without puddles or ripples. Respects cullzones and DFF disable rules; DFF enable rules retain full wetness.");
-  RTX_OPTION("rtx.wetness", bool, roadOnly, false, "Restrict world wetness to road-flagged models. Vehicles are unaffected.");
-  RTX_OPTION("rtx.wetness", std::string, forceEnableDff, "", "DFF name substrings separated by semicolons. Overrides road and no-rain zone filtering; still requires rain.");
-  RTX_OPTION("rtx.wetness", std::string, forceDisableDff, "", "DFF name substrings separated by semicolons. Disables wetness; takes precedence over enable matches.");
-
-  RTX_OPTION("rtx.wetness", bool, rainEndRoughnessEnabled, false, "Blend GLOBAL opaque roughness toward rainEndRoughness while the weather goes from rainy to dry. Off by default: it overrides the authored roughness of every opaque surface and fights the wetness layer's own decay, so materials do not simply return to their normal roughness. Enable only if you want a uniform damp look while the world dries.");
-  RTX_OPTION("rtx.wetness", float, rainEndRoughness, 0.75f, "Absolute opaque roughness target while rain is ending.");
-  RTX_OPTION("rtx.wetness", float, rainEndTransitionSeconds, 15.0f, "Seconds to blend into and out of the rain-ending roughness override.");
-
   RTX_OPTION("rtx.wetness", float, puddleCellSize, 2.8f, "Ground unevenness cell size in meters. Larger cells form broader puddles.");
   RTX_OPTION("rtx.wetness", float, puddleCoverage, 0.7f, "Water level at full wetness, from 0 to 1. Higher values flood more of the ground unevenness.");
   RTX_OPTION("rtx.wetness", float, puddleMicroAmplitude, 0.03f, "Height amplitude of small ground unevenness in meters.");
@@ -148,7 +139,7 @@ struct WetnessOptions {
   RTX_OPTION("rtx.wetness", float, puddleRoughness, 0.035f, "Roughness of standing water, from 0 to 1.");
   RTX_OPTION("rtx.wetness", float, puddleOcclusion, 0.5f, "How strongly static overhead cover suppresses puddles, from 0 to 1.");
   RTX_OPTION("rtx.wetness", float, puddleDetailDistance, 400.0f, "Maximum puddle shading distance in meters.");
-  RTX_OPTION("rtx.wetness", bool, rainMapEnabled, false, "Measure static ground height, depressions, slope and rain cover around the camera. Puddles fade out at the map boundary. Requires ray queries each frame.");
+  RTX_OPTION("rtx.wetness", bool, rainMapEnabled, false, "Measure static ground height, depressions, slope and rain cover around the camera when the surface can be wet. Puddles fade out at the map boundary.");
   RTX_OPTION("rtx.wetness", uint32_t, rainMapResolution, 512, "Rain map texels per side, from 64 to 2048. Increasing resolution increases ray queries and memory use.");
   RTX_OPTION("rtx.wetness", float, rainMapExtent, 128.0f, "Side length of the rain map in meters. Larger extents cover more ground at lower spatial precision.");
   RTX_OPTION("rtx.wetness", float, rainMapTraceAbove, 100.0f, "Rain map trace height above the camera, in meters.");
@@ -162,10 +153,6 @@ struct WetnessOptions {
   RTX_OPTION("rtx.wetness", float, rippleGridScale, 8.5f, "Road ripple cells per world unit. Higher = more, smaller rings.");
   RTX_OPTION("rtx.wetness", float, rippleSpawnPeriod, 1.5f, "Seconds between raindrops per road cell. Higher = sparser.");
   RTX_OPTION("rtx.wetness", float, rippleRadius, 1.0f, "Road ripple ring expansion speed multiplier.");
-
-  RTX_OPTION("rtx.wetness", float, rippleVehicleGridScale, 4.25f, "Vehicle ripple cells per object unit.");
-  RTX_OPTION("rtx.wetness", float, rippleVehicleSpawnPeriod, 3.0f, "Seconds between raindrops per vehicle cell.");
-  RTX_OPTION("rtx.wetness", float, rippleVehicleRadius, 0.5f, "Vehicle ripple ring expansion speed multiplier.");
 
   RTX_OPTION("rtx.wetness", float, dropDensity, 1.3f, "Vehicle droplet density multiplier.");
   RTX_OPTION("rtx.wetness", float, dropSize, 3.0f, "Vehicle droplet size multiplier.");
@@ -183,12 +170,9 @@ struct WetnessOptions {
 public:
   static void fillShaderParams(WetnessArgs& args) {
     args.enabled = enabled();
-    args.roadOnly = roadOnly();
-    args.nonRoadRoughnessOnly = nonRoadRoughnessOnly();
     args.respectNoRainZones = respectNoRainZones();
     args.noRainZoneFeatherMeters = noRainZoneFeatherMeters();
     args.noRainZoneCornerRadiusMeters = noRainZoneCornerRadiusMeters();
-    args.rainEndRoughness = rainEndRoughness();
     args.puddleCellSize = puddleCellSize();
     args.puddleCoverage = puddleCoverage();
     args.puddleMicroAmplitude = puddleMicroAmplitude();
@@ -209,10 +193,6 @@ public:
     args.rippleGridScale = rippleGridScale();
     args.rippleSpawnPeriod = rippleSpawnPeriod();
     args.rippleRadius = rippleRadius();
-
-    args.rippleVehicleGridScale = rippleVehicleGridScale();
-    args.rippleVehicleSpawnPeriod = rippleVehicleSpawnPeriod();
-    args.rippleVehicleRadius = rippleVehicleRadius();
 
     args.dropDensity = dropDensity();
     args.dropSize = dropSize();

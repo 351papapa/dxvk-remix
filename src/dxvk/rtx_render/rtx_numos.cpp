@@ -4,8 +4,10 @@
 #include "rtx_numos.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <iterator>
 
 #include "numos/renderer.h"
@@ -14,6 +16,7 @@
 #include "rtx_context.h"
 #include "rtx_numos_gpu.h"
 #include "rtx_numos_haze_lights.h"
+#include "rtx_numos_rasterized_sky.h"
 #include "rtx_numos_settings.h"
 #include "rtx_numos_weather.h"
 #include "rtx_options.h"
@@ -36,6 +39,12 @@ namespace dxvk {
     numos::Vector3 toNumos(const Vector3& v) { return numos::Vector3(v.x, v.y, v.z); }
     Vector3 toRemix(const numos::Vector3& v) { return Vector3(v.x, v.y, v.z); }
 
+    bool wantsNumos() {
+      const auto mode = RtxOptions::skyMode();
+      return mode == SkyMode::Numos ||
+        (mode == SkyMode::SkyboxRasterization && NumosRasterizedSky::cloudsInRasterizedSky());
+    }
+
     // External view indices of NumosGpu.
     constexpr uint32_t kLinearViewZView = 0;
     constexpr uint32_t kBlueNoiseView = 1;
@@ -44,6 +53,26 @@ namespace dxvk {
     constexpr uint64_t kVcLighthouseLight = 0x56434c4947485448ull;
     constexpr float kVcLighthouseReachMeters = 450.0f;
     constexpr float kVcLighthouseScatteringPerKm = 1.0f;
+    constexpr uint64_t kVcClubSpotlightPrefix = 0x5643434c42000000ull;
+    struct ExternalLightRange {
+      uint16_t model;
+      uint8_t firstEffect, lastEffect;
+      float reachMeters;
+      float scatteringPerKm;
+    };
+
+    // RemixCoreVC assigns these handle ranges to lens-matched fixtures.
+    // Malibu's brighter room needs stronger scattering and a gentler distance taper.
+    constexpr ExternalLightRange kVcClubSpotlightRanges[] = {
+      {4726, 0, 23, 26.0f, 56.0f},
+      {4711, 0, 14, 20.0f, 32.0f},
+      {4711, 18, 26, 20.0f, 32.0f},
+    };
+
+    struct ClubSpotlight {
+      const RtLight* light;
+      const ExternalLightRange* range;
+    };
 
     static_assert(sizeof(Camera) == sizeof(numos::Camera), "Remix's Camera and NUMOS's copy of it differ");
     static_assert(sizeof(numos::Camera::viewToWorld) == 16 * sizeof(float), "NUMOS mat4 is not 16 floats");
@@ -94,6 +123,7 @@ namespace dxvk {
     bool cloudRenderHeldBack = false;
     bool secondaryLutHeldBack = false;
     bool lighthouseBeamAvailable = false;
+    bool cloudsOnly = false;
 
     explicit Impl(DxvkDevice* device) : gpu(device, env::getDllDirectory() + "/numos/spirv") { }
 
@@ -148,11 +178,11 @@ namespace dxvk {
   }
 
   bool RtxNumos::active() const {
-    return RtxOptions::skyMode() == SkyMode::Numos && m_impl->gpu.shadersValid();
+    return wantsNumos() && m_impl->gpu.shadersValid();
   }
 
   void RtxNumos::prewarmShaders() {
-    if (RtxOptions::skyMode() == SkyMode::Numos) {
+    if (wantsNumos()) {
       m_impl->gpu.prewarmShaders(cloudRenderPass(NumosSettings::resolved()));
     }
   }
@@ -261,6 +291,24 @@ namespace dxvk {
     const auto& lightManager = ctx.getSceneManager().getLightManager();
     const auto* lighthouse = m_impl->lighthouseBeamAvailable
       ? lightManager.findExternalLight(reinterpret_cast<remixapi_LightHandle>(kVcLighthouseLight)) : nullptr;
+    std::array<ClubSpotlight, 48> clubSpotlights;
+    auto clubSpotlightsEnd = clubSpotlights.begin();
+    const auto lightOrder = std::less<const RtLight*>{};
+    if (m_impl->lighthouseBeamAvailable) {
+      for (const auto& range : kVcClubSpotlightRanges) {
+        for (uint32_t effect = range.firstEffect; effect <= range.lastEffect; ++effect) {
+          const uint64_t handle = kVcClubSpotlightPrefix | (uint64_t(range.model) << 8) | effect;
+          const auto* spotlight = lightManager.findExternalLight(reinterpret_cast<remixapi_LightHandle>(handle));
+          if (spotlight != nullptr && spotlight->getType() == RtLightType::Sphere &&
+              spotlight->getSphereLight().getVolumetricRadianceScale() > 0.0f) {
+            *clubSpotlightsEnd++ = {spotlight, &range};
+          }
+        }
+      }
+      std::sort(clubSpotlights.begin(), clubSpotlightsEnd, [&](const ClubSpotlight& lhs, const ClubSpotlight& rhs) {
+        return lightOrder(lhs.light, rhs.light);
+      });
+    }
     m_impl->localLights.clear();
     for (const RtLight* light : lightManager.getLinearizedLights()) {
       if (light == nullptr || std::find(std::begin(m_impl->lights), std::end(m_impl->lights), light) != std::end(m_impl->lights)) {
@@ -312,10 +360,20 @@ namespace dxvk {
         continue;
       }
       const bool isLighthouseBeam = light == lighthouse && shaping != nullptr && shaping->getEnabled();
+      const auto clubSpotlight = shaping != nullptr && shaping->getEnabled()
+        ? std::lower_bound(clubSpotlights.begin(), clubSpotlightsEnd, light, [&](const ClubSpotlight& entry, const RtLight* target) {
+            return lightOrder(entry.light, target);
+          })
+        : clubSpotlightsEnd;
       if (isLighthouseBeam) {
         l.beamReach = NumosHazeLights::worldDistance(kVcLighthouseReachMeters, unitsPerMeter);
         l.beamScatteringFloor = kVcLighthouseScatteringPerKm;
         ONCE(Logger::info("[NUMOS] Vice City lighthouse spotlight entered finite beam rendering"));
+      } else if (clubSpotlight != clubSpotlightsEnd && clubSpotlight->light == light) {
+        l.beamReach = NumosHazeLights::worldDistance(clubSpotlight->range->reachMeters, unitsPerMeter);
+        // A negative floor requests additive scattering within the native volumetrics range.
+        l.beamScatteringFloor = -clubSpotlight->range->scatteringPerKm;
+        ONCE(Logger::info("[NUMOS] Vice City club spotlights entered finite beam rendering"));
       } else if (cameraRange > 0.0f) {
         const numos::Vector3 relative = l.position - cameraPosition;
         const float distance = std::hypot(relative.x, relative.y, relative.z);
@@ -371,12 +429,17 @@ namespace dxvk {
     }
 
     m_postDepthDone = false;
-    loadNightSky();
+    const bool cloudsOnly = RtxOptions::skyMode() == SkyMode::SkyboxRasterization;
+    if (!cloudsOnly) {
+      loadNightSky();
+    }
     // The user's settings with the weather presets blended over them (rtx_numos_weather.h). The weather
     // reaches NUMOS inside the settings, so FrameInputs::weather stays null.
-    numos::Settings settings = ctx.getCommonObjects()->metaNumosWeather().current();
+    const auto& weather = ctx.getCommonObjects()->metaNumosWeather();
+    numos::Settings settings = weather.current();
     holdBackUncompiledPasses(ctx, settings);
     m_impl->renderer.setSettings(settings);
+    m_impl->renderer.setWeatherBlending(weather.isBlending());
 
     Rc<DxvkContext> dxvkCtx = &ctx;
     const uint32_t deviceFrame = ctx.getDevice()->getCurrentFrameId();
@@ -390,7 +453,8 @@ namespace dxvk {
     numos::FrameInputs in;
     in.frameIndex = m_frameIndex;
     in.deltaSeconds = GlobalTime::get().deltaTime();
-    in.cameraCut = cameraManager.getLastCameraCutFrameId() + 1u >= deviceFrame;
+    in.cameraCut = !m_rendering || cloudsOnly != m_impl->cloudsOnly ||
+      cameraManager.getLastCameraCutFrameId() + 1u >= deviceFrame;
     if (in.cameraCut) {
       m_lastCameraCutFrame = m_frameIndex;
     }
@@ -444,6 +508,8 @@ namespace dxvk {
     in.opaqueTlas = m_impl->gpu.setExternalAccel(resources.getTLAS(Tlas::Opaque).accelStructure);
     in.blueNoise = m_impl->gpu.setExternalView(kBlueNoiseView, resources.getBlueNoiseTexture(dxvkCtx));
 
+    // NUMOS suppresses aerial perspective with a dome-light override. The rasterized
+    // game sky can still use NUMOS haze with its own background and lighting.
     in.hostSkyOverride = scene.getLightManager().getDomeLightArgs().active;
     m_impl->setLighthouseBeamAvailable(!in.hostSkyOverride && settings.aerialPerspective &&
       settings.aerialPerspectiveLocalLights && settings.aerialPerspectiveLocalLightMaxCount > 0 &&
@@ -453,7 +519,7 @@ namespace dxvk {
     in.localLightCount = uint32_t(m_impl->localLights.size());
     m_hostSkyOverride = in.hostSkyOverride;
     in.volumetricsHandoffWorldUnits = RtxGlobalVolumetrics::enable()
-      ? ctx.getCommonObjects()->metaNumosWeather().volumetricState(RtxGlobalVolumetrics::baseWeatherState()).froxelMaxDistanceMeters * RtxOptions::getMeterToWorldUnitScale() : 0.0f;
+      ? weather.volumetricState(RtxGlobalVolumetrics::baseWeatherState()).froxelMaxDistanceMeters * RtxOptions::getMeterToWorldUnitScale() : 0.0f;
     in.hostLocalLightInjection = false;
     in.debugViewActive = ctx.getCommonObjects()->metaDebugView().getDebugViewIndex() != DEBUG_VIEW_DISABLED;
     in.weather = nullptr;
@@ -465,14 +531,20 @@ namespace dxvk {
     // A partial write (the buffer has a tail pad): DXVK updates it in place in the command stream,
     // ordered before this frame's readers, instead of renaming it under bindings already taken.
     ctx.writeToBuffer(m_argsBuffer, 0, sizeof(numos::AtmosphereArgs), &out.args);
-    syncLights(ctx, out);
+    if (cloudsOnly) {
+      dropLights();
+    } else {
+      syncLights(ctx, out);
+    }
 
     // NUMOS's radiance carries its own pre-exposure R; the renderer's is P (rtx_pre_exposure.h).
     const float radianceScale = out.radianceScale > 0.0f ? out.radianceScale : 1.0f;
     constants.skyRadianceUnscale = PreExposure::get() / radianceScale;
+    constants.skyMode = cloudsOnly ? NumosRasterizedSky::kCloudsOnly : NumosRasterizedSky::kFullSky;
     constants.skyArgsProbe = argsProbe() ? (out.args.cloudRenderFrameIdx | 0x80000000u) : 0u;
+    m_impl->cloudsOnly = cloudsOnly;
     m_rendering = true;
-    LightBvh::setSkyProviderRendering(true);
+    LightBvh::setSkyProviderRendering(!cloudsOnly);
   }
 
   void RtxNumos::dropLights() {
@@ -577,7 +649,10 @@ namespace dxvk {
                                         float& skyRadianceScale, uint32_t& skyHostSkyOverride,
                                         uint32_t& skyCloudsValid) {
     const numos::FrameOutputs* o = outputs();
-    skyProviderActive = o ? 1u : 0u;
+    skyProviderActive = 0u;
+    if (o) {
+      skyProviderActive = m_impl->cloudsOnly ? NumosRasterizedSky::kCloudsOnly : NumosRasterizedSky::kFullSky;
+    }
     skyWorldUnitsPerKm = o ? o->args.worldUnitsPerKm : 1000.0f * RtxOptions::getMeterToWorldUnitScale();
     // The composite takes the pre-exposed (x P) image into NUMOS's scale (x R) and back.
     skyRadianceScale = (o && o->radianceScale > 0.0f ? o->radianceScale : 1.0f) * PreExposure::inverse();

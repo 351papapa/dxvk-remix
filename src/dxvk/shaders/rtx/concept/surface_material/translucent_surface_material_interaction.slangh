@@ -244,15 +244,9 @@ TranslucentSurfaceMaterialInteraction translucentSurfaceMaterialInteractionCreat
 #ifdef ENABLE_SURFACE_WETNESS
   if (surface.wetnessTag && cb.wetnessArgs.enabled) {
     const uint wetnessTag = surface.wetnessTag;
-    const bool roughnessOnly = cb.wetnessArgs.nonRoadRoughnessOnly != 0u &&
-      cb.wetnessArgs.roadOnly != 0u && (wetnessTag >> 24) == 2u && (wetnessTag & 0x500u) == 0u;
-    const bool wetnessAllowed = (wetnessTag & 0x800u) == 0u &&
-      ((wetnessTag >> 24) != 2u || cb.wetnessArgs.roadOnly == 0u || (wetnessTag & 0x500u) != 0u || roughnessOnly);
-    const bool bypassZones = (wetnessTag & 0x400u) != 0u || cb.wetnessArgs.respectNoRainZones == 0u;
-    const float wetStrength = wetnessAllowed
-      ? resolveWeatherWetness(wetnessTag, cb.wetnessArgs)
-        * (bypassZones ? 1.0f : wetnessExposure(surfaceInteraction.position)) : 0.0f;
     const uint wetClass = (wetnessTag >> 24) & 0xFFu;
+    const float zoneExposure = cb.wetnessArgs.respectNoRainZones != 0u ? wetnessExposure(surfaceInteraction.position) : 1.0f;
+    const float wetStrength = resolveWeatherWetness(wetnessTag, cb.wetnessArgs) * zoneExposure;
     if (wetStrength > 0.0f && wetClass == 1u) {
 
       const vec3 right = surface.objectToWorld[0].xyz;

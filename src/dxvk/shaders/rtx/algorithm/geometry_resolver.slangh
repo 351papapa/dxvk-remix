@@ -1955,13 +1955,13 @@ void updateNrcOnGBufferHitTrainingAndQueryPaths(
 #endif
 }
 
-// Stores the camera-to-surface distance of a PSR surface (water, glass) for the composite's aerial perspective.
+// Stores the camera-to-surface distance of a PSR surface (water, glass) for cloud and aerial perspective composition.
 // Once PSR replaces the primary surface, every G-buffer distance describes the replaced path.
 // The composite otherwise ignores AtmosphereForeground on PSR pixels (see separateForeground),
 // so its w can carry this distance there.
 void geometryResolverStorePsrAerialSurfaceDistance(uvec2 pixelCoordinate, float surfaceHitDistance)
 {
-  if (!skyProviderActive())
+  if (!skyProviderTracksCloudDepth())
   {
     return;
   }
@@ -2228,7 +2228,7 @@ void geometryResolverVertex(
 
   // Note: Emissive radiance handled first so objects with opacity do not attenuate themselves.
   geometryResolverState.radiance += emissiveRadiance * geometryResolverState.attenuation;
-  if (cb.skyMode == 1) {
+  if (skyProviderTracksCloudDepth()) {
     vec4 foreground = AtmosphereForeground[geometryResolverState.pixelCoordinate];
     foreground.rgb = geometryResolverState.radiance;
     if (nearestContributorDistance < floatMax) {
@@ -2957,6 +2957,7 @@ void geometryPSRResolverVertex(
     {
       skyRadiance = cb.skyBrightness * SkyProbe.SampleLevel(ray.direction, 0);
     }
+    skyRadiance = skyProviderCompositeCloudDome(ray.direction, skyRadiance);
 #ifndef RESOLVER_USE_VOLUMETRIC_ATTENUATION
     skyRadiance *= evalResolvedVolumeAttenuation(true, 0.0f, ray.origin, ray.direction);
 #endif
@@ -3803,21 +3804,30 @@ void geometryResolverDeferredUnorderedParticles(ivec2 pixelCoordinate, bool isMi
     SharedBiasCurrentColorMask[pixelCoordinate] = 1.0f;
   }
 
-  // The atmosphere foreground that geometryResolverVertex keeps in sky mode 1 gets the same transform on its radiance,
-  // the nearest particle as a contributor depth, and the hit depth when particles touched a hit pixel.
-  if (cb.skyMode == 1)
+  // Propagate the deferred particles' radiance and nearest contributor depth to the sky composite.
+  if (skyProviderTracksCloudDepth())
   {
     vec4 foreground = AtmosphereForeground[pixelCoordinate];
     foreground.rgb = emissiveRadiance + radianceAttenuation * foreground.rgb;
-    if (nearestContributorDistance < floatMax)
+    const bool inlinePsrSurface = cb.skyMode == kRasterizedSkyWithNumosClouds && !push.usePSRPrepare && !isMiss &&
+      geometryFlagsReadFromGBuffer(pixelCoordinate, SharedFlags).performedAnyPSR();
+    if (inlinePsrSurface)
     {
-      const float depthKm = max(skyProviderWorldToKm(nearestContributorDistance), 1e-5f);
-      foreground.w = foreground.w > 0.0f ? min(foreground.w, depthKm) : depthKm;
+      // W must still refer to the surface where the reflected and transmitted paths begin.
+      foreground.w = max(skyProviderWorldToKm(primaryHitDistance), 1e-5f);
     }
-    if (!isMiss)
+    else
     {
-      const float depthKm = max(skyProviderWorldToKm(primaryHitDistance), 1e-5f);
-      foreground.w = foreground.w > 0.0f ? min(foreground.w, depthKm) : depthKm;
+      if (nearestContributorDistance < floatMax)
+      {
+        const float depthKm = max(skyProviderWorldToKm(nearestContributorDistance), 1e-5f);
+        foreground.w = foreground.w > 0.0f ? min(foreground.w, depthKm) : depthKm;
+      }
+      if (!isMiss)
+      {
+        const float depthKm = max(skyProviderWorldToKm(primaryHitDistance), 1e-5f);
+        foreground.w = foreground.w > 0.0f ? min(foreground.w, depthKm) : depthKm;
+      }
     }
     AtmosphereForeground[pixelCoordinate] = foreground;
   }

@@ -714,10 +714,11 @@ namespace dxvk {
 
         void requestRelease(uint64_t handle, Object& object, ReleaseReason reason, uint32_t frame) {
           if (!object.releasing) {
-            if (reason != ReleaseReason::Reset && totals.flickerProbeLogs < 5000) {
+            if (Logger::logLevel() <= LogLevel::Debug && reason != ReleaseReason::Reset &&
+                totals.flickerProbeLogs < 5000) {
               const uint32_t missingFrames =
                 frame > object.frameLastSeen ? frame - object.frameLastSeen : 0;
-              Logger::info(str::format(
+              Logger::debug(str::format(
                 "[FlickerProbe] release frame=", frame,
                 " reason=", uint32_t(reason),
                 " missing=", missingFrames,
@@ -1424,8 +1425,9 @@ namespace dxvk {
               continue;
             }
             Object& object = found->second;
-            if (frame > object.frameLastSeen + 1 && totals.flickerProbeLogs < 5000) {
-              Logger::info(str::format(
+            if (Logger::logLevel() <= LogLevel::Debug && frame > object.frameLastSeen + 1 &&
+                totals.flickerProbeLogs < 5000) {
+              Logger::debug(str::format(
                 "[FlickerProbe] redraw frame=", frame,
                 " missing=", frame - object.frameLastSeen,
                 " lastSeen=", object.frameLastSeen,

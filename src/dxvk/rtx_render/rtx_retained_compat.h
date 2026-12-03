@@ -35,7 +35,7 @@ public:
   void destroyMesh(remixapi_MeshHandle mesh);
   void invalidateAsset(uint64_t asset);
   // Called before scene upload as well as at commit, including changes made after a host commit.
-  void refreshBatches(const Rc<DxvkContext>& ctx, bool wetnessRulesChanged = false);
+  void refreshBatches(const Rc<DxvkContext>& ctx);
   remixapi_RetainedStatus status() const { return m_status; }
   bool hasLegacy(const ExternalDrawState& state) const;
 
@@ -78,7 +78,7 @@ private:
   retained_compat::WorldBatchUpdateState m_worldUpdates;
   retained_compat::WorldBatchAdmissionState m_worldAdmission;
   enum class WorldReason : size_t { NewCandidate, Remove, FirstMove, Description, ChildBuild,
-    AssetGlobal, AssetIndexed, Texture, SceneClear, Options, Wetness, Identity, QueueFailure, Count };
+    AssetGlobal, AssetIndexed, Texture, SceneClear, Options, Identity, QueueFailure, Count };
   std::array<uint64_t, size_t(WorldReason::Count)> m_worldReasons {};
   std::unordered_map<uint64_t, uint64_t> m_worldDetach;
   std::unordered_set<uint64_t> m_publishedRefresh;

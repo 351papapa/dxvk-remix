@@ -23,6 +23,7 @@
 #include "rtx_bloom.h"
 #include "rtx_camera.h"
 #include "rtx_numos.h"
+#include "rtx_options.h"
 #include "rtx_scene_manager.h"
 #include "rtx_water.h"
 #include <numos/renderer.h>
@@ -85,7 +86,7 @@ namespace dxvk {
       if (!std::isfinite(gain) || gain <= 0.0f)
         return false;
 
-      const auto* sky = common->metaNumos().outputs();
+      const auto* sky = RtxOptions::skyMode() == SkyMode::Numos ? common->metaNumos().outputs() : nullptr;
       if (!sky || !sky->args.isZUp)
         return false;
 

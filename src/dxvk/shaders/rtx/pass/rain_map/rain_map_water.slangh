@@ -12,17 +12,9 @@ bool rainMapWaterBoundary(Surface surface) {
   return surface.isAnimatedWater && !surface.isParticle && !surface.isDecal;
 }
 
-// The nearest solid boundary blocks water above another room or a raised pool.
 // Both TLAS inputs and surface metadata must describe the same completed scene.
-bool rainMapWaterAbove(float3 position, float maxDistance, out float waterHeight) {
-  waterHeight = 0.0f;
-  const float units = max(cb.metersToWorldUnitScale, 0.0001f);
-  const float epsilon = 0.001f * units;
-  RayDesc ray;
-  ray.Origin = position;
-  ray.Direction = cb.isZUp ? float3(0.0f, 0.0f, 1.0f) : float3(0.0f, 1.0f, 0.0f);
-  ray.TMin = epsilon;
-  ray.TMax = max(maxDistance, 2.0f * epsilon);
+bool traceWaterOrSolidBoundary(RayDesc ray, out uint surfaceIndex, out float distance) {
+  surfaceIndex = SURFACE_INDEX_INVALID;
   const uint flags = RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES;
   RayQuery<0> query;
   query.TraceRayInline(topLevelAS, flags, OBJECT_MASK_OPAQUE | OBJECT_MASK_TRANSLUCENT | OBJECT_MASK_ALPHA_BLEND, ray);
@@ -39,10 +31,8 @@ bool rainMapWaterAbove(float3 position, float maxDistance, out float waterHeight
     }
   }
 
-  bool waterFound = false;
   if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
-    const uint id = (query.CommittedInstanceID() & CUSTOM_INDEX_SURFACE_MASK) + query.CommittedGeometryIndex();
-    waterFound = rainMapWaterBoundary(surfaces[nonuniformEXT(id)]);
+    surfaceIndex = (query.CommittedInstanceID() & CUSTOM_INDEX_SURFACE_MASK) + query.CommittedGeometryIndex();
     ray.TMax = query.CommittedRayT();
   }
 
@@ -64,14 +54,31 @@ bool rainMapWaterAbove(float3 position, float maxDistance, out float waterHeight
       }
     }
     if (unorderedQuery.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
-      const uint id = (unorderedQuery.CommittedInstanceID() & CUSTOM_INDEX_SURFACE_MASK)
+      surfaceIndex = (unorderedQuery.CommittedInstanceID() & CUSTOM_INDEX_SURFACE_MASK)
         + unorderedQuery.CommittedGeometryIndex();
-      waterFound = rainMapWaterBoundary(surfaces[nonuniformEXT(id)]);
       ray.TMax = unorderedQuery.CommittedRayT();
     }
   }
-  if (waterFound) {
-    waterHeight = (cb.isZUp ? position.z : position.y) + ray.TMax;
+  distance = ray.TMax;
+  return surfaceIndex != SURFACE_INDEX_INVALID;
+}
+
+// The nearest solid boundary blocks water above another room or a raised pool.
+bool rainMapWaterAbove(float3 position, float maxDistance, out float waterHeight) {
+  waterHeight = 0.0f;
+  const float units = max(cb.metersToWorldUnitScale, 0.0001f);
+  const float epsilon = 0.001f * units;
+  RayDesc ray;
+  ray.Origin = position;
+  ray.Direction = cb.isZUp ? float3(0.0f, 0.0f, 1.0f) : float3(0.0f, 1.0f, 0.0f);
+  ray.TMin = epsilon;
+  ray.TMax = max(maxDistance, 2.0f * epsilon);
+  uint surfaceIndex;
+  float distance;
+  if (!traceWaterOrSolidBoundary(ray, surfaceIndex, distance) ||
+      !rainMapWaterBoundary(surfaces[nonuniformEXT(surfaceIndex)])) {
+    return false;
   }
-  return waterFound;
+  waterHeight = (cb.isZUp ? position.z : position.y) + distance;
+  return true;
 }

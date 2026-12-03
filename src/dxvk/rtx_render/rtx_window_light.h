@@ -8,7 +8,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <vector>
 
 #include "rtx/pass/window_light_args.h"
@@ -26,12 +25,12 @@ public:
     return true;
   }
 
-  bool matchesTextureName(const std::string* name) const {
-    return name != nullptr && matches(m_textureRules, std::string_view(*name));
+  bool matchesTextureName(std::string_view name) const {
+    return matches(m_textureRules, name);
   }
 
   bool matchesTextureName(const char* name) const {
-    return name != nullptr && matches(m_textureRules, std::string_view(name));
+    return name != nullptr && matchesTextureName(std::string_view(name));
   }
 
   size_t textureRuleCount() const { return m_textureRules.size(); }
@@ -79,6 +78,48 @@ private:
   std::vector<std::string> m_textureRules;
 };
 
+  // Values are stored in the two-bit window class field of the GPU surface.
+  enum class WindowLightClass : uint8_t {
+    None = 0,
+    Islands = 1,
+    StreetLamp = 2,
+    UvGrid = 3,
+  };
+
+  class WindowLightTextureRules {
+  public:
+    bool configure(const std::string& windows, const std::string& lamps,
+                   const std::string& uvGrid, bool streetLampsEnabled) {
+      const bool windowsChanged = m_windows.configure(windows);
+      const bool lampsChanged = m_lamps.configure(lamps);
+      const bool gridChanged = m_uvGrid.configure(uvGrid);
+      const bool lampToggleChanged = m_streetLampsEnabled != streetLampsEnabled;
+      m_streetLampsEnabled = streetLampsEnabled;
+      return windowsChanged || lampsChanged || gridChanged || lampToggleChanged;
+    }
+
+    WindowLightClass classify(std::string_view name) const {
+      if (m_streetLampsEnabled && m_lamps.matchesTextureName(name)) {
+        return WindowLightClass::StreetLamp;
+      }
+      if (m_uvGrid.matchesTextureName(name)) {
+        return WindowLightClass::UvGrid;
+      }
+      return m_windows.matchesTextureName(name) ? WindowLightClass::Islands : WindowLightClass::None;
+    }
+
+    static WindowLightClass combine(WindowLightClass original, WindowLightClass replacement) {
+      if (original == WindowLightClass::StreetLamp || replacement == WindowLightClass::StreetLamp) {
+        return WindowLightClass::StreetLamp;
+      }
+      return std::max(original, replacement);
+    }
+
+  private:
+    WindowLightRules m_windows, m_lamps, m_uvGrid;
+    bool m_streetLampsEnabled = false;
+  };
+
   struct WindowLightGameInputs {
     std::optional<float> hour;
     std::optional<uint32_t> day;
@@ -88,7 +129,7 @@ private:
   class WindowLightClock {
   public:
     void update(WindowLightArgs& args, const WindowLightGameInputs& input,
-                float ratio, float startHour, float endHour, uint32_t manualSeed) {
+                float ratio, float startHour, float endHour, uint32_t manualSeed, bool synchronizeWindows = false) {
       if (input.hour.has_value() && std::isfinite(*input.hour)) {
         m_hour = wrapHour(*input.hour);
       }
@@ -113,7 +154,31 @@ private:
           --nightDay;
         }
       }
+
+      const bool wrappedNight = m_hour.has_value() && night && end < start;
+      const bool afterMidnight = wrappedNight && *m_hour < end;
+      if (wrappedNight && m_day.has_value()) {
+        const bool newNight = !m_wasWrappedNight || (m_wasAfterMidnight && !afterMidnight);
+        // Keep the night ordinal while separate clock and date updates catch up.
+        if (newNight || !m_nightOrdinal.has_value()) {
+          if (m_nightOrdinal.has_value()) {
+            const uint32_t forwardDays = nightDay - *m_nightOrdinal;
+            if (!forwardDays || forwardDays >= 0x80000000u) {
+              // A scripted clock may start the next evening without advancing the date.
+              nightDay = *m_nightOrdinal + 1u;
+            }
+          }
+          m_nightOrdinal = nightDay;
+        }
+        nightDay = *m_nightOrdinal;
+      }
+      m_wasWrappedNight = wrappedNight;
+      m_wasAfterMidnight = afterMidnight;
+
       args.streetLampOn = night || m_badWeather;
+      if (synchronizeWindows) {
+        args.litRatio = night ? 1.0f : 0.0f;
+      }
       args.nightSeed = manualSeed ^ (m_day.has_value() ? daySeed(nightDay) : 0u);
     }
 
@@ -133,50 +198,19 @@ private:
     }
     std::optional<float> m_hour;
     std::optional<uint32_t> m_day;
+    std::optional<uint32_t> m_nightOrdinal;
     bool m_badWeather = false;
+    bool m_wasWrappedNight = false;
+    bool m_wasAfterMidnight = false;
   };
 
   class WindowLightState {
   public:
-    void beginFrame() {
-      m_windows.configure(WindowLightOptions::textureNames());
-      m_lamps.configure(WindowLightOptions::streetLampTextureNames());
-      m_matches.clear();
-    }
-    uint8_t classify(uint64_t originalHash, uint32_t materialIndex,
-                     const std::string* originalName, const char* replacementName) {
-      const Key key { originalHash, materialIndex };
-      const auto cached = m_matches.find(key);
-      if (cached != m_matches.end()) {
-        return cached->second;
-      }
-      uint8_t classification = 0;
-      if (WindowLightOptions::streetLampsEnabled()
-          && (m_lamps.matchesTextureName(originalName) || m_lamps.matchesTextureName(replacementName))) {
-        classification = 2;
-      } else if (m_windows.matchesTextureName(originalName) || m_windows.matchesTextureName(replacementName)) {
-        classification = 1;
-      }
-      m_matches.emplace(key, classification);
-      return classification;
-    }
+    RTX_OPTION("rtx.windowLight", bool, syncWithStreetLamps, false, "Switch matching windows together using the configured night hours.");
+
     void fillShaderParams(WindowLightArgs& args);
 
   private:
-    struct Key {
-      uint64_t originalHash;
-      uint32_t materialIndex;
-      bool operator==(const Key& other) const {
-        return originalHash == other.originalHash && materialIndex == other.materialIndex;
-      }
-    };
-    struct KeyHash {
-      size_t operator()(const Key& key) const {
-        return size_t(key.originalHash ^ (uint64_t(key.materialIndex) * 0x9E3779B185EBCA87ull));
-      }
-    };
-    WindowLightRules m_windows, m_lamps;
     WindowLightClock m_clock;
-    std::unordered_map<Key, uint8_t, KeyHash> m_matches;
   };
 }

@@ -80,6 +80,7 @@ struct SurfaceMaterialInputs {
   bool raytracedRenderTarget = false;
   bool hairCards = false;
   bool animatedWater = false;
+  bool useAuthoredWaterTransmittance = false;
 
   static SurfaceMaterialInputs of(const SceneDraw& drawCall) {
     SurfaceMaterialInputs inputs;
@@ -90,6 +91,7 @@ struct SurfaceMaterialInputs {
     inputs.raytracedRenderTarget = drawCall.isUsingRaytracedRenderTarget;
     inputs.hairCards = drawCall.testCategoryFlags(InstanceCategories::HairCards);
     inputs.animatedWater = drawCall.testCategoryFlags(InstanceCategories::AnimatedWater);
+    inputs.useAuthoredWaterTransmittance = drawCall.useAuthoredWaterTransmittance && !drawCall.isOceanWater();
     return inputs;
   }
 };
@@ -214,7 +216,7 @@ namespace fork_hooks {
 // directly for "SceneObject"'s - which are "unique meshes/geometry", which map 1-to-1 with
 // BLAS entries in raytracing terminology.
 class SceneManager : public CommonDeviceObject, public ResourceCache {
-  WetnessDffRules m_wetnessDffRules;
+  OriginalTextureNames m_originalTextureNames;
   std::unique_ptr<GrassSystem> m_grass;
   WindowLightState m_windowLights;
   bool m_windowLightsWereEnabled = false;
@@ -341,8 +343,7 @@ public:
   Rc<DxvkBuffer> getSurfaceMaterialExtensionBuffer() { return m_surfaceMaterialExtensionBuffer; }
   Rc<DxvkBuffer> getVolumeMaterialBuffer() { return m_volumeMaterialBuffer; }
   GrassSystem& getGrass() { return *m_grass; }
-  const std::string* getOriginalTextureName(uint64_t hash) const { return m_wetnessDffRules.originalTextureName(hash); }
-  WetnessDffRules::Rule getWetnessMeshRule(uint64_t hash) const { return m_wetnessDffRules.rule(hash); }
+  const std::string* getOriginalTextureName(uint64_t hash) const { return m_originalTextureNames.originalTextureName(hash); }
   bool submitGrass(const Rc<DxvkContext>& ctx, const std::shared_ptr<const ReplacementBucket>& asset, uint64_t identity, const Matrix4& transform);
   void retireGrass();
   WindowLightState& getWindowLights() { return m_windowLights; }
@@ -591,6 +592,7 @@ private:
     bool raytracedRenderTarget = false;
     bool hairCards = false;
     bool overrideWater = false;
+    bool useAuthoredWaterTransmittance = false;
     uint64_t liveKey = 0;
   };
   struct LiveMaterialSlot {
@@ -979,6 +981,7 @@ private:
   // lane. The first runs once per draw (samplers, camera matrices, host instancing list); the second once per submesh
   // and returns the material to render it with. keepAlive owns a USD replacement material while the caller uses it.
   void prepareExternalDrawCall(ExternalDrawState& state);
+  bool hasSingleExternalMaterial(const ExternalDrawState& state, const std::vector<RasterGeometry>& submeshes) const;
   // The description's submeshes: its inline mesh (frontends), else the API mesh registered under state.mesh.
   std::shared_ptr<const std::vector<RasterGeometry>> externalSubmeshes(const ExternalDrawState& state) const;
   const MaterialData& prepareExternalSubmeshDrawCall(ExternalDrawState& state,

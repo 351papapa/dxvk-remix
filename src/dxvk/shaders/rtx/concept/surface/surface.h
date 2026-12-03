@@ -564,6 +564,8 @@ struct SurfaceInteraction : MinimalSurfaceInteraction
 
   vec3 motion = 0..xxx;
   vec2 textureCoordinates = 0..xx;
+  // Computed from the authored UV0 hit before texture transforms or displacement.
+  bool windowUvGridDark = false;
   vec2 textureGradientX = 0..xx;
   vec2 textureGradientY = 0..xx;
   // The second texture coordinate set and its gradients. They are set only where surfaceHasTextureCoordinates1 holds.

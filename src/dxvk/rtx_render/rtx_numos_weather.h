@@ -118,6 +118,9 @@ namespace dxvk {
     // (and any held seed weather) applied and blended over `base`.
     const numos::Settings& update(const numos::Settings& base, float deltaSeconds);
 
+    // Continuous blending includes the frame that reaches the final weather.
+    bool isBlending() const;
+
     // The weather fields of what update() last returned (for seeds).
     const numos::WeatherSnapshot* currentSnapshot() const;
     WaterWeatherState waterState() const;

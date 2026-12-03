@@ -16,6 +16,7 @@ struct RaytraceArgs;
 namespace dxvk {
 class RtCamera;
 class SceneManager;
+class LocalWaterCamera;
 struct WaterLightSurface {
   bool valid = false;
   float height = 0.0f;
@@ -23,7 +24,7 @@ struct WaterLightSurface {
 
 class WaterSystem : public CommonDeviceObject {
 public:
-  explicit WaterSystem(DxvkDevice* device) : CommonDeviceObject(device) { }
+  explicit WaterSystem(DxvkDevice* device);
   ~WaterSystem();
   void publishControls(const RtCamera& camera);
   void prepareCaustics(RtxContext* ctx, const Resources::RaytracingOutput& output);
@@ -37,8 +38,10 @@ public:
   void compositeFoam(RtxContext* ctx, const Resources::RaytracingOutput& output);
   void fillShoreWetnessArgs(WetnessArgs& args);
   void bindShoreWetnessResources(RtxContext* ctx);
-  static WaterOpticalProperties opticalProperties();
+  static WaterOpticalProperties opticalProperties(const Vector3* transmittance = nullptr);
   static void fillShoreProbeArgs(RaytraceArgs& args);
+  float selectLocalCameraWater(const RtCamera& camera, bool available);
+  void dispatchLocalCameraProbe(RtxContext& ctx, const Resources::RaytracingOutput& output);
   void updateCameraMedium(const SceneManager& scene);
   const WaterMediumState& cameraMedium() const { return m_cameraMedium; }
   const WaterLightSurface& cameraLightSurface() const { return m_cameraLightSurface; }
@@ -71,6 +74,8 @@ public:
   RTX_OPTION("rtx.water", float, localFlowDrag, .35f, "Local wake velocity damping per second.");
 
   RTX_OPTION_FLAG("rtx.water", bool, overrideMaterial, false, RtxOptionFlags::InvalidatesDrawcallTranslation, "Apply water color, distance and non-thin-walled shading to translucent AnimatedWater surfaces.");
+  RTX_OPTION_FLAG("rtx.water", fast_unordered_set, singleMaterialLegacyMeshes, {}, RtxOptionFlags::InvalidatesDrawcallTranslation,
+    "Legacy mesh draw hashes verified from a complete source model with one material. An unknown legacy model keeps the default water optics.");
   RTX_OPTION_FLAG("rtx.water", Vector3, transmittanceColor, Vector3(0.51138175f, 0.8944833f, 0.98841697f), RtxOptionFlags::InvalidatesDrawcallTranslation, "Baseline linear RGB water transmittance at the authored measurement distance. Added particles contribute neutral extinction; the resulting total extinction is shared by the surface, caustics and underwater volume.");
   RTX_OPTION_FLAG("rtx.water", float, transmittanceDistance, 7.5f, RtxOptionFlags::InvalidatesDrawcallTranslation, "Water transmittance measurement distance in game world units.");
   RTX_OPTION_FLAG("rtx.water", float, particleExtinctionPerMeter, 0.0f, RtxOptionFlags::InvalidatesDrawcallTranslation, "Added neutral suspended-particle extinction per meter, 0 to 1. Zero preserves authored water transmittance. Increases the same total extinction for water materials, caustics and underwater lighting; respects scene scale.");
@@ -150,6 +155,7 @@ private:
   Rc<DxvkImageView> m_volumeCausticPattern;
   uint64_t m_volumeCausticSourceCookie = 0;
   Rc<DxvkBuffer> m_volumeCausticSurface;
+  std::unique_ptr<LocalWaterCamera> m_localCamera;
   WaterMediumState m_cameraMedium;
   WaterLightSurface m_cameraLightSurface;
   void prepareCausticTexture(RtxContext* ctx);

@@ -92,18 +92,17 @@ namespace {
   class WindowTextureClassCache {
   public:
     void configure() {
-      const bool windowsChanged = m_windows.configure(dxvk::WindowLightOptions::textureNames());
-      const bool lampsChanged = m_lamps.configure(dxvk::WindowLightOptions::streetLampTextureNames());
-      const bool streetLampsEnabled = dxvk::WindowLightOptions::streetLampsEnabled();
-      if (windowsChanged || lampsChanged || streetLampsEnabled != m_streetLampsEnabled) {
+      if (m_rules.configure(dxvk::WindowLightOptions::textureNames(),
+                            dxvk::WindowLightOptions::streetLampTextureNames(),
+                            dxvk::WindowLightOptions::uvGridTextureNames(),
+                            dxvk::WindowLightOptions::streetLampsEnabled())) {
         clear();
       }
-      m_streetLampsEnabled = streetLampsEnabled;
     }
 
-    uint8_t classify(std::string_view name) {
+    dxvk::WindowLightClass classify(std::string_view name) {
       if (name.empty()) {
-        return 0;
+        return dxvk::WindowLightClass::None;
       }
       if (const auto cached = m_classes.find(name); cached != m_classes.end()) {
         return cached->second;
@@ -113,12 +112,7 @@ namespace {
         clear();
       }
       const auto& key = m_names.emplace_back(name);
-      uint8_t classification = 0;
-      if (m_streetLampsEnabled && m_lamps.matchesTextureName(&key)) {
-        classification = 2;
-      } else if (m_windows.matchesTextureName(&key)) {
-        classification = 1;
-      }
+      const auto classification = m_rules.classify(key);
       m_classes.emplace(key, classification);
       return classification;
     }
@@ -129,11 +123,10 @@ namespace {
       m_names.clear();
     }
 
-    dxvk::WindowLightRules m_windows, m_lamps;
+    dxvk::WindowLightTextureRules m_rules;
     // Deque growth preserves the strings referenced by the map.
     std::deque<std::string> m_names;
-    std::unordered_map<std::string_view, uint8_t> m_classes;
-    bool m_streetLampsEnabled = false;
+    std::unordered_map<std::string_view, dxvk::WindowLightClass> m_classes;
   };
 } // namespace
 
@@ -1148,6 +1141,7 @@ namespace dxvk {
 
 
     const XXH64_hash_t activeReplacementHash = input.getHash(RtxOptions::geometryAssetHashRule());
+    XXH64_hash_t matchedMeshHash = activeReplacementHash;
     
     // Track this mesh hash for mesh hash checking
     trackMeshHash(activeReplacementHash);
@@ -1160,6 +1154,9 @@ namespace dxvk {
         const XXH64_hash_t legacyHash = input.getHashLegacy(rules::LegacyAssetHash0);
         trackMeshHash(legacyHash);
         pReplacements = m_pReplacer->getReplacementsForMesh(legacyHash);
+        if (pReplacements) {
+          matchedMeshHash = legacyHash;
+        }
         if (RtxOptions::logLegacyHashReplacementMatches() && pReplacements && uniqueHashes.find(legacyHash) == uniqueHashes.end()) {
           uniqueHashes.insert(legacyHash);
           Logger::info(str::format("[Legacy-Hash-Replacement] Found a mesh referenced from legacyHash0: ", std::hex, legacyHash, ", new hash: ", std::hex, activeReplacementHash));
@@ -1172,6 +1169,9 @@ namespace dxvk {
         const XXH64_hash_t legacyHash = input.getHashLegacy(rules::LegacyAssetHash1);
         trackMeshHash(legacyHash);
         pReplacements = m_pReplacer->getReplacementsForMesh(legacyHash);
+        if (pReplacements) {
+          matchedMeshHash = legacyHash;
+        }
         if (RtxOptions::logLegacyHashReplacementMatches() && pReplacements && uniqueHashes.find(legacyHash) == uniqueHashes.end()) {
           uniqueHashes.insert(legacyHash);
           Logger::info(str::format("[Legacy-Hash-Replacement] Found a mesh referenced from legacyHash1: ", std::hex, legacyHash, ", new hash: ", std::hex, activeReplacementHash));
@@ -1275,13 +1275,20 @@ namespace dxvk {
       replacementInstance->dirtyFlags.clr(ReplacementInstance::kDynamicFeatureMask);
 
       // Create / process: full geometry cache and instance update.
+      const SceneDraw* materialInput = &input;
+      std::optional<SceneDraw> verifiedWaterInput;
+      if (input.testCategoryFlags(InstanceCategories::AnimatedWater) && !input.isOceanWater() &&
+          WaterSystem::singleMaterialLegacyMeshes().count(matchedMeshHash)) {
+        verifiedWaterInput.emplace(input).useAuthoredWaterTransmittance = true;
+        materialInput = &*verifiedWaterInput;
+      }
       if (pReplacements != nullptr) {
-        drawReplacements(ctx, &input, pReplacements, renderMaterialData, replacementInstance);
+        drawReplacements(ctx, materialInput, pReplacements, renderMaterialData, replacementInstance);
       } else {
         RtInstance* existingInstance = (replacementInstance->prims.size() > 0)
             ? replacementInstance->prims[0].getInstance() : nullptr;
 
-        RtInstance* instance = processDrawCallState(ctx, input, renderMaterialData,
+        RtInstance* instance = processDrawCallState(ctx, *materialInput, renderMaterialData,
             *replacementInstance, existingInstance, nullptr);
         if (instance != nullptr) {
           if (replacementInstance->root.getUntyped() == nullptr) {
@@ -1574,6 +1581,8 @@ namespace dxvk {
     };
 
     const std::vector<AssetReplacement>& replacements = pReplacements->replacements;
+    const bool sourceIsOceanWater = input->isOceanWater();
+    std::optional<bool> singleAuthoredMaterial;
     for (size_t i = 0; i < replacements.size(); i++) {
       auto& replacement = replacements[i];
       RtInstance* instance = nullptr;
@@ -1581,6 +1590,14 @@ namespace dxvk {
       std::optional<SceneDraw> newDrawCallState = SceneManager::buildReplacementMeshDrawCallState(
           *input, replacement, replacementInstance, i, m_device->getCurrentFrameId());
       if (newDrawCallState.has_value()) {
+        newDrawCallState->sourceIsOceanWater = sourceIsOceanWater;
+        if (!sourceIsOceanWater && newDrawCallState->testCategoryFlags(InstanceCategories::AnimatedWater)) {
+          if (!singleAuthoredMaterial.has_value()) {
+            singleAuthoredMaterial = pReplacements->hasSingleTranslucentWaterMaterial(input->useAuthoredWaterTransmittance);
+          }
+          newDrawCallState->useAuthoredWaterTransmittance = *singleAuthoredMaterial;
+        }
+
         // Note: Material Data replaced if a replacement is specified in the Mesh Replacement.
         // Only meaningful when geometry is replaced (eMesh); the includeOriginal branch keeps the
         // game's original material data.
@@ -2482,10 +2499,14 @@ namespace dxvk {
 
     const bool overrideWater = renderMaterialDataType == MaterialDataType::Translucent
       && draw.animatedWater && WaterSystem::enabled() && WaterSystem::overrideMaterial();
+    const bool useAuthoredWaterTransmittance = overrideWater && draw.useAuthoredWaterTransmittance;
     XXH64_hash_t preCreationHash = renderMaterialData.getHash();
     preCreationHash = XXH64(&overrideWater, sizeof(overrideWater), preCreationHash);
     if (overrideWater) {
-      const auto optics = WaterSystem::opticalProperties();
+      const Vector3* transmittance = useAuthoredWaterTransmittance
+        ? &renderMaterialData.getTranslucentMaterialData().getTransmittanceColor() : nullptr;
+      const auto optics = WaterSystem::opticalProperties(transmittance);
+      preCreationHash = XXH64(&useAuthoredWaterTransmittance, sizeof(useAuthoredWaterTransmittance), preCreationHash);
       preCreationHash = XXH64(&optics.transmittance, sizeof(optics.transmittance), preCreationHash);
       preCreationHash = XXH64(&optics.materialDistance, sizeof(optics.materialDistance), preCreationHash);
     }
@@ -2510,6 +2531,7 @@ namespace dxvk {
     build.raytracedRenderTarget = draw.raytracedRenderTarget;
     build.hairCards = isHairCard;
     build.overrideWater = overrideWater;
+    build.useAuthoredWaterTransmittance = useAuthoredWaterTransmittance;
     if (isLive) {
       const XXH64_hash_t inputs = XXH64(&liveHandle, sizeof(liveHandle), preCreationHash ^ renderMaterialData.getHash());
       build.liveKey = inputs | 1ull;
@@ -2964,7 +2986,9 @@ namespace dxvk {
       const auto& translucentMaterial = renderMaterialData.getTranslucentMaterialData();
       if (build.overrideWater) {
         auto waterMaterial = translucentMaterial;
-        const auto optics = WaterSystem::opticalProperties();
+        const Vector3* transmittance = build.useAuthoredWaterTransmittance
+          ? &translucentMaterial.getTransmittanceColor() : nullptr;
+        const auto optics = WaterSystem::opticalProperties(transmittance);
         waterMaterial.setTransmittanceColor(optics.transmittance);
         waterMaterial.setTransmittanceMeasurementDistance(optics.materialDistance);
         waterMaterial.setEnableThinWalled(false);
@@ -3545,8 +3569,7 @@ namespace dxvk {
     const bool wetnessEnabled = WetnessOptions::enabled();
     const bool windowsEnabled = WindowLightOptions::enabled();
     const bool waterEnabled = WaterSystem::enabled();
-    bool wetnessRulesChanged = false;
-    if (wetnessEnabled || windowsEnabled || GrassSystem::enabled() || waterEnabled) {
+    if (windowsEnabled || GrassSystem::enabled() || waterEnabled) {
       // The executable directory is fixed for the process lifetime. Resolving it
       // through the bridge queries the parent process.
       static const auto captureFolder = [] {
@@ -3556,13 +3579,12 @@ namespace dxvk {
         }
         return folder / L"logs" / L"DffDrawCalls";
       }();
-      wetnessRulesChanged = m_wetnessDffRules.refresh(captureFolder,
-        WetnessOptions::forceEnableDff(), WetnessOptions::forceDisableDff());
+      m_originalTextureNames.refresh(captureFolder);
     }
 
-    // Rules and identity-tool requests can change after CommitFrame. Restore/regroup before upload,
+    // Identity-tool requests can change after CommitFrame. Restore/regroup before upload,
     // in the same frame; a missing commit must still leave every unordered parent hidden.
-    m_retainedScene->compat().refreshBatches(ctx, wetnessRulesChanged);
+    m_retainedScene->compat().refreshBatches(ctx);
 
     m_grass->update(ctx, *this);
     retireGrass();
@@ -3656,6 +3678,20 @@ namespace dxvk {
         && m_externalStartInMediumMaterialIndex_inCache != kInvalidMaterialCacheIndex
         && m_startInMediumMaterialIndex_inCache == m_externalStartInMediumMaterialIndex_inCache
         ? m_externalStartInMediumMaterialSourceHash : 0;
+
+      const float localIor = m_device->getCommon()->metaWater().selectLocalCameraWater(getCamera(),
+        m_startInMediumMaterialIndex_inCache == kInvalidMaterialCacheIndex);
+      if (localIor > 0.0f) {
+        TranslucentMaterialData neutral;
+        neutral.setEnableThinWalled(false);
+        neutral.setTransmittanceColor(Vector3(1.0f));
+        neutral.setTransmittanceMeasurementDistance(1.0f);
+        const float iorScale = std::clamp(TranslucentMaterialOptions::refractiveIndexScale(), 0.0f, 3.0f);
+        neutral.setRefractiveIndex(iorScale > 0.0f ? localIor / iorScale : localIor);
+        const auto samplerIndex = trackSampler(getOrCreateExternalSampler());
+        m_startInMediumMaterialIndex_inCache =
+          m_surfaceMaterialCache.track(RtSurfaceMaterial(createTranslucentSurfaceMaterial(neutral, samplerIndex, true)));
+      }
 
       if (m_startInMediumMaterialIndex_inCache != previousStartInMediumMaterialIndexInCache) {
         Logger::debug(str::format(
@@ -3785,12 +3821,6 @@ namespace dxvk {
             // Keep the submitted render state stable and restore the legacy shader tag on upload.
             surface.wetnessTag = (surface.wetnessTag & ~(globalStrengthFlag | strengthMask)) | globalStrength;
           }
-          const auto rule = m_wetnessDffRules.rule(surface.wetnessMeshHash);
-          if (rule == WetnessDffRules::Rule::Disable) {
-            surface.wetnessTag |= 0x800u;
-          } else if (rule == WetnessDffRules::Rule::Enable) {
-            surface.wetnessTag |= 0x400u;
-          }
         }
         const auto* material = getSurfaceMaterialOrNull(surface.surfaceMaterialIndex);
         if (windowsEnabled && !surface.eyeParams && material && material->getType() == RtSurfaceMaterialType::Opaque) {
@@ -3799,17 +3829,11 @@ namespace dxvk {
             return surface.wetnessMeshHash == hash || surface.associatedGeometryHash == hash
               || (bucket && owner && owner->activeReplacements.get() == bucket.get());
           };
-          if (matchesSource(kNorthMallLeftDraw, leftBucket)) {
-            ONCE(Logger::info(str::format("[MallWindowSource] source excluded, associated=", std::hex,
-              surface.associatedGeometryHash, " retainedSource=", surface.wetnessMeshHash,
-              " originalTexture=", surface.originalTextureHash)));
-            continue;
-          }
-
-          const auto* originalName = m_wetnessDffRules.originalTextureName(surface.originalTextureHash);
-          const uint8_t originalClass = originalName ? windowClasses.classify(*originalName) : uint8_t(0);
-          if (originalClass == 2) {
-            surface.windowLightClass = originalClass;
+          const bool excludedMallSource = matchesSource(kNorthMallLeftDraw, leftBucket);
+          const auto* originalName = m_originalTextureNames.originalTextureName(surface.originalTextureHash);
+          const auto originalClass = originalName ? windowClasses.classify(*originalName) : WindowLightClass::None;
+          if (originalClass == WindowLightClass::StreetLamp && !excludedMallSource) {
+            surface.windowLightClass = static_cast<uint8_t>(originalClass);
             continue;
           }
 
@@ -3822,14 +3846,22 @@ namespace dxvk {
               replacementName = texture->m_assetData->info().filename;
             }
           }
-          const uint8_t replacementClass = replacementName ? windowClasses.classify(replacementName) : uint8_t(0);
-          surface.windowLightClass = std::max(originalClass, replacementClass);
+          const auto replacementClass = replacementName ? windowClasses.classify(replacementName) : WindowLightClass::None;
+          const auto classification = WindowLightTextureRules::combine(originalClass, replacementClass);
+          // Keep the original source exclusion for legacy lighting while allowing an explicit UV grid rule.
+          if (excludedMallSource && classification != WindowLightClass::UvGrid) {
+            ONCE(Logger::info(str::format("[MallWindowSource] source excluded, associated=", std::hex,
+              surface.associatedGeometryHash, " retainedSource=", surface.wetnessMeshHash,
+              " originalTexture=", surface.originalTextureHash)));
+            continue;
+          }
+          surface.windowLightClass = static_cast<uint8_t>(classification);
 
-          // A class-1 cabinet mesh with an unclassified replacement inherits the
+          // A cabinet mesh with an unclassified replacement inherits the
           // source window tag. Preserve the authored glow of the listed fixtures.
-          if (surface.windowLightClass == 1 && replacementName && opaque.getEmissiveIntensity() > 0.0f
+          if (classification == WindowLightClass::Islands && replacementName && opaque.getEmissiveIntensity() > 0.0f
               && matchesSource(kNorthMallCabinetDraw, cabinetBucket)
-              && replacementClass == 0) {
+              && replacementClass == WindowLightClass::None) {
             const std::string_view filename(replacementName);
             const auto basename = filename.substr(filename.find_last_of("/\\") + 1);
             constexpr std::array<std::string_view, 10> fixtureTextures {
@@ -4940,6 +4972,17 @@ namespace dxvk {
     state.drawCall.decalSortOrder = state.sortOrder;
   }
 
+  bool SceneManager::hasSingleExternalMaterial(const ExternalDrawState& state,
+                                               const std::vector<RasterGeometry>& submeshes) const {
+    if (state.frontendResolved || submeshes.empty()) {
+      return false;
+    }
+    const MaterialData* first = resolveExternalDrawMaterial(state, submeshes.front());
+    return first != nullptr && std::all_of(submeshes.begin() + 1, submeshes.end(), [&](const RasterGeometry& submesh) {
+      return resolveExternalDrawMaterial(state, submesh) == first;
+    });
+  }
+
   const MaterialData& SceneManager::prepareExternalSubmeshDrawCall(ExternalDrawState& state,
                                                                    const std::shared_ptr<const std::vector<RasterGeometry>>& submeshesRef,
                                                                    size_t index,
@@ -4957,6 +5000,11 @@ namespace dxvk {
       // build (trackObjectPickingMeta) as for D3D9 draws.
       keepAlive = nullptr;
       static MaterialData defaultResolvedMaterial(LegacyMaterialData::createDefault());
+      if (state.inlineSubmeshParts == nullptr) {
+        state.drawCall.useAuthoredWaterTransmittance =
+          state.drawCall.testCategoryFlags(InstanceCategories::AnimatedWater) && state.assetKeys.has_value() &&
+          WaterSystem::singleMaterialLegacyMeshes().count(state.assetKeys->mesh);
+      }
       state.drawCall.materialIndependentGeometry = false;
       state.drawCall.geometryShareKey = kEmptyHash;
       return state.resolvedMaterial != nullptr ? *state.resolvedMaterial : defaultResolvedMaterial;
@@ -4974,6 +5022,11 @@ namespace dxvk {
 
       fork_hooks::externalDrawTextureCategories(material, state.drawCall, textureHash);
     }
+
+    state.drawCall.useAuthoredWaterTransmittance =
+      state.drawCall.testCategoryFlags(InstanceCategories::AnimatedWater) && !state.drawCall.isOceanWater()
+      && material != nullptr && material->getType() == MaterialDataType::Translucent
+      && hasSingleExternalMaterial(state, submeshes);
 
     fork_hooks::externalDrawObjectPicking(*m_device, state.drawCall, textureHash, *this);
 
@@ -5142,6 +5195,10 @@ namespace dxvk {
       RasterGeometry& replacementGeometry = replacementDrawCall.modifyGeometryData();
       replacementGeometry = submeshes[0];
       replacementGeometry.cullMode = state.doubleSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
+      replacementDrawCall.sourceIsOceanWater = replacementDrawCall.isOceanWater();
+      replacementDrawCall.useAuthoredWaterTransmittance = !replacementDrawCall.sourceIsOceanWater &&
+        replacementDrawCall.testCategoryFlags(InstanceCategories::AnimatedWater) &&
+        hasSingleExternalMaterial(state, submeshes);
       replacementGeometry.externalMaterial = nullptr;
 
       // A replacement that brings no material of its own (a mesh prim without a binding,

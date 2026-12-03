@@ -465,14 +465,12 @@ void RetainedCompat::fuseOriginals(const Rc<DxvkContext>& ctx, uint64_t id, uint
       used[i] = true;
       std::vector<size_t> members {i};
       if (original(states[i])) {
-        const auto rule = m_scene.getWetnessMeshRule(states[i].drawCall.wetnessMeshHash);
         for (size_t j = i + 1; j < states.size() && members.size() < 64; ++j) {
           if (used[j] || !original(states[j])) {
             continue;
           }
           ++m_pairChecks;
-          const RetainedBatchReason reason = m_scene.getWetnessMeshRule(states[j].drawCall.wetnessMeshHash) != rule
-            ? RetainedBatchReason::Wetness : RetainedStaticBatch::rejectionReason(states[i], states[j]);
+          const RetainedBatchReason reason = RetainedStaticBatch::rejectionReason(states[i], states[j]);
           if (reason != RetainedBatchReason::None) {
             ++m_pairRejects[size_t(reason)];
             rejectBatchSample(id, states[j], "pair", reason);
@@ -512,7 +510,7 @@ void RetainedCompat::fuseOriginals(const Rc<DxvkContext>& ctx, uint64_t id, uint
   }
 }
 
-void RetainedCompat::refreshBatches(const Rc<DxvkContext>& ctx, bool wetnessRulesChanged) {
+void RetainedCompat::refreshBatches(const Rc<DxvkContext>& ctx) {
   // This path also runs before upload, after a host may have already committed this frame.
   // Asset callbacks only enqueue dirtiness; consuming their taken batch cannot recurse here.
   invalidate();
@@ -522,10 +520,6 @@ void RetainedCompat::refreshBatches(const Rc<DxvkContext>& ctx, bool wetnessRule
   const bool inactive = !common.capturer()->requiresOriginalSurfaceIdentities() &&
     !debug.ObjectPicking.containsRequests() && !debug.Highlighting.active(frame) &&
     !common.getResources().getRaytracingOutput().m_primaryObjectPicking.isValid();
-  if (wetnessRulesChanged) {
-    m_batchCache.clear();
-    invalidateWorld(WorldReason::Wetness);
-  }
   const bool aggregate = aggregateLegacyRetainedGeometry();
   if (aggregate != m_geometryAggregation) {
     m_geometryAggregation = aggregate;
@@ -1171,7 +1165,7 @@ void RetainedCompat::reconcileWorldBatches(const Rc<DxvkContext>& ctx) {
           " causeBuild=", m_worldReasons[size_t(WorldReason::ChildBuild)], " causeAssetGlobal=", m_worldReasons[size_t(WorldReason::AssetGlobal)],
           " causeAssetIndexed=", m_worldReasons[size_t(WorldReason::AssetIndexed)], " causeTexture=", m_worldReasons[size_t(WorldReason::Texture)],
           " causeClear=", m_worldReasons[size_t(WorldReason::SceneClear)], " causeOptions=", m_worldReasons[size_t(WorldReason::Options)],
-          " causeWetness=", m_worldReasons[size_t(WorldReason::Wetness)], " causeIdentity=", m_worldReasons[size_t(WorldReason::Identity)],
+          " causeIdentity=", m_worldReasons[size_t(WorldReason::Identity)],
           " causeQueueFailure=", m_worldReasons[size_t(WorldReason::QueueFailure)],
           " builds=", m_worldBuilds, " failures=", m_worldFailures,
           " vertexBuilds=", stats.vertexBuilds, " indexBuilds=", stats.indexBuilds, " vertexReuses=", stats.vertexReuses,
@@ -1215,9 +1209,7 @@ void RetainedCompat::reconcileWorldBatches(const Rc<DxvkContext>& ctx) {
       for (size_t i = 0; i < entry.children.size(); ++i) {
         if (entry.worldParts[i].empty()) continue;
         // The synchronous preparation borrows descriptions. New cached sources take their own strong copies.
-        RetainedWorldBatcher::ParentInput input {entry.children[i], 0,
-          uint64_t(m_scene.getWetnessMeshRule(entry.worldParts[i].front().drawCall.wetnessMeshHash)),
-          entry.visible, entry.worldParts[i]};
+        RetainedWorldBatcher::ParentInput input {entry.children[i], 0, 0, entry.visible, entry.worldParts[i]};
         if (input.visible) visibleInputs.insert(input.id);
         coverage.emplace(input.id, std::vector<uint8_t>(input.parts.size(), 0));
         inputs.push_back(std::move(input));
@@ -1346,7 +1338,7 @@ void RetainedCompat::reconcileWorldBatches(const Rc<DxvkContext>& ctx) {
       " causeBuild=", m_worldReasons[size_t(WorldReason::ChildBuild)], " causeAssetGlobal=", m_worldReasons[size_t(WorldReason::AssetGlobal)],
       " causeAssetIndexed=", m_worldReasons[size_t(WorldReason::AssetIndexed)], " causeTexture=", m_worldReasons[size_t(WorldReason::Texture)],
       " causeClear=", m_worldReasons[size_t(WorldReason::SceneClear)], " causeOptions=", m_worldReasons[size_t(WorldReason::Options)],
-      " causeWetness=", m_worldReasons[size_t(WorldReason::Wetness)], " causeIdentity=", m_worldReasons[size_t(WorldReason::Identity)],
+      " causeIdentity=", m_worldReasons[size_t(WorldReason::Identity)],
       " causeQueueFailure=", m_worldReasons[size_t(WorldReason::QueueFailure)],
       " inputs=", inputs.size(), " ownedChildren=", m_worldOwnedChildren.size(),
       " batches=", plans.size(), " visibleChildren=", visibleChildren, " visibleParts=", visibleParts,

@@ -4194,6 +4194,8 @@ NUMOS is licensed under the Apache License, Version 2.0. A copy of the license i
 submodules/numos/LICENSE, and in numos/LICENSE next to the runtime in binary packages
 (http://www.apache.org/licenses/LICENSE-2.0). Its third-party notices and their license
 texts are THIRD_PARTY_NOTICES.md and licenses/ in the same folder.
+The build-generated renderer sources include weather-transition scheduling changes
+by Remix Plus and preserve the original NUMOS and contributor notices.
 
 NOTICE:
 

@@ -1,9 +1,150 @@
 base-sha256 37cbc08b4481fea7adc157a63eeeccc7fb94b8476c5261c4497db4ea54da4e08
 --- a/src/renderer.cpp
 +++ b/src/renderer.cpp
-@@ -1933 +1933,2 @@
+@@ -1,0 +2 @@
++// Modified by Remix Plus for weather-transition cloud scheduling.
+@@ -97,0 +99 @@
++    args.padApDebug0                 = 0.0f;  // Per-frame flag for additive near beams.
+@@ -1273,0 +1276 @@
++    args.padApDebug0 = localLightsActive && m_apHasBeforeHandoffBeams ? 1.0f : 0.0f;
+@@ -1646,0 +1650 @@
++  bool cloudTopologyChanged = false;
+@@ -1648,0 +1653,9 @@
++    const float coverage = voxelKey.cloudLayer2Enable
++      ? std::max(voxelKey.cloudCoverageMean, voxelKey.cloudLayer2CoverageMean)
++      : voxelKey.cloudCoverageMean;
++    const bool marchClouds = cloudsEnabled && coverage >= 0.01f && voxelKey.cloudViewSamples != 0;
++    const uint32_t topology = (voxelKey.cloudKeyLight << 2u)
++      | (voxelKey.cloudLayer2Enable != 0u ? 2u : 0u) | (marchClouds ? 1u : 0u);
++    cloudTopologyChanged = topology != m_cloudDomeTopology || m_cloudNvdfPublishCount != m_cloudDomeNvdf;
++    m_cloudDomeTopology = topology;
++    m_cloudDomeNvdf = m_cloudNvdfPublishCount;
+@@ -1662 +1675 @@
+-  resolveCloudInterleave(voxelKeyChanged);
++  resolveCloudInterleave(voxelKeyChanged, cloudTopologyChanged);
+@@ -1704 +1717 @@
+-void Renderer::Impl::resolveCloudInterleave(bool cloudInputsChanged) {
++void Renderer::Impl::resolveCloudInterleave(bool cloudInputsChanged, bool cloudTopologyChanged) {
+@@ -1710,3 +1723,14 @@
+-  m_cloudDomeResetThisFrame = cameraJumped || !m_cloudDomeHistoryValid;
+-  m_cloudDomePeriodThisFrame = (cloudInputsChanged || cameraJumped || !m_cloudDomeHistoryValid)
+-    ? 1u : cloudInterleavePeriod(m_settings.cloudSecondaryLutInterleaveMode);
++  const bool weatherSettled = m_cloudDomeWasBlending && !m_weatherBlending;
++  m_cloudDomeWasBlending = m_weatherBlending;
++  const bool flash = m_weatherBlending && (m_lightningEnvelope > 0.0f || m_lightningEnvelopePrevious > 0.0f);
++  const bool blendBakes = m_weatherBlending && !flash;
++  m_cloudDomeResetThisFrame = cameraJumped || m_inputs.worldChanged || !m_cloudDomeHistoryValid
++    || weatherSettled || (m_weatherBlending && cloudTopologyChanged);
++  const uint32_t requested = cloudInterleavePeriod(m_settings.cloudSecondaryLutInterleaveMode);
++  if (m_cloudDomeResetThisFrame || flash || (cloudInputsChanged && !blendBakes)) {
++    m_cloudDomePeriodThisFrame = 1u;
++  } else {
++    // Keep one cadence for the whole blend, including frames where the quantized key did not
++    // change. Switching periods on those frames can repeatedly skip the same rows.
++    m_cloudDomePeriodThisFrame = blendBakes ? std::min(requested, 2u) : requested;
++  }
+@@ -1723,0 +1748,3 @@
++    m_cloudWeatherBlendFrames += m_weatherBlending ? 1u : 0u;
++    m_cloudWeatherFlashFrames += flash ? 1u : 0u;
++    m_cloudWeatherSettleFrames += weatherSettled ? 1u : 0u;
+@@ -1728 +1755,3 @@
+-        " inputChanges=", m_cloudBakeInputChanges, " windowFrames=", m_cloudBakeWindowFrames,
++        " inputChanges=", m_cloudBakeInputChanges, " weatherBlendFrames=", m_cloudWeatherBlendFrames,
++        " weatherFlashFullFrames=", m_cloudWeatherFlashFrames, " weatherSettleFullFrames=", m_cloudWeatherSettleFrames,
++        " windowFrames=", m_cloudBakeWindowFrames,
+@@ -1732,0 +1762,3 @@
++      m_cloudWeatherBlendFrames = 0u;
++      m_cloudWeatherFlashFrames = 0u;
++      m_cloudWeatherSettleFrames = 0u;
+@@ -1737,0 +1770,3 @@
++    m_cloudWeatherBlendFrames = 0u;
++    m_cloudWeatherFlashFrames = 0u;
++    m_cloudWeatherSettleFrames = 0u;
+@@ -1893,0 +1929 @@
++  m_apHasBeforeHandoffBeams = false;
+@@ -1933 +1969,3 @@
 -    const float influenceRadius = std::min(
-+    const bool finiteBeam = sceneLight->shaped && sceneLight->beamReach > 0.0f && sceneLight->beamScatteringFloor > 0.0f;
++    const float beamScatteringFloor = std::abs(sceneLight->beamScatteringFloor);
++    const bool finiteBeam = sceneLight->shaped && sceneLight->beamReach > 0.0f && beamScatteringFloor > 0.0f;
 +    const float influenceRadius = std::min(finiteBeam ? sceneLight->beamReach :
-@@ -1956,0 +1958 @@
-+    entry.padLight1 = finiteBeam ? sceneLight->beamScatteringFloor : 0.0f;
+@@ -1956,0 +1995,6 @@
++    entry.padLight1 = finiteBeam ? beamScatteringFloor : 0.0f;
++    // A signed floor opts this beam into additive scattering before the host handoff.
++    // +/-2 marks it while retaining falloffWindow > 0 for every existing consumer.
++    if (finiteBeam && sceneLight->beamScatteringFloor < 0.0f) {
++      entry.falloffWindow = entry.falloffWindow > 0.0f ? 2.0f : -2.0f;
++    }
+@@ -2008,0 +2053 @@
++    m_apHasBeforeHandoffBeams |= std::abs(ranked[i].light.falloffWindow) > 1.0f;
+@@ -2383,0 +2429 @@
++  constexpr uint32_t kCascadeCount = 2u * kCloudShadowMapCascades;
+@@ -2393,5 +2439,6 @@
+-  if (!sm.keyValid || memcmp(key, sm.key, sizeof(key)) != 0) {
+-    // A different slab or window size changes every window, and a new key light (sun -> moon at dusk)
+-    // every direction: re-bake at once, not in turn.
+-    const bool geometryChanged = !sm.keyValid || key[0] != sm.key[0] || key[1] != sm.key[1]
+-                              || key[2] != sm.key[2] || key[9] != sm.key[9] || key[12] != sm.key[12];
++  const bool cut = m_inputs.cameraCut || m_cloudAnchorCutThisFrame || m_inputs.worldChanged;
++  const bool interruptedRefresh = cut && (m_weatherBlending || sm.slabRefreshRemaining != 0);
++  if (interruptedRefresh || !sm.keyValid || memcmp(key, sm.key, sizeof(key)) != 0) {
++    const bool slabChanged = key[1] != sm.key[1] || key[2] != sm.key[2];
++    const bool reset = interruptedRefresh || !sm.keyValid || key[0] != sm.key[0] || key[9] != sm.key[9]
++                    || key[12] != sm.key[12] || (slabChanged && (!m_weatherBlending || cut));
+@@ -2401 +2448 @@
+-        if (geometryChanged) {
++        if (reset) {
+@@ -2406 +2453,7 @@
+-    if (geometryChanged) {
++    if (reset) {
++      sm.nextSlabCascade = 0;
++      sm.slabRefreshRemaining = 0;
++    } else if (slabChanged) {
++      sm.slabRefreshRemaining = kCascadeCount;
++    }
++    if (reset || slabChanged) {
+@@ -2442,0 +2496,29 @@
++  }
++
++  // Keep the sun's per-frame speed current during a slab rotation so the inherited
++  // row budget does not mistake the entire blend for a single jump at the end.
++  {
++    const Vector3 sunNow = cloudShadowCascadeFor(0u, 0u, current).dir;
++    const Vector3 prev = sm.lastSunDir;
++    const float cosTurn = std::clamp(sunNow.x * prev.x + sunNow.y * prev.y + sunNow.z * prev.z, -1.0f, 1.0f);
++    const float turnDeg = (prev.x == 0.0f && prev.y == 0.0f && prev.z == 0.0f)
++                        ? 0.0f : std::acos(cosTurn) / kDegreesToRadians;
++    sm.sunDegreesPerFrame += (std::min(turnDeg, 5.0f) - sm.sunDegreesPerFrame) * 0.1f;
++    sm.lastSunDir = sunNow;
++  }
++
++  if (sm.slabRefreshRemaining) {
++    // Use one set of inputs for all rows of a changing slab. The slot and projection
++    // are published together, and the rotation reaches every cascade as weather changes.
++    const uint32_t map = sm.nextSlabCascade / kCloudShadowMapCascades;
++    const uint32_t k = sm.nextSlabCascade % kCloudShadowMapCascades;
++    CloudShadowCascade& cc = sm.cascade[map][k];
++    CloudShadowCascade replacement = cloudShadowCascadeFor(map, k, current);
++    replacement.slot = sm.spare[map];
++    rec.barrier();
++    dispatchCloudShadowMapRows(rec, map, k, replacement, replacement.slot, 0u, kCloudShadowMapSize);
++    sm.spare[map] = cc.slot;
++    cc = replacement;
++    sm.nextSlabCascade = (sm.nextSlabCascade + 1u) % kCascadeCount;
++    --sm.slabRefreshRemaining;
++    return;
+@@ -2472,13 +2554,2 @@
+-  // With a fast-moving sun, bake enough rows per frame that the cascades of both maps (re-baked in
+-  // turn; the horizon map turns with the sun's azimuth) stay within cloudShadowMapMaxLagDegrees.
+-  // Measured with the viewer's --sun-speed, a fixed 32 rows let a 1 deg/s sunset light the deck for
+-  // a sun about a degree higher than it was.
+-  {
+-    const Vector3 sunNow = cloudShadowCascadeFor(0u, 0u, current).dir;
+-    const Vector3 prev = sm.lastSunDir;
+-    const float cosTurn = std::clamp(sunNow.x * prev.x + sunNow.y * prev.y + sunNow.z * prev.z, -1.0f, 1.0f);
+-    const float turnDeg = (prev.x == 0.0f && prev.y == 0.0f && prev.z == 0.0f)
+-                        ? 0.0f : std::acos(cosTurn) / kDegreesToRadians;
+-    sm.sunDegreesPerFrame += (std::min(turnDeg, 5.0f) - sm.sunDegreesPerFrame) * 0.1f;
+-    sm.lastSunDir = sunNow;
+-  }
++  // With a fast-moving sun, increase the row budget to keep both maps within
++  // cloudShadowMapMaxLagDegrees as the cascades are re-baked in turn.

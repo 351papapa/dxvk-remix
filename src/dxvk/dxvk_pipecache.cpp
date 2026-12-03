@@ -165,8 +165,33 @@ namespace dxvk {
     header.dataSize = data.size();
     header.dataHash = XXH3_64bits(data.data(), data.size());
 
+    // A burst of cache hits can leave the driver's serialized cache unchanged.
+    {
+      std::ifstream file(m_path.c_str(), std::ios_base::binary | std::ios_base::ate);
+      const auto expectedSize = std::streamoff(sizeof(Header) + m_identity.size() + data.size());
+      if (file && file.tellg() == expectedSize) {
+        file.seekg(0);
+        Header previous = {};
+        std::vector<uint8_t> identity(m_identity.size());
+        if (file.read(reinterpret_cast<char*>(&previous), sizeof(previous))
+         && std::memcmp(previous.magic, kMagic, sizeof(kMagic)) == 0
+         && previous.identitySize == header.identitySize
+         && previous.dataSize == header.dataSize
+         && previous.dataHash == header.dataHash
+         && file.read(reinterpret_cast<char*>(identity.data()), std::streamsize(identity.size()))
+         && identity == m_identity) {
+          Logger::debug("[PipelineCache] the saved cache already contains this data");
+          return;
+        }
+      }
+    }
+
     const std::string temporary = path + ".tmp";
     bool written = false;
+#ifdef _WIN32
+    // Deprioritize filesystem writes after releasing the pipeline creation lock.
+    const bool backgroundIo = ::SetThreadPriority(::GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) != 0;
+#endif
     {
       std::ofstream file(temporary.c_str(), std::ios_base::binary | std::ios_base::trunc);
       written = file
@@ -174,6 +199,11 @@ namespace dxvk {
         && file.write(reinterpret_cast<const char*>(m_identity.data()), std::streamsize(m_identity.size()))
         && file.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
     }
+#ifdef _WIN32
+    if (backgroundIo) {
+      ::SetThreadPriority(::GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
+    }
+#endif
     if (!written) {
       Logger::warn(str::format("[PipelineCache] could not write ", temporary));
       std::remove(temporary.c_str());

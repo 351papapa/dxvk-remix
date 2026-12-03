@@ -1,5 +1,73 @@
 # Remix Plus changelog
 
+## 2026-12-03 — Numos haze with the original sky
+
+The existing Numos clouds switch in Original Game Sky mode now applies
+the active weather's aerial perspective and exposes the same Haze controls
+as full Numos. The composite treats the rasterized sky as a distant
+background so the sky and clouds receive haze at their respective depths.
+Indirect opacity transmission also samples the cloud backdrop beyond cutout
+materials.
+
+## 2026-12-03 — Numos cloud composition over the original sky
+
+Camera clouds use the original surface depth at glass and water. Reflected and
+transmitted sky rays include the Numos cloud layer. Illuminated clouds retain
+contrast against a brighter rasterized sky.
+
+## 2026-12-03 — UV grid window lighting and time-based window switching
+
+The Window Lighting panel adds a UV grid list. Matching geometry in each
+integer UV tile shares one randomized emission switch. Name chips can be moved
+between the regular window, street lamp and UV grid lists by dragging.
+Both window modes follow game time. Bad weather can turn on street lamps
+during the day.
+
+## 2026-12-02 — Numos clouds with the original sky
+
+The Sky menu offers **Numos clouds** in **Original game sky** mode. The default-off rtx.numos.cloudsInRasterizedSky option composites weather-driven Numos clouds over the rasterized sky and leaves the game sky and scene lighting in place.
+
+## 2026-11-29 — Refraction and cloud shadows in scene effects
+
+Sun Flare projects sunlight through the traced water surface when the camera is submerged.
+Skin subsurface scattering applies cloud transmittance to every independently sampled atmospheric light.
+
+## 2026-11-29 — Local water camera volumes
+
+Classified pool surfaces and solid basin floors determine whether the camera begins underwater.
+Single-material translucent water can supply its own transmission color.
+`rtx.water.singleMaterialLegacyMeshes` lists verified source models for legacy draws and defaults empty.
+`rtx.water.localCameraMediumTrace` enables optional diagnosis and defaults off.
+
+## 2026-11-29 — Keep a consistent window pattern through midnight
+
+Keep the current night's window seed when the game clock and day are published
+separately. The next evening selects a different pattern even when a scripted
+clock does not advance the game date.
+
+## 2026-11-29 — Synchronize window lighting with street lamps
+
+The Window Lighting panel keeps per-window randomization enabled by default.
+Uncheck it to use the street lamp time and weather gate for all matched windows.
+The equivalent setting is `rtx.windowLight.syncWithStreetLamps`.
+
+## 2026-11-28 — Widen transitions between stochastic caustic samples
+
+Blend the rotated samples with a smooth shoulder across their overlap.
+The shared weights apply to water-surface and underwater-volume caustics.
+
+## 2026-11-28 — Reduce startup diagnostic and pipeline cache I/O
+
+Draw lifetime traces now use the debug log level. An ordinary startup previously emitted up to
+5,000 of these messages. Pipeline cache saves skip identical serialized data and give changed-file
+writes background I/O priority on Windows.
+
+## 2026-11-28 — Spread cloud updates across weather transition frames
+
+Use a steady row cadence for the reflection dome during a blend, and refresh one cloud
+shadow cascade per frame as the cloud layer moves. Refresh the complete dome when the weather
+settles, and keep the immediate updates that camera cuts require.
+
 ## 2026-11-28 — Normalize pixel motion for DLSS-G
 
 Scale the primary motion vectors against their input resolution when passing

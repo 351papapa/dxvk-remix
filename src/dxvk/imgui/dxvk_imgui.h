@@ -150,6 +150,8 @@ namespace dxvk {
     };
     NameRuleEditor m_windowTextureEditor;
     NameRuleEditor m_streetLampTextureEditor;
+    NameRuleEditor m_uvGridTextureEditor;
+    std::string m_draggedNameRules;
     void drawNameRules(const char* label, RtxOption<std::string>& option, NameRuleEditor& editor);
 
     DxvkDevice*           m_device;

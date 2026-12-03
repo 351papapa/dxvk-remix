@@ -38,6 +38,6 @@ namespace dxvk {
       }
     }
     m_clock.update(args, input, WindowLightOptions::litRatio(), WindowLightOptions::startHour(),
-                   WindowLightOptions::endHour(), WindowLightOptions::nightSeed());
+                   WindowLightOptions::endHour(), WindowLightOptions::nightSeed(), syncWithStreetLamps());
   }
 }

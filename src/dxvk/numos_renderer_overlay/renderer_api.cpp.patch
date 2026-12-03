@@ -1,0 +1,10 @@
+base-sha256 d01fb90d9d556fdd64033fa46e8b511860defa4d7829174f92be203a3fa16a7b
+--- a/src/renderer_api.cpp
++++ b/src/renderer_api.cpp
+@@ -1,0 +2 @@
++// Modified by Remix Plus for weather-transition cloud scheduling.
+@@ -16,0 +18,4 @@
++}
++
++void Renderer::setWeatherBlending(bool blending) {
++  m_impl->m_weatherBlending = blending;

@@ -17,6 +17,21 @@
 #define MAX_SSS_SAMPLE_COUNT 1
 #endif
 
+// SSS chooses independent incoming-light samples, so its lighting does not
+// inherit the cloud transmittance applied to the primary direct-light sample.
+float sssLightCloudTransmittance(uint16_t lightIndex, LightSample lightSample, vec3 position)
+{
+  if (skyProviderActive() && lightIndex != kInvalidLightIdx)
+  {
+    const DecodedPolymorphicLight light = decodePolymorphicLight(lights[lightIndex]);
+    if (light.atmosphereCloudShadowed)
+    {
+      return skyProviderCloudShadow(position, normalize(lightSample.position - position));
+    }
+  }
+  return 1.0f;
+}
+
 struct SssTracingResult
 {
   MinimalSurfaceInteraction sssMinimalSurfaceInteraction;
@@ -230,8 +245,9 @@ SssDiffusionProfileResult evalSssDiffusionProfile(
       continue;
     }
 
+    const float cloudTransmittance = sssLightCloudTransmittance(lightIdx, sssLightSample, sssMinimalSurfaceInteraction.position);
     const float lightSampleThroughput = inverseSelectionPdf / sssLightSample.solidAnglePdf;
-    const vec3 commonLightThroughput = lightSampleThroughput.rrr * vec3(visibility.attenuation);
+    const vec3 commonLightThroughput = (lightSampleThroughput * cloudTransmittance) * vec3(visibility.attenuation);
 
     /// Evaluate BSSRDF
 
@@ -360,8 +376,9 @@ float3 evalSingleScatteringTransmission(
         continue;
       }
 
+      const float cloudTransmittance = sssLightCloudTransmittance(lightIdx, transmissionLightSample, backPosition);
       const float lightSampleThroughput = inverseSelectionPdf / transmissionLightSample.solidAnglePdf;
-      const vec3 commonLightThroughput = lightSampleThroughput.rrr * vec3(visibility.attenuation);
+      const vec3 commonLightThroughput = (lightSampleThroughput * cloudTransmittance) * vec3(visibility.attenuation);
 
       const float3 transmissionBsdf =
         RTXCR_EvaluateBoundaryTerm(opaqueSurfaceMaterialInteraction.shadingNormal, // Front face normal
@@ -457,8 +474,10 @@ float3 evalSingleScatteringTransmission(
         continue;
       }
 
+      const float cloudTransmittance = sssLightCloudTransmittance(
+        singleScatteringLightIdx, singleScatteringLightSample, singleScatteringTracingResult.sssMinimalSurfaceInteraction.position);
       const float lightSampleThroughput = singleScatteringInverseSelectionPdf / singleScatteringLightSample.solidAnglePdf;
-      const vec3 commonLightThroughput = lightSampleThroughput.rrr * vec3(singleScatteringVisibility.attenuation);
+      const vec3 commonLightThroughput = (lightSampleThroughput * cloudTransmittance) * vec3(singleScatteringVisibility.attenuation);
 
       const float3 singleScatteringTransmissionBsdf =
         RTXCR_EvaluateSingleScattering(-singleScatteringVisibility.rayDirection,

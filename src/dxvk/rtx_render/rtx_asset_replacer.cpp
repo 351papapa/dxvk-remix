@@ -32,6 +32,35 @@
 
 namespace dxvk {
 
+bool ReplacementBucket::hasSingleTranslucentWaterMaterial(bool sourceHasSingleMaterial) const {
+  const AssetReplacement* firstMesh = nullptr;
+  bool originalDraw = false;
+  for (const auto& replacement : replacements) {
+    if (replacement.includeOriginal) {
+      originalDraw = true;
+      continue;
+    }
+    if (replacement.type != AssetReplacement::eMesh) {
+      continue;
+    }
+    if (replacement.materialData == nullptr || replacement.materialData->getType() != MaterialDataType::Translucent) {
+      return false;
+    }
+    if (firstMesh == nullptr) {
+      firstMesh = &replacement;
+    } else if (firstMesh->materialPathHash != kEmptyHash || replacement.materialPathHash != kEmptyHash) {
+      if (firstMesh->materialPathHash != replacement.materialPathHash) {
+        return false;
+      }
+    } else if (firstMesh->materialData != replacement.materialData) {
+      return false;
+    }
+  }
+  // D3D9 exposes a single source draw group. A complete USD replacement can
+  // prove its bindings itself, while a retained original needs source metadata.
+  return originalDraw ? sourceHasSingleMaterial && firstMesh == nullptr : firstMesh != nullptr;
+}
+
 // Each lookup asks the winner of a clash on the hash first, then walks the mods from the highest
 // precedence down. See documentation/RemixModOrder.md, "Precedence".
 std::shared_ptr<const ReplacementBucket> AssetReplacer::getReplacementsForMesh(XXH64_hash_t hash) {

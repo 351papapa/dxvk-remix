@@ -1,5 +1,6 @@
 #include "rtx_water.h"
 #include "rtx_water_visibility.h"
+#include "rtx_water_local.h"
 #include "rtx_numos_weather.h"
 #include "rtx_camera.h"
 #include "rtx_imgui.h"
@@ -32,6 +33,11 @@ struct ShoreProbeOptions {
   RTX_OPTION("rtx.water", bool, shoreThinLayer, true, "Treat thick water inside the partial shoreline fade as a thin layer at the measured depth. Deep water keeps volumetric absorption.");
 };
 
+struct LocalWaterOptions {
+  RTX_OPTION("rtx.water", bool, localCameraMediumTrace, false,
+    "Record local water camera positions, boundaries and medium transitions in the Remix log.");
+};
+
 struct CameraWaterParticleOptions {
   RTX_OPTION("rtx.water", float, underwaterRainParticleExtinctionPerMeter, 0.0f,
     "Additional neutral extinction per meter for a submerged camera in rain, from 0 to 1. Zero keeps the dry water clarity. The particle scattering fraction controls how much light is scattered.");
@@ -53,14 +59,15 @@ WaterMediumState getWeatherCameraWaterMedium(const WaterMediumState& medium, con
     RtxOptions::getMeterToWorldUnitScale(), WaterSystem::underwaterScattering());
 }
 
-WaterOpticalProperties WaterSystem::opticalProperties() {
+WaterOpticalProperties WaterSystem::opticalProperties(const Vector3* transmittance) {
   const float requestedParticles = particleExtinctionPerMeter();
   const float particlesPerMeter = std::isfinite(requestedParticles) ? std::clamp(requestedParticles, 0.0f, 1.0f) : 0.0f;
   const float worldUnitsPerMeter = RtxOptions::getMeterToWorldUnitScale();
   // Invalid scene scales must not turn clear water into an infinitely dense medium.
   const float particlesPerWorldUnit = std::isfinite(worldUnitsPerMeter) && worldUnitsPerMeter > 0.0f
     ? particlesPerMeter / (std::max)(worldUnitsPerMeter, 0.000001f) : 0.0f;
-  return waterOpticalProperties(transmittanceColor(), transmittanceDistance(), particlesPerWorldUnit);
+  const Vector3 baseColor = transmittance != nullptr ? *transmittance : transmittanceColor();
+  return waterOpticalProperties(baseColor, transmittanceDistance(), particlesPerWorldUnit);
 }
 
 void WaterSystem::fillShoreProbeArgs(RaytraceArgs& args) {
@@ -78,15 +85,42 @@ void WaterSystem::fillShoreProbeArgs(RaytraceArgs& args) {
   args.waterShoreThinLayer = ShoreProbeOptions::shoreThinLayer();
 }
 
+WaterSystem::WaterSystem(DxvkDevice* device)
+: CommonDeviceObject(device), m_localCamera(std::make_unique<LocalWaterCamera>(device)) { }
+
+float WaterSystem::selectLocalCameraWater(const RtCamera& camera, bool available) {
+  const bool enabledForCamera = available && enabled() && underwaterEnabled();
+  return m_localCamera->select(camera, enabledForCamera, LocalWaterOptions::localCameraMediumTrace());
+}
+
+void WaterSystem::dispatchLocalCameraProbe(RtxContext& ctx, const Resources::RaytracingOutput& output) {
+  if (enabled() && underwaterEnabled()) {
+    m_localCamera->dispatch(ctx, output);
+  }
+}
+
 void WaterSystem::updateCameraMedium(const SceneManager& scene) {
   // Latched after scene preparation: no option writes and no glass-as-water heuristic.
-  m_cameraMedium = makeWaterMediumState(enabled() && underwaterEnabled() && overrideMaterial(),
-    parseWaterMediumHash(cameraMediumMaterialHash()), scene.getStartInMediumMaterialSourceHash(),
-    opticalProperties(),
-    underwaterScattering(), underwaterAnisotropy(), m_cameraMedium);
   WaterLightSurface surface;
-  surface.valid = m_cameraMedium.active && RtxOptions::zUp() && gpuSurface() && m_gpuSurface != nullptr
-    && m_gpuSurface->surfaceHeightAt(scene.getCamera().getPosition(), surface.height);
+  if (const auto* local = m_localCamera->selected()) {
+    WaterOpticalProperties optics{};
+    if (local->measurementDistance > 0.0f) {
+      optics.extinction = Vector3(local->extinctionR, local->extinctionG, local->extinctionB);
+      optics.distance = local->measurementDistance;
+    } else {
+      optics = opticalProperties();
+    }
+    m_cameraMedium = makeWaterMediumState(true, 1, 1, optics, underwaterScattering(),
+      underwaterAnisotropy(), m_cameraMedium);
+    surface.valid = RtxOptions::zUp();
+    surface.height = local->waterHeight;
+  } else {
+    m_cameraMedium = makeWaterMediumState(enabled() && underwaterEnabled() && overrideMaterial(),
+      parseWaterMediumHash(cameraMediumMaterialHash()), scene.getStartInMediumMaterialSourceHash(),
+      opticalProperties(), underwaterScattering(), underwaterAnisotropy(), m_cameraMedium);
+    surface.valid = m_cameraMedium.active && RtxOptions::zUp() && gpuSurface() && m_gpuSurface != nullptr
+      && m_gpuSurface->surfaceHeightAt(scene.getCamera().getPosition(), surface.height);
+  }
   m_cameraMedium.changed |= surface.valid != m_cameraLightSurface.valid
     || (surface.valid && surface.height != m_cameraLightSurface.height);
   m_cameraLightSurface = surface;
@@ -554,7 +588,8 @@ void WaterSystem::showImguiSettings() {
     RemixGui::Checkbox("Reflected caustics above water", &reflectedCausticsEnabledObject());
     RemixGui::SliderFloat("Reflected caustic strength", &reflectedCausticsStrengthObject(), 0.0f, 8.0f, "%.2f", flags);
     ImGui::TextWrapped("Caustic scale and speed also control underwater shafts and reflected caustics.");
-    ImGui::TextWrapped("Underwater lighting follows the camera water medium. It uses the same water transmittance; overall volumetric quality controls also apply.");
+    ImGui::TextWrapped("Underwater lighting follows the camera medium. Classified pools use the actual water surface and solid basin floor.");
+    RemixGui::Checkbox("Trace local camera water", &LocalWaterOptions::localCameraMediumTraceObject());
   }
   if (ImGui::CollapsingHeader("Advanced water settings")) {
     if (ImGui::TreeNode("Integration and resources")) {
@@ -564,6 +599,21 @@ void WaterSystem::showImguiSettings() {
       RemixGui::DragFloat2("Water map world origin", &waterMapOriginObject(), 1.0f);
       RemixGui::SliderFloat("Water map cell size", &waterMapCellSizeObject(), 0.01f, 1024.0f, "%.2f", flags);
       RemixGui::InputText("Camera water material hash", &cameraMediumMaterialHashObject());
+      static char legacyMeshHashInput[19] {};
+      ImGui::InputTextWithHint("Verified single-material mesh hash", "0x0000000000000000", legacyMeshHashInput,
+        sizeof(legacyMeshHashInput), ImGuiInputTextFlags_AutoSelectAll);
+      const auto legacyMeshHash = parseWaterMediumHash(legacyMeshHashInput);
+      auto& materialMeshes = singleMaterialLegacyMeshesObject();
+      const bool meshListed = materialMeshes.containsHash(legacyMeshHash);
+      ImGui::BeginDisabled(!legacyMeshHash);
+      if (ImGui::Button(meshListed ? "Remove mesh from list" : "Add mesh to list")) {
+        if (meshListed) {
+          materialMeshes.removeHash(legacyMeshHash);
+        } else {
+          materialMeshes.addHash(legacyMeshHash);
+        }
+      }
+      ImGui::EndDisabled();
       RemixGui::InputText("Beach eligibility mask", &beachMaskPathObject());
       RemixGui::InputText("Foam material color texture", &foamColorTextureObject());
       RemixGui::InputText("Foam material normal texture", &foamNormalTextureObject());

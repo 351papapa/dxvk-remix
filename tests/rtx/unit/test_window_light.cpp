@@ -31,20 +31,105 @@ namespace dxvk {
     clock.update(args, {30.0f, 1u, false}, 2.0f, 5.0f, 8.0f, 0);
     require(std::abs(args.litRatio - 2.0f / 3.0f) < .0001f, "Wrapped hours / ratio clamp incorrect");
   }
-  void testRulesAndPacking() {
+  void testWeatherIsolation() {
+    WindowLightClock clock;
+    WindowLightArgs args;
+    for (const bool synchronize : { false, true }) {
+      clock.update(args, {12.0f, 5u, false}, .3f, 19.0f, 5.0f, 42u, synchronize);
+      const uint32_t daytimeSeed = args.nightSeed;
+      require(args.litRatio == 0 && !args.streetLampOn, "Clear daytime lighting is incorrect");
+      clock.update(args, {{}, {}, true}, .3f, 19.0f, 5.0f, 42u, synchronize);
+      require(args.litRatio == 0 && args.streetLampOn && args.nightSeed == daytimeSeed,
+              "Rain did not turn on only the street lamps during the day");
+
+      clock.update(args, {23.0f, 5u, true}, .3f, 19.0f, 5.0f, 42u, synchronize);
+      const float nightRatio = synchronize ? 1.0f : .18f;
+      const uint32_t nightSeed = args.nightSeed;
+      require(std::abs(args.litRatio - nightRatio) < .0001f && args.streetLampOn,
+              "Night lighting has the wrong ratio in rain");
+      clock.update(args, {{}, {}, false}, .3f, 19.0f, 5.0f, 42u, synchronize);
+      require(std::abs(args.litRatio - nightRatio) < .0001f && args.streetLampOn && args.nightSeed == nightSeed,
+              "Clearing the weather changed window lighting at night");
+    }
+    clock.update(args, {4.99f, 6u, true}, .3f, 19.0f, 5.0f, 42u, true);
+    require(args.litRatio == 1 && args.streetLampOn, "Synchronized windows faded before dawn");
+    clock.update(args, {5.0f, 6u, true}, .3f, 19.0f, 5.0f, 42u, true);
+    require(args.litRatio == 0 && args.streetLampOn, "Synchronized windows stayed lit at dawn in rain");
+    clock.update(args, {{}, {}, false}, .3f, 19.0f, 5.0f, 42u, true);
+    require(args.litRatio == 0 && !args.streetLampOn, "Lamps stayed on after daytime weather cleared");
+  }
+  void testMidnightWithSeparatedClockUpdates() {
+    WindowLightArgs args;
+    WindowLightClock clock;
+    clock.update(args, {23.0f + 59.0f / 60.0f, 5u, false}, 1.0f, 19.0f, 5.0f, 42u);
+    const uint32_t seed = args.nightSeed;
+    clock.update(args, {0.0f, {}, {}}, 1.0f, 19.0f, 5.0f, 42u);
+    require(args.nightSeed == seed && args.litRatio == .5f, "Midnight with the prior date reshuffled windows");
+    clock.update(args, {{}, 6u, {}}, 1.0f, 19.0f, 5.0f, 42u);
+    require(args.nightSeed == seed, "A late date update reshuffled windows");
+    clock.update(args, {19.0f, 6u, false}, 1.0f, 19.0f, 5.0f, 42u);
+    require(args.nightSeed != seed && args.litRatio == 1, "The next evening did not start a new pattern");
+
+    WindowLightClock dateFirst;
+    dateFirst.update(args, {23.0f + 59.0f / 60.0f, 5u, false}, 1.0f, 19.0f, 5.0f, 42u);
+    dateFirst.update(args, {{}, 6u, {}}, 1.0f, 19.0f, 5.0f, 42u);
+    require(args.nightSeed == seed, "An early date update reshuffled windows");
+    dateFirst.update(args, {0.0f, {}, {}}, 1.0f, 19.0f, 5.0f, 42u);
+    require(args.nightSeed == seed, "The clock update after an early date reshuffled windows");
+
+    WindowLightClock scripted;
+    scripted.update(args, {23.0f + 59.0f / 60.0f, 6u, false}, 1.0f, 19.0f, 5.0f, 42u);
+    const uint32_t scriptSeed = args.nightSeed;
+    scripted.update(args, {0.0f, 6u, false}, 1.0f, 19.0f, 5.0f, 42u);
+    require(args.nightSeed == scriptSeed, "A scripted midnight rollover reshuffled windows");
+    scripted.update(args, {19.0f, 6u, false}, 1.0f, 19.0f, 5.0f, 42u);
+    require(args.nightSeed != scriptSeed, "The next scripted evening reused the same pattern");
+    const uint32_t nextSeed = args.nightSeed;
+    scripted.update(args, {0.0f, 0u, false}, 1.0f, 19.0f, 5.0f, 42u);
+    require(args.nightSeed == nextSeed, "A wrapped date reshuffled the current night's windows");
+    scripted.update(args, {19.0f, 0u, false}, 1.0f, 19.0f, 5.0f, 42u);
+    require(args.nightSeed != nextSeed && args.nightSeed != scriptSeed, "A wrapped date reused an earlier pattern");
+  }
+  void testTextureRules() {
     WindowLightRules rules;
     require(rules.configure("  Glass;\nWINDOW\r\n; ") && rules.textureRuleCount() == 2, "Rule parsing failed");
     require(rules.matchesTextureName("C:/textures/WINDOW_lit.dds") && !rules.matchesTextureName("wall"), "Case-insensitive matching failed");
     require(!rules.configure("  Glass;\nWINDOW\r\n; "), "Unchanged rules rebuilt");
     rules.configure("");
     require(!rules.matchesTextureName("glass"), "Removed rules remained active");
+
+    using Lighting = WindowLightClass;
+    WindowLightTextureRules textureRules;
+    require(textureRules.configure("Glass;Window", "Lamp", "Grid;Tile", true), "Texture lists did not initialize");
+    require(textureRules.classify("wall.dds") == Lighting::None, "An unmatched texture was classified");
+    require(textureRules.classify("GLASS.dds") == Lighting::Islands, "An island texture was not classified");
+    require(textureRules.classify("road_LAMP.dds") == Lighting::StreetLamp, "A street lamp texture was not classified");
+    require(textureRules.classify("Facade_TILE.dds") == Lighting::UvGrid, "A UV grid texture was not classified");
+    require(textureRules.classify("Grid_Window.dds") == Lighting::UvGrid, "UV grid must take precedence over islands");
+    require(textureRules.classify("Grid_Lamp_Glass.dds") == Lighting::StreetLamp, "Lamp must take precedence over UV grid and islands");
+    require(!textureRules.configure("Glass;Window", "Lamp", "Grid;Tile", true), "Unchanged lists rebuilt");
+    require(textureRules.configure("Glass;Window", "Lamp", "Grid;Tile", false), "Changing the lamp toggle had no effect");
+    require(textureRules.classify("Grid_Lamp_Glass.dds") == Lighting::UvGrid, "Disabled lamps hid a UV grid match");
+    require(textureRules.configure("Glass;Window", "Lamp", "Tile", false), "A UV grid list edit had no effect");
+    require(textureRules.classify("Grid_Lamp_Glass.dds") == Lighting::Islands, "Removing a UV grid rule hid an island match");
+
+    require(WindowLightTextureRules::combine(Lighting::Islands, Lighting::UvGrid) == Lighting::UvGrid
+         && WindowLightTextureRules::combine(Lighting::UvGrid, Lighting::Islands) == Lighting::UvGrid,
+            "Original and replacement names must agree on UV grid precedence");
+    require(WindowLightTextureRules::combine(Lighting::UvGrid, Lighting::StreetLamp) == Lighting::StreetLamp
+         && WindowLightTextureRules::combine(Lighting::StreetLamp, Lighting::UvGrid) == Lighting::StreetLamp,
+            "Original and replacement names must agree on lamp precedence");
+    require(WindowLightTextureRules::combine(Lighting::None, Lighting::Islands) == Lighting::Islands,
+            "An unmatched name hid another name's classification");
+  }
+  void testPacking() {
     RtSurface surface;
     surface.positionBufferIndex = 0;
     surface.wetnessTag = 0x02000abc;
     std::array<unsigned char, kSurfaceGPUSize> baseline {}, classified {};
     size_t offset = 0;
     surface.writeGPUData(baseline.data(), offset);
-    for (uint8_t cls = 0; cls <= 2; ++cls) {
+    for (uint8_t cls = 0; cls <= uint8_t(WindowLightClass::UvGrid); ++cls) {
       surface.windowLightClass = cls;
       offset = 0;
       surface.writeGPUData(classified.data(), offset);
@@ -60,7 +145,7 @@ namespace dxvk {
   void testEyes() {
     RtSurface surface;
     surface.positionBufferIndex = 0;
-    surface.windowLightClass = 1;
+    surface.windowLightClass = uint8_t(WindowLightClass::UvGrid);
     surface.wetnessTag = 0x020001ff;
     surface.eyeParams.emplace();
     surface.eyeParams->eyeballOrigin = Vector3(1, 2, 3);
@@ -118,7 +203,8 @@ namespace dxvk {
 }
 int main() {
   try {
-    dxvk::testClock(); dxvk::testRulesAndPacking(); dxvk::testEyes(); dxvk::testTopology();
+    dxvk::testClock(); dxvk::testWeatherIsolation(); dxvk::testMidnightWithSeparatedClockUpdates();
+    dxvk::testTextureRules(); dxvk::testPacking(); dxvk::testEyes(); dxvk::testTopology();
     std::cout << "Window clock, packing, matching and topology tests passed\n";
   } catch (const dxvk::DxvkError& error) {
     dxvk::Logger::err(error.message());

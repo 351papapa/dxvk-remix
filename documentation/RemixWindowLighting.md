@@ -1,23 +1,40 @@
 # Window and street lamp lighting
 
-Enable `rtx.windowLight.enabled` in Material Options > Window Lighting. It
+Enable `rtx.windowLight.enabled` in Game Setup > Step 2: Parameter Tuning > Window Lighting. It
 defaults off. This module gates an existing opaque material's emission; the
 material must already have an emissive color/texture and nonzero intensity.
 It does not create point lights or replace the emission texture.
 
 ## Matching
 
-`textureNames` contains case-insensitive name fragments separated by semicolons
-or line breaks. It matches replacement albedo filenames and original texture
+Each list contains case-insensitive name fragments separated by semicolons
+or line breaks. The lists match replacement albedo filenames and original texture
 names from schema 1 DffCapture JSON under `logs/DffDrawCalls` next to the game
 executable (its parent for a `.trex` host). Ambiguous original names are skipped.
 The captured original texture hash survives replacement and retained reuse.
 Use the wetness menu's capture-map reload button after changing capture files.
 
-`streetLampsEnabled` defaults off. When enabled, `streetLampTextureNames` uses
-the same matching rules and takes precedence over window rules. Lamps switch
-as a group and preserve their original emission footprint; windows are randomly
-gated by connected geometry and UV tile. Eye materials are excluded.
+| List | Configuration key | Lighting behavior |
+| --- | --- | --- |
+| Window lighting | `rtx.windowLight.textureNames` | Randomize each connected island and UV tile. |
+| Street lamps | `rtx.windowLight.streetLampTextureNames` | Switch lamps as a group and preserve their original emission footprint. |
+| UV grid | `rtx.windowLight.uvGridTextureNames` | Share one random on/off value across all matching geometry using the same UV tile. |
+
+Drag a name chip to any of the other lists to move it. Street lamp lighting is
+controlled by `rtx.windowLight.streetLampsEnabled`, which defaults off. Enabled
+street lamp matches have highest priority, followed by UV grid and regular
+window matches. Eye materials are excluded from all three lists.
+
+UV grid tiles use signed integer coordinates computed by flooring the mesh's
+interpolated UV0 at the surface hit, before texture transforms or displacement.
+Each tile covers one UV unit in both directions.
+When randomization is enabled, matching surfaces in the same tile share a hash
+of the tile coordinates and the current night's seed, even across separate meshes.
+The result is a binary multiplier on the authored emissive intensity. A lit
+tile uses the original intensity and an unlit tile uses zero. For example, all
+matched surfaces in U1 V1 light up together when that tile is on, and the
+surfaces in U1 V2 stay dark when that tile is off. A triangle crossing a tile
+boundary can light up on one side of that boundary.
 
 ## Host clock
 
@@ -40,12 +57,22 @@ starts at `litRatio` and falls linearly to zero at the end. Outside the interval
 windows and lamps are off, except that bad weather enables lamps. Equal start
 and end hours select a constant night. `nightSeed` changes the random pattern.
 For a night crossing midnight the preceding day's ordinal remains in use after
-midnight, so the pattern does not reshuffle until the next evening.
+midnight, so the pattern does not reshuffle until the next evening. The active
+night ordinal stays stable if the time and day updates arrive separately. A new
+evening can get a new pattern even when a scripted clock did not advance the date.
+
+**Randomize Lighting** is checked by default and applies the lit share
+to both window lists. Uncheck it to switch on all matching windows during the
+night interval and turn them off at dawn. The equivalent configuration is
+`rtx.windowLight.syncWithStreetLamps = True`. Both window lists use game time in
+either mode. The bad-weather override only applies to street lamps.
 
 ## Implementation and limits
 
 The 256-byte surface record remains unchanged in size. Bits 15..16 of data13.z
-store classification; non-eye data15.xy stores island offset and stable hash.
+store classification. The island class uses non-eye data15.xy for island offset
+and stable hash. UV grid classification requires only the tile at the hit and the
+night seed.
 Eye origins, SCCR shell slots and wetness bits keep their original layout.
 Offsets belong to each uploaded surface slot, including split meshes, rather
 than being overwritten on a shared CPU instance. Serial, parallel, incremental
@@ -71,11 +98,9 @@ or unsafe numerical ranges conservatively retain separate triangle roots.
 
 Unmappable or unsupported source formats still fall back to one island per
 triangle. GPU-only vertex-shader output cannot be replaced with its untransformed
-input to infer connectivity. No synchronous GPU readback is added. The shader
-still adds the integer tile of its transformed, interpolated UV to the random
-identity, preserving independent windows in repeated wall textures. Grouping
-therefore does not force different UV tiles or separate geometry draws to share
-one switch.
+input to infer connectivity. No synchronous GPU readback is added. In island
+mode the shader also adds the integer tile of its transformed, interpolated UV
+to the random identity, preserving independent windows in repeated wall textures.
 
 `[WindowTopology] built` and `fallback` log lines report the source geometry hash,
 triangle/group counts, matched/ambiguous edges, tolerances and buffer readability.
@@ -93,8 +118,9 @@ performance improvement is claimed without a scene benchmark.
 ## Validation
 
 `test_window_light` covers midnight/day changes, missing clock values, lamp
-weather override, packed ABI isolation, name rules, duplicated vertices,
-16/32-bit indices and truncated buffers. `test_window_topology` covers duplicated
+weather override in both randomization modes, all packed class values, list
+precedence and changes, duplicated vertices, 16/32-bit indices and truncated
+buffers. `test_window_topology` covers duplicated
 quad vertices with position/UV perturbations, adjacent bucket boundaries, UV
 seams, corner-only contacts, overlapping/non-manifold faces, triangle strips/fans,
 malformed buffers and conservative limits. `tests/rtx/apps/D3D9WindowLighting`

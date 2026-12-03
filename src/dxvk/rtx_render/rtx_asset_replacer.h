@@ -128,6 +128,8 @@ namespace dxvk {
     std::vector<AssetReplacement> replacements;
     // Indicates anything using this ReplacementBucket should stop rendering and be cleaned up
     mutable std::atomic<bool> stale { false };
+
+    bool hasSingleTranslucentWaterMaterial(bool sourceHasSingleMaterial) const;
   };
 
   struct SecretReplacement {

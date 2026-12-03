@@ -702,6 +702,8 @@ rtx_shaders = custom_target(
   depends: [numos_haze_headers],
   depend_files: files(
     'shaders/rtx/pass/water_hull.comp.slang',
+    'shaders/rtx/pass/local_water/local_water_probe.comp.slang',
+    'shaders/rtx/pass/local_water/local_water_probe_args.h',
     'shaders/rtx/pass/bloom/bloom_underwater_sun.comp.slang',
     'shaders/rtx/pass/bloom/bloom_underwater_sun.h',
     'shaders/rtx/pass/bloom/solar_halo.slangh',
@@ -734,12 +736,11 @@ numos_lib = static_library('numos', files([
     '../../submodules/numos/src/ground_field.cpp',
     '../../submodules/numos/src/layout.cpp',
     '../../submodules/numos/src/log.cpp',
-    '../../submodules/numos/src/renderer_api.cpp',
     '../../submodules/numos/src/seed.cpp',
     '../../submodules/numos/src/settings.cpp',
     '../../submodules/numos/src/shaders.cpp',
     '../../submodules/numos/src/weather.cpp',
-  ]), numos_renderer_overlay_source,
+  ]), numos_renderer_overlay_sources,
   include_directories : [numos_renderer_overlay_headers, include_directories('../../submodules/numos/include', '../../submodules/numos/shaders', '../../submodules/numos/src')],
   override_options    : ['cpp_std='+dxvk_cpp_std],
   cpp_args            : dxvk_is_msvc ? ['/D_CRT_SECURE_NO_WARNINGS'] : []

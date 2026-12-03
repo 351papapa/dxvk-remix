@@ -34,6 +34,7 @@
 #include "rtx_pre_exposure.h"
 #include "rtx_photometer.h"
 #include "rtx_numos.h"
+#include "rtx_options.h"
 #include "numos/renderer.h"
 
 #include <algorithm>
@@ -250,7 +251,8 @@ namespace dxvk {
     {
       // Scene EV100 of the metered grey card: its luminance in cd/m^2 from the sky provider's calibration
       // (NUMOS's lux per unit is also its cd/m^2 per radiance unit), 1 without one.
-      const numos::FrameOutputs* numosOutputs = device()->getCommon()->metaNumos().outputs();
+      const numos::FrameOutputs* numosOutputs = RtxOptions::skyMode() == SkyMode::Numos
+        ? device()->getCommon()->metaNumos().outputs() : nullptr;
       const float candelaPerUnit = numosOutputs && numosOutputs->luxPerUnit > 0.0f ? numosOutputs->luxPerUnit : 1.0f;
       args.evOffset = std::log2(candelaPerUnit * 100.0f / 12.5f);
       args.compensationNightStops = compensationNightStops();

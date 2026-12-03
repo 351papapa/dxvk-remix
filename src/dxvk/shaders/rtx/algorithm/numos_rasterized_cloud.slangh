@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "rtx/utility/color.slangh"
+
+// Match the illuminated cloud to a brighter game sky using linear radiance in one exposure
+// space. Scale RGB together so the cloud keeps its lighting color, opacity and edge softness.
+float numosRasterizedCloudGain(vec3 cloud, float opacity, vec3 rasterSky, vec3 numosSky)
+{
+  const float cloudLuma = calcBt709Luminance(max(cloud, vec3(0.0f)));
+  const float rasterLuma = opacity * calcBt709Luminance(max(rasterSky, vec3(0.0f)));
+  const float numosLuma = opacity * calcBt709Luminance(max(numosSky, vec3(0.0f)));
+  if (rasterLuma <= numosLuma || cloudLuma <= numosLuma)
+  {
+    return 1.0f;
+  }
+
+  // Reduce compensation in the cloud's shadows and where its highlights already stand out.
+  const float litShare = 1.0f - numosLuma / cloudLuma;
+  const float headroom = 1.0f - smoothstep(1.25f, 1.75f, cloudLuma / rasterLuma);
+  const float gainCap = 0.8f;
+  const float skyDifferenceGain = 0.65f * (rasterLuma - numosLuma) / cloudLuma;
+  return 1.0f + min(skyDifferenceGain, gainCap) * litShare * headroom;
+}

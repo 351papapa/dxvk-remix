@@ -47,6 +47,7 @@
 #include "rtx_render/rtx_restir_gi_rayquery.h"
 #include "rtx_render/rtx_pt_performance.h"
 #include "rtx_render/rtx_neural_radiance_cache.h"
+#include "rtx_render/rtx_numos_rasterized_sky.h"
 #include "rtx_render/rtx_numos_ui.h"
 #include "rtx_render/rtx_option_layer_gui.h"
 #include "rtx_render/rtx_scene_manager.h"
@@ -903,11 +904,13 @@ namespace dxvk {
     }
 
     // The graphics presets do not set the haze and cloud settings.
-    if (numosSky) {
+    if (numosSky || NumosRasterizedSky::cloudsInRasterizedSky()) {
       columns.nextColumn();
 
-      sectionHeader("Night Settings");
-      showNumosUserNight(ctx.ptr());
+      if (numosSky) {
+        sectionHeader("Night Settings");
+        showNumosUserNight(ctx.ptr());
+      }
 
       sectionHeader("Haze Settings");
       showNumosUserHaze(ctx.ptr());

@@ -1289,15 +1289,10 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
 #ifdef ENABLE_SURFACE_WETNESS
   if (surface.wetnessTag && cb.wetnessArgs.enabled) {
     const uint wetnessTag = surface.wetnessTag;
-    const bool roughnessOnly = cb.wetnessArgs.nonRoadRoughnessOnly != 0u &&
-      cb.wetnessArgs.roadOnly != 0u && (wetnessTag >> 24) == 2u && (wetnessTag & 0x500u) == 0u;
-    const bool wetnessAllowed = (wetnessTag & 0x800u) == 0u &&
-      ((wetnessTag >> 24) != 2u || cb.wetnessArgs.roadOnly == 0u || (wetnessTag & 0x500u) != 0u || roughnessOnly);
-    const bool bypassZones = (wetnessTag & 0x400u) != 0u || cb.wetnessArgs.respectNoRainZones == 0u;
     const uint wetClass = (wetnessTag >> 24) & 0xFFu;
     const bool wetWorldGround = wetClass == 2u && wetStaticGround(surface);
-    float zoneExposure = wetnessAllowed ? 1.0f : 0.0f;
-    if (wetnessAllowed && !bypassZones) {
+    float zoneExposure = 1.0f;
+    if (cb.wetnessArgs.respectNoRainZones != 0u) {
       // Static pavement can use an alpha-blended material without pooling water.
       const bool featherWorldSurface = wetClass == 2u && surface.isStatic &&
         !surface.isParticle && !surface.isAnimatedWater && !surface.isPlayerModel;
@@ -1320,7 +1315,7 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
       }
 
 #if defined(RAY_TRACING_PRIMARY_RAY)
-      if (wetWorldGround && !roughnessOnly) {
+      if (wetWorldGround) {
         const float camDist = length(surfaceInteraction.position - cameraGetWorldPosition(cb.camera));
         const float units = max(cb.metersToWorldUnitScale, 0.0001f);
         const float rain = wetRainIntensity(wetnessTag) * zoneExposure;
@@ -1564,65 +1559,6 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
         const float horizW = 1.0f - slideW;
         const vec3 localPos = mul(invRot, surfaceInteraction.position - trans);
 
-        if (slideW > 0.001f) {
-          const float vGridScale = max(cb.wetnessArgs.rippleVehicleGridScale, 0.5f);
-          const float vSpawnPeriod = max(cb.wetnessArgs.rippleVehicleSpawnPeriod, 0.1f);
-          const float vRippleSpeed = max(cb.wetnessArgs.rippleVehicleRadius, 0.05f);
-
-          const vec2 vGridPos = localPos.xy * vGridScale;
-          const vec2 vCell = floor(vGridPos);
-
-          float vVis = 0.0f;
-          float vRough = 0.0f;
-          vec3 vNorm = vec3(0.0f);
-          for (int oy = -1; oy <= 1; ++oy) {
-            for (int ox = -1; ox <= 1; ++ox) {
-              const vec2 ncell = vCell + vec2(float(ox), float(oy));
-              const vec2 h = wetHash22(ncell);
-              const float seed = h.x;
-              const float spawnOffset = seed * vSpawnPeriod;
-              const float timeSinceSpawn = animTime - spawnOffset;
-              const float cycle = floor(timeSinceSpawn / vSpawnPeriod);
-              const float localT = timeSinceSpawn - cycle * vSpawnPeriod;
-              const float cellLife = 0.7f * lerp(0.85f, 1.25f, frac(seed * 7.3f));
-              if (localT < 0.0f || localT > cellLife) {
-                  continue;
-                }
-              const float tnorm = localT / cellLife;
-
-              const vec2 cycleJitter = (wetHash22(ncell + vec2(97.0f, cycle * 0.618f)) - 0.5f) * 0.8f;
-              const vec2 centerJitter = (wetHash22(ncell + 17.0f) - 0.5f) * 0.7f;
-              const vec2 dropCenter = (ncell + 0.5f + centerJitter + cycleJitter) / vGridScale;
-              const float rippleRadius = vRippleSpeed * lerp(0.85f, 1.15f, frac(seed * 3.1f + cycle * 0.37f)) * localT;
-              const float dist = length(localPos.xy - dropCenter);
-              const float ringDist = abs(dist - rippleRadius);
-              const float ringThickness = max(0.07f * (0.5f + 0.5f * tnorm), 0.02f);
-              float ringMask = saturate(1.0f - ringDist / ringThickness);
-              ringMask *= smoothstep(0.12f, 0.30f, tnorm) * (1.0f - smoothstep(0.78f, 0.98f, tnorm));
-              if (ringMask < 0.003f) {
-                  continue;
-                }
-
-              const float ringAmp = 1.36f * lerp(0.7f, 1.0f, tnorm);
-              const vec2 toDrop = dist > 1e-5f ? (localPos.xy - dropCenter) / dist : vec2(1.0f, 0.0f);
-              const vec3 ringDir = normalize(vec3(toDrop.x, toDrop.y, -0.45f));
-              vNorm += ringDir * (ringMask * ringAmp * 0.09f);
-              vRough += ringMask * ringAmp * 0.38f;
-              vVis += ringMask * ringAmp * 0.75f;
-            }
-          }
-
-          const float vMask = saturate(vVis * 2.0f) * slideW * wetStrength;
-          if (vMask > 0.0001f) {
-            const float vOffLen = length(vNorm);
-            if (vOffLen > 0.0005f) {
-                vNorm = normalize(vNorm) * (vOffLen * 0.45f);
-              }
-            normal = normalize(normal + vNorm * (vMask * absNz));
-            roughness = saturate(roughness + saturate(vRough) * 0.28f * wetStrength);
-          }
-        }
-
         if (horizW > 0.001f) {
           const vec3 localNrm = mul(invRot, surfaceInteraction.geometryNormal);
           const vec3 an = abs(localNrm);
@@ -1705,7 +1641,6 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
     }
   }
 
-  roughness = lerp(roughness, saturate(cb.wetnessArgs.rainEndRoughness), cb.wetnessArgs.rainEndRoughnessWeight);
 
 #endif
 
@@ -1867,17 +1802,11 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
     {
       const int2 windowCell = int2(floor(surfaceInteraction.textureCoordinates));
       const uint windowIslandId = windowIslandIds[surface.windowIslandBase + primitiveIndex];
-      uint windowHash = surface.windowStableHash * 0x9E3779B1u
-                      ^ uint(surface.hashPacked) * 0x85EBCA77u
-                      ^ windowIslandId * 0xC2B2AE3Du
-                      ^ uint(windowCell.x) * 0x165667B1u
-                      ^ uint(windowCell.y) * 0x27D4EB2Fu
-                      ^ cb.windowLightArgs.nightSeed;
-      windowHash = (windowHash ^ (windowHash >> 16)) * 0x7FEB352Du;
-      windowHash = (windowHash ^ (windowHash >> 15)) * 0x846CA68Bu;
-      windowHash = windowHash ^ (windowHash >> 16);
-      const float windowRandom = float(windowHash & 0xFFFFFFu) * (1.0f / 16777216.0f);
-      if (windowRandom >= saturate(cb.windowLightArgs.litRatio))
+      const uint windowHash = surface.windowStableHash * 0x9E3779B1u
+                            ^ uint(surface.hashPacked) * 0x85EBCA77u
+                            ^ windowIslandId * 0xC2B2AE3Du
+                            ^ windowLightCellHash(windowCell);
+      if (windowLightHashIsDark(windowHash))
       {
         emissiveColor = vec3(0.0f);
       }
@@ -1907,6 +1836,11 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
       worldToTangent,
       minimalRayInteraction
     );
+  }
+
+  if (surfaceInteraction.windowUvGridDark)
+  {
+    opaqueSurfaceMaterialInteraction.emissiveRadiance = vec3(0.0f);
   }
 
   return opaqueSurfaceMaterialInteraction;

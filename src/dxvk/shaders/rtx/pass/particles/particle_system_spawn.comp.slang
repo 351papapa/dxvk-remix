@@ -97,9 +97,7 @@ float wetRoadAtContact(float3 position, out uint id, out float3 hit, out float z
   if (id >= surfaceCount || !wetStaticGround(surfaces[id])) { return 0; }
   uint tag = surfaces[id].wetnessTag;
   if ((tag >> 24) != 2u) { return 0; }
-  if ((tag & 0x800u) != 0 || (cb.wetnessArgs.roadOnly != 0 && (tag & 0x500u) == 0)) { return 0; }
-  bool bypass = (tag & 0x400u) != 0 || cb.wetnessArgs.respectNoRainZones == 0;
-  zoneExposure = bypass ? 1.0f : wetGroundExposure(hit);
+  zoneExposure = cb.wetnessArgs.respectNoRainZones != 0u ? wetGroundExposure(hit) : 1.0f;
   return saturate(resolveWeatherWetness(tag, cb.wetnessArgs));
 }
 
