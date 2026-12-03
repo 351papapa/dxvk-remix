@@ -914,21 +914,44 @@ vec3 rasterizedDuskBackdropDelta(vec3 backdrop, vec3 direction)
   return (graded - backdrop) * weight;
 }
 
-vec3 rasterizedDuskVioletDelta(vec3 skyRadiance, vec3 direction)
+vec3 rasterizedDuskColorDelta(vec3 skyRadiance, vec3 direction)
 {
   const vec4 phase = cb.sunHazeWeatherAndPhase;
-  const float height = direction.z;
-  const float strength = (0.95f * phase.x + 0.97f * phase.y) * smoothstep(0.14f, 0.34f, height);
+  const float strength = 0.95f * phase.x + 0.97f * phase.y;
   if (strength <= 0.0f || phase.w > 0.5f) {
     return vec3(0.0f);
   }
 
+  const float height = direction.z;
   const float weight = strength * (1.0f - rasterizedTwilightDiskMask(dot(direction, cb.sunHazeDirectionAndDisk.xyz)));
-  // Keep the horizon's warm band and grade the visible clouds and air with the upper sky.
+  const float luminance = calcBt709Luminance(skyRadiance);
+  const float upperWeight = smoothstep(0.14f, 0.34f, height);
   const vec3 violet = vec3(0.23f, 0.036f, 0.74f);
-  const float luminanceScale = lerp(0.85f, 0.48f, smoothstep(0.17f, 0.43f, height));
-  const vec3 graded = violet * (calcBt709Luminance(skyRadiance) * luminanceScale / calcBt709Luminance(violet));
-  return (graded - skyRadiance) * weight;
+  const float upperLuminance = lerp(0.85f, 0.48f, smoothstep(0.17f, 0.43f, height));
+  const vec3 upper = violet * (luminance * upperLuminance / calcBt709Luminance(violet));
+  vec3 delta = (upper - skyRadiance) * upperWeight;
+
+  const float lowerWeight = (1.0f - upperWeight) * smoothstep(-0.055f, -0.012f, height) *
+    (1.0f - smoothstep(0.15f, 0.222f, height));
+  if (lowerWeight > 0.0f) {
+    // Keep the orange-red band level with the sun, then blend through gold and warm white.
+    const float sunHeight = cb.sunHazeDirectionAndDisk.z;
+    const float aboveSun = height - sunHeight;
+    // The reddish glow is strongest with the sun within about one degree of the horizon.
+    const float redAtHorizon = smoothstep(-0.054f, -0.018f, sunHeight) *
+      (1.0f - smoothstep(0.016f, 0.048f, sunHeight));
+    const float gold = smoothstep(0.024f, 0.039f, aboveSun);
+    const float pale = smoothstep(0.050f, 0.076f, aboveSun);
+    const float lavender = smoothstep(0.094f, 0.178f, aboveSun);
+    const vec3 ember = lerp(vec3(1.0f, 0.72f, 0.48f), vec3(1.0f, 0.18f, 0.12f), redAtHorizon);
+    vec3 lowerPalette = lerp(ember, vec3(1.0f, 0.58f, 0.22f), gold);
+    lowerPalette = lerp(lowerPalette, vec3(1.0f, 0.87f, 0.78f), pale);
+    lowerPalette = lerp(lowerPalette, vec3(0.64f, 0.29f, 0.77f), lavender);
+    const float lowerLuminance = lerp(lerp(0.84f, 0.66f, redAtHorizon), 0.92f, gold);
+    const vec3 lower = lowerPalette * (luminance * lowerLuminance / calcBt709Luminance(lowerPalette));
+    delta += (lower - skyRadiance) * lowerWeight;
+  }
+  return delta * weight;
 }
 
 vec3 warmSunScatterDelta(vec3 scatter, float weight)
@@ -1592,9 +1615,9 @@ vec4 compositeResult(
 #if COMPOSITE_SKY_PROVIDER
   if (gradeRasterizedSky) {
     // Grade the composed sky before restoring foreground emission and native volume scatter.
-    radianceOutput += rasterizedDuskVioletDelta(radianceOutput, primaryRayDirections.worldDirection);
+    radianceOutput += rasterizedDuskColorDelta(radianceOutput, primaryRayDirections.worldDirection);
     if (trackSkyLayer) {
-      radianceLayer += rasterizedDuskVioletDelta(radianceLayer, primaryRayDirections.worldDirection);
+      radianceLayer += rasterizedDuskColorDelta(radianceLayer, primaryRayDirections.worldDirection);
     }
   }
   if (separateNativeScatter)

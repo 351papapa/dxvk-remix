@@ -10,8 +10,10 @@ the twilight hue while retaining their luminance. The sun disk, local-light
 haze and atmospheric transmittance are preserved.
 
 The upper dusk sky also receives a deeper blue-violet grade after NUMOS
-composition so clouds and air follow the same color. The low horizon band
-and the sun disk keep their existing palette.
+composition so clouds and air follow the same color. The lower bands
+grade upward through thin gold and warm white into violet. The
+orange-red glow comes in at sun level as it approaches the horizon
+and fades out after it sets. The sun disk retains its original color.
 
 ## 2026-12-03 — Numos haze with the original sky
 
