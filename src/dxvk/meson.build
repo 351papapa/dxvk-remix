@@ -268,6 +268,8 @@ dxvk_src = files([
   'rtx_render/rtx_draw_call_tracker.h',
   'rtx_render/rtx_dust_particles.cpp',
   'rtx_render/rtx_dust_particles.h',
+  'rtx_render/rtx_depth_ribbon.cpp',
+  'rtx_render/rtx_depth_ribbon.h',
   'rtx_render/rtx_env.cpp',
   'rtx_render/rtx_env.h',
   'rtx_render/rtx_external_effect_image.cpp',
@@ -707,6 +709,9 @@ rtx_shaders = custom_target(
     'shaders/rtx/pass/bloom/bloom_underwater_sun.comp.slang',
     'shaders/rtx/pass/bloom/bloom_underwater_sun.h',
     'shaders/rtx/pass/bloom/solar_halo.slangh',
+    'shaders/rtx/pass/depth_ribbon/depth_ribbon.h',
+    'shaders/rtx/pass/depth_ribbon/depth_ribbon_vertex.vert.slang',
+    'shaders/rtx/pass/depth_ribbon/depth_ribbon_fragment.frag.slang',
   ),
   command: [ python_interpreter ] + rtx_shaders_command_arguments
 )

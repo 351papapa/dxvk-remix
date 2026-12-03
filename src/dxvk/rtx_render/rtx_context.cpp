@@ -47,6 +47,7 @@
 #include "rtx_sharc.h"
 #include "rtx_pt_performance.h"
 #include "rtx_fork_hooks.h"
+#include "rtx_depth_ribbon.h"
 #include "rtx_fork_light_bvh_pass.h"
 #include "rtx_fork_shadow_rays.h"
 #include "rtx_fork_d3d9_alpha.h"
@@ -229,6 +230,7 @@ namespace dxvk {
   }
 
   RtxContext::~RtxContext() {
+    releaseDepthRibbon(*this);
     logPerfSummary("at exit");
     getCommonObjects()->metaExporter().waitForAllExportsToComplete();
 
@@ -3049,6 +3051,7 @@ namespace dxvk {
   }
 
   void RtxContext::dispatchScreenOverlay(Resources::RaytracingOutput& rtOutput) {
+    drawDepthRibbon(*this, m_state, rtOutput);
     fork_hooks::dispatchScreenOverlay(*this, rtOutput);
   }
 
