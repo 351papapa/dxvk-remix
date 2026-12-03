@@ -17,7 +17,10 @@ The upper dusk sky also receives a deeper blue-violet grade after NUMOS
 composition so clouds and air follow the same color. ExtraSunny grades from
 violet to cobalt and deep blue. Sunny uses teal-gray that darkens and loses
 saturation with altitude, with a muted rose-gray glow above its cool horizon
-opposite the sun. Orange-red,
+opposite the sun. The high sky fades close to black at the zenith, retaining
+teal in Sunny and deep blue in ExtraSunny. As the sun approaches the horizon,
+the sky grade blends into its feathered rim and the bright air and cloud
+aureole rolls off into warm gold. Orange-red,
 gold, and warm-white glows overlap below it. They broaden and rise near the
 sun and feather away toward either side. The warm crest sits just above the
 horizon and blends down into darker air as the sun sets.

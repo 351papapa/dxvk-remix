@@ -870,8 +870,16 @@ void applySkyContribution(
 #if COMPOSITE_SKY_PROVIDER
 float rasterizedTwilightDiskMask(float sunCos)
 {
-  return cb.sunHazeDirectionAndDisk.w < 1.0f
-    ? smoothstep(cb.sunHazeWeatherAndPhase.z, cb.sunHazeDirectionAndDisk.w, sunCos) : 0.0f;
+  const float disk = cb.sunHazeDirectionAndDisk.w;
+  if (disk >= 1.0f) {
+    return 0.0f;
+  }
+  const float edge = cb.sunHazeWeatherAndPhase.z;
+  const float duskFeather = (1.0f - cb.sunHazeWeatherAndPhase.w) *
+    (1.0f - smoothstep(0.018f, 0.096f, cb.sunHazeDirectionAndDisk.z));
+  // Protect the bright center while letting the sunset grade reach the translucent rim.
+  return smoothstep(lerp(edge, disk, 0.58f * duskFeather),
+    lerp(disk, 1.0f, 0.70f * duskFeather), sunCos);
 }
 
 float rasterizedTwilightWeight(vec3 direction)
@@ -886,8 +894,8 @@ float rasterizedTwilightWeight(vec3 direction)
 
 vec3 rasterizedSunnyDuskUpper(float height, float offSun)
 {
-  const vec3 teal = lerp(vec3(0.16f, 0.24f, 0.25f), vec3(0.23f, 0.25f, 0.24f), offSun);
-  const vec3 gray = lerp(vec3(0.19f, 0.206f, 0.217f), vec3(0.196f, 0.20f, 0.197f), offSun);
+  const vec3 teal = lerp(vec3(0.12f, 0.24f, 0.266f), vec3(0.145f, 0.218f, 0.233f), offSun);
+  const vec3 gray = lerp(vec3(0.125f, 0.177f, 0.195f), vec3(0.119f, 0.173f, 0.194f), offSun);
   return lerp(teal, gray, smoothstep(0.18f, 0.58f, height));
 }
 
@@ -930,13 +938,14 @@ vec3 rasterizedDuskBackdropDelta(vec3 backdrop, vec3 direction)
 vec3 rasterizedDuskColorDelta(vec3 skyRadiance, vec3 direction)
 {
   const vec4 phase = cb.sunHazeWeatherAndPhase;
-  const float strength = 0.95f * phase.x + 0.97f * phase.y;
+  const float height = direction.z;
+  const float zenith = smoothstep(0.31f, 0.98f, height);
+  const float strength = lerp(0.95f * phase.x + 0.97f * phase.y, phase.x + phase.y, zenith);
   if (strength <= 0.0f || phase.w > 0.5f) {
     return vec3(0.0f);
   }
 
   const vec3 sun = cb.sunHazeDirectionAndDisk.xyz;
-  const float height = direction.z;
   const float azimuthLength = sqrt(max(dot(direction.xy, direction.xy) * dot(sun.xy, sun.xy), 1e-8f));
   const float azimuthCos = clamp(dot(direction.xy, sun.xy) / azimuthLength, -1.0f, 1.0f);
   const float azimuthHalfSine = sqrt(0.5f * (1.0f - azimuthCos));
@@ -953,7 +962,7 @@ vec3 rasterizedDuskColorDelta(vec3 skyRadiance, vec3 direction)
   const float extraLuminance = lerp(0.85f, 0.48f, smoothstep(0.17f, 0.43f, height)) * lerp(1.0f, 0.52f, coolSky);
   const float sunnyLuminance = lerp(0.55f, 0.24f, smoothstep(0.12f, 0.62f, height)) * lerp(1.0f, 0.84f, offSun);
   const float upperLuminance = lerp(extraLuminance, sunnyLuminance, sunny);
-  const float zenithLuminance = lerp(1.0f, 0.60f, smoothstep(0.34f, 1.0f, height));
+  const float zenithLuminance = lerp(1.0f, 0.012f, zenith);
   const vec3 upper = upperPalette * (luminance * upperLuminance * zenithLuminance / calcBt709Luminance(upperPalette));
   vec3 delta = (upper - skyRadiance) * upperWeight;
 
@@ -1000,12 +1009,24 @@ vec3 rasterizedDuskColorDelta(vec3 skyRadiance, vec3 direction)
   return delta * weight;
 }
 
-vec3 warmSunScatterDelta(vec3 scatter, float weight)
+float rasterizedDuskAureoleWeight(vec3 direction)
+{
+  const vec4 phase = cb.sunHazeWeatherAndPhase;
+  const vec3 sun = cb.sunHazeDirectionAndDisk.xyz;
+  const float lowSun = 1.0f - smoothstep(0.023f, 0.105f, sun.z);
+  return (1.0f - phase.w) * (phase.x + phase.y) * lowSun *
+    smoothstep(0.941f, 0.997f, dot(direction, sun));
+}
+
+vec3 warmSunScatterDelta(vec3 scatter, float weight, float aureole)
 {
   const vec3 hue = cb.sunHazeWeatherAndPhase.w > 0.5f
     ? vec3(1.0f, 0.34f, 0.065f) : vec3(1.0f, 0.095f, 0.048f);
-  const vec3 warmScatter = hue * (calcBt709Luminance(scatter) / calcBt709Luminance(hue));
-  return (warmScatter - scatter) * weight;
+  const float luma = calcBt709Luminance(scatter);
+  const vec3 warmScatter = hue * (luma / calcBt709Luminance(hue));
+  const vec3 warmGold = vec3(1.0f, 0.57f, 0.29f);
+  const vec3 softened = warmGold * (0.57f * luma / calcBt709Luminance(warmGold));
+  return lerp(lerp(scatter, warmScatter, weight), softened, aureole) - scatter;
 }
 #endif
 
@@ -1063,7 +1084,8 @@ void applyAerialPerspective(
     const CameraDirections ray = cameraScreenUVToDirection(cb.camera, screenUV, false);
     const float grade = cb.sunHazeWeatherAndPhase.w > 0.5f ? 0.94f : 0.70f;
     const float strength = grade * rasterizedTwilightWeight(ray.worldDirection);
-    if (strength > 0.0f) {
+    const float aureole = rasterizedDuskAureoleWeight(ray.worldDirection);
+    if (strength > 0.0f || aureole > 0.0f) {
       const float rangeWorld = skyArgs.apFroxelRange / max(abs(ray.viewDirection.z), 1e-6f);
       // Subtract the local lamp and beam glow that the near-field integration already added.
       const bool localAirCached = skyArgs.apLocalLightCount > 0u && rangeWorld > skyArgs.apStartDistance &&
@@ -1071,7 +1093,7 @@ void applyAerialPerspective(
       const vec3 localAir = localAirCached
         ? previousAirlight * hazeVolumeAttenuation * radianceThroughput : vec3(0.0f);
       const vec3 haze = max(airInScatter - localAir, vec3(0.0f));
-      radianceOutput += warmSunScatterDelta(haze, strength);
+      radianceOutput += warmSunScatterDelta(haze, strength, aureole);
     }
   }
   if (skyArgs.apDebugView != kApDebugViewOff && skyArgs.apDebugView != kApDebugViewNoSunOrSky) {
@@ -1547,7 +1569,8 @@ vec4 compositeResult(
     // The visible cloud radiance contains the solar aureole and the air in front of the cloud.
     const float cloudGrade = cb.sunHazeWeatherAndPhase.w > 0.5f ? 0.40f : 0.44f;
     const float weight = cloudGrade * rasterizedTwilightWeight(primaryRayDirections.worldDirection);
-    const vec3 delta = warmSunScatterDelta(cloudOverPixel.rgb, weight);
+    const float aureole = 0.68f * rasterizedDuskAureoleWeight(primaryRayDirections.worldDirection);
+    const vec3 delta = warmSunScatterDelta(cloudOverPixel.rgb, weight, aureole);
     cloudOverPixel.rgb += delta;
     cloudTwilightDelta = delta / cb.skyRadianceScale;
     radianceOutput += cloudTwilightDelta;
@@ -1668,7 +1691,11 @@ vec4 compositeResult(
   }
   if (separateNativeScatter)
   {
-    radianceOutput += nativeVolumeScatter;
+    // At dusk the warm native airlight would otherwise fill the dark zenith after grading.
+    const float overhead = gradeRasterizedSky && cb.sunHazeWeatherAndPhase.w < 0.5f
+      ? (cb.sunHazeWeatherAndPhase.x + cb.sunHazeWeatherAndPhase.y) *
+        smoothstep(0.50f, 0.98f, primaryRayDirections.worldDirection.z) : 0.0f;
+    radianceOutput += nativeVolumeScatter * (1.0f - 0.985f * overhead);
     alphaBlendOutput += nativeAlphaVolumeScatter;
   }
 #endif
