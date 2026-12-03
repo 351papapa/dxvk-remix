@@ -14,11 +14,13 @@ the twilight hue while retaining their luminance. The sun disk, local-light
 haze and atmospheric transmittance are preserved.
 
 The upper dusk sky also receives a deeper blue-violet grade after NUMOS
-composition so clouds and air follow the same color. At a fixed elevation
-the sky transitions to a cooler, darker violet away from the sun. Orange-red,
+composition so clouds and air follow the same color. ExtraSunny grades from
+violet to cobalt and deep blue. Sunny uses teal-gray that darkens and loses
+saturation with altitude, with a muted rose-gray glow above its cool horizon
+opposite the sun. Orange-red,
 gold, and warm-white glows overlap below it. They broaden and rise near the
-sun and feather away toward either side. The orange-red glow starts
-softly before sunset, deepens near the horizon, and then fades.
+sun and feather away toward either side. The warm crest sits just above the
+horizon and blends down into darker air as the sun sets.
 The sun disk retains its original color.
 
 Vice City can optionally tint NUMOS dust with the game's live SunCorona

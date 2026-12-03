@@ -884,6 +884,13 @@ float rasterizedTwilightWeight(vec3 direction)
   return twilight * aroundSun * vertical * (1.0f - rasterizedTwilightDiskMask(sunCos));
 }
 
+vec3 rasterizedSunnyDuskUpper(float height, float offSun)
+{
+  const vec3 teal = lerp(vec3(0.16f, 0.24f, 0.25f), vec3(0.23f, 0.25f, 0.24f), offSun);
+  const vec3 gray = lerp(vec3(0.19f, 0.206f, 0.217f), vec3(0.196f, 0.20f, 0.197f), offSun);
+  return lerp(teal, gray, smoothstep(0.18f, 0.58f, height));
+}
+
 vec3 rasterizedDuskBackdropDelta(vec3 backdrop, vec3 direction)
 {
   const vec4 phase = cb.sunHazeWeatherAndPhase;
@@ -902,15 +909,20 @@ vec3 rasterizedDuskBackdropDelta(vec3 backdrop, vec3 direction)
   }
 
   const float azimuthLength = sqrt(max(dot(direction.xy, direction.xy) * dot(sun.xy, sun.xy), 1e-8f));
-  const float sunward = smoothstep(0.62f, 0.995f, dot(direction.xy, sun.xy) / azimuthLength);
+  const float azimuthCos = clamp(dot(direction.xy, sun.xy) / azimuthLength, -1.0f, 1.0f);
+  const float sunward = smoothstep(0.62f, 0.995f, azimuthCos);
+  const float sunny = phase.x / (phase.x + phase.y);
   const float amber = sunward * (1.0f - smoothstep(0.018f, 0.115f, height));
   const vec3 horizon = lerp(vec3(0.94f, 0.28f, 0.27f), vec3(1.0f, 0.49f, 0.22f), amber);
   vec3 palette = lerp(horizon, vec3(0.76f, 0.13f, 0.43f), smoothstep(0.0f, 0.125f, height));
   palette = lerp(palette, vec3(0.31f, 0.055f, 0.76f), smoothstep(0.085f, 0.248f, height));
   palette = lerp(palette, vec3(0.19f, 0.038f, 0.68f), smoothstep(0.25f, 0.52f, height));
 
-  // Retain the backdrop's lighting variation while deepening the upper violet sky.
-  const float luminance = calcBt709Luminance(backdrop) * lerp(0.96f, 0.57f, smoothstep(0.065f, 0.42f, height));
+  palette = lerp(palette, rasterizedSunnyDuskUpper(height, 0.5f * (1.0f - azimuthCos)), sunny);
+
+  const float altitude = smoothstep(0.065f, 0.42f, height);
+  const float luminance = calcBt709Luminance(backdrop) * lerp(0.96f, 0.57f, altitude) *
+    lerp(1.0f, 0.75f, sunny * altitude);
   const vec3 graded = palette * (luminance / calcBt709Luminance(palette));
   return (graded - backdrop) * weight;
 }
@@ -928,20 +940,24 @@ vec3 rasterizedDuskColorDelta(vec3 skyRadiance, vec3 direction)
   const float azimuthLength = sqrt(max(dot(direction.xy, direction.xy) * dot(sun.xy, sun.xy), 1e-8f));
   const float azimuthCos = clamp(dot(direction.xy, sun.xy) / azimuthLength, -1.0f, 1.0f);
   const float azimuthHalfSine = sqrt(0.5f * (1.0f - azimuthCos));
-  const float offSun = smoothstep(0.045f, 0.88f, azimuthHalfSine);
-  // The sky converges to the same deep violet at the zenith, where azimuth is undefined.
-  const float deepViolet = lerp(offSun, 1.0f, smoothstep(0.85f, 0.995f, height));
+  const float offSun = smoothstep(0.045f, 0.98f, azimuthHalfSine);
+  const float coolSky = lerp(offSun, 1.0f, smoothstep(0.23f, 0.55f, height));
+  const float sunny = phase.x / (phase.x + phase.y);
 
   const float weight = strength * (1.0f - rasterizedTwilightDiskMask(dot(direction, sun)));
   const float luminance = calcBt709Luminance(skyRadiance);
-  const float upperWeight = smoothstep(lerp(0.14f, 0.10f, deepViolet), lerp(0.34f, 0.30f, deepViolet), height);
-  const vec3 violet = lerp(vec3(0.23f, 0.036f, 0.74f), vec3(0.13f, 0.024f, 0.68f), deepViolet);
-  const float upperLuminance = lerp(0.85f, 0.48f, smoothstep(0.17f, 0.43f, height)) * lerp(1.0f, 0.65f, deepViolet);
-  const vec3 upper = violet * (luminance * upperLuminance / calcBt709Luminance(violet));
+  const float upperWeight = smoothstep(lerp(0.14f, 0.086f, offSun), lerp(0.34f, 0.25f, offSun), height);
+  const vec3 blue = lerp(vec3(0.047f, 0.025f, 0.78f), vec3(0.009f, 0.020f, 0.64f), smoothstep(0.24f, 0.53f, height));
+  const vec3 extraSky = lerp(vec3(0.23f, 0.036f, 0.74f), blue, coolSky);
+  const vec3 upperPalette = lerp(extraSky, rasterizedSunnyDuskUpper(height, offSun), sunny);
+  const float extraLuminance = lerp(0.85f, 0.48f, smoothstep(0.17f, 0.43f, height)) * lerp(1.0f, 0.52f, coolSky);
+  const float sunnyLuminance = lerp(0.55f, 0.24f, smoothstep(0.12f, 0.62f, height)) * lerp(1.0f, 0.84f, offSun);
+  const float upperLuminance = lerp(extraLuminance, sunnyLuminance, sunny);
+  const float zenithLuminance = lerp(1.0f, 0.60f, smoothstep(0.34f, 1.0f, height));
+  const vec3 upper = upperPalette * (luminance * upperLuminance * zenithLuminance / calcBt709Luminance(upperPalette));
   vec3 delta = (upper - skyRadiance) * upperWeight;
 
-  const float lowerWeight = (1.0f - upperWeight) * smoothstep(-0.075f, -0.012f, height) *
-    (1.0f - smoothstep(0.155f, 0.260f, height));
+  const float lowerWeight = (1.0f - upperWeight) * (1.0f - smoothstep(0.155f, 0.260f, height));
   if (lowerWeight > 0.0f) {
     const float sunHeight = sun.z;
     const float redAtHorizon = smoothstep(-0.054f, -0.018f, sunHeight) *
@@ -950,7 +966,9 @@ vec3 rasterizedDuskColorDelta(vec3 skyRadiance, vec3 direction)
     const float crest = exp(-crestTaper * (1.0f - azimuthCos));
     // These overlapping glows rise and broaden toward the sun. None has a flat color band.
     const float extent = lerp(0.48f, 1.0f, crest);
-    const float centeredHeight = (height - sunHeight + lerp(0.070f, 0.013f, crest)) / extent;
+    const float redCenter = lerp(0.010f, 0.020f, crest) +
+      lerp(0.016f, 0.052f, crest) * smoothstep(0.020f, 0.100f, sunHeight);
+    const float centeredHeight = (height - redCenter) / extent;
     const float redDistance = centeredHeight / 0.060f;
     const float goldDistance = (centeredHeight - 0.053f) / 0.036f;
     const float paleDistance = (centeredHeight - 0.108f) / 0.058f;
@@ -958,10 +976,24 @@ vec3 rasterizedDuskColorDelta(vec3 skyRadiance, vec3 direction)
     const float emberWeight = 1.65f * redAtHorizon * crest * exp(-0.5f * redDistance * redDistance);
     const float goldWeight = 0.63f * brightCrest * exp(-0.5f * goldDistance * goldDistance);
     const float paleWeight = 0.86f * brightCrest * exp(-0.5f * paleDistance * paleDistance);
-    const vec3 airColor = lerp(vec3(1.0f, 0.58f, 0.59f), vec3(0.65f, 0.30f, 0.77f), smoothstep(-0.018f, 0.225f, height));
-    const vec3 lowerPalette = airColor * 0.58f + vec3(1.0f, 0.18f, 0.12f) * emberWeight +
+    const vec3 lowAir = lerp(vec3(1.0f, 0.58f, 0.59f), vec3(0.60f, 0.39f, 0.79f), offSun);
+    const vec3 extraAir = lerp(lowAir, vec3(0.65f, 0.30f, 0.77f), smoothstep(-0.018f, 0.225f, height));
+    const vec3 sunnyFacing = lerp(vec3(0.91f, 0.78f, 0.47f), vec3(0.32f, 0.44f, 0.43f), smoothstep(0.04f, 0.19f, height));
+    const float blushHeight = (height - 0.088f) / 0.059f;
+    const vec3 sunnyOpposite = lerp(vec3(0.26f, 0.38f, 0.39f), vec3(0.55f, 0.43f, 0.38f), exp(-0.5f * blushHeight * blushHeight));
+    const vec3 airColor = lerp(extraAir, lerp(sunnyFacing, sunnyOpposite, offSun), sunny);
+    const vec3 afterglow = airColor * 0.58f + vec3(1.0f, 0.18f, 0.12f) * emberWeight +
       vec3(1.0f, 0.58f, 0.22f) * goldWeight + vec3(1.0f, 0.87f, 0.78f) * paleWeight;
-    const float lowerLuminance = 0.94f - 0.14f * emberWeight;
+
+    // The bright edge sits just above the horizon and shades continuously down into the dim air.
+    const float glowBaseHeight = lerp(0.023f, 0.040f, crest);
+    const float shadowWeight = (1.0f - smoothstep(-0.034f, glowBaseHeight, height)) *
+      lerp(0.92f, 0.36f, smoothstep(0.012f, 0.100f, sunHeight));
+    const vec3 extraShadow = lerp(vec3(0.36f, 0.12f, 0.29f), vec3(0.14f, 0.15f, 0.48f), offSun);
+    const vec3 sunnyShadow = lerp(vec3(0.34f, 0.19f, 0.17f), vec3(0.17f, 0.26f, 0.27f), offSun);
+    const vec3 lowerPalette = lerp(afterglow, lerp(extraShadow, sunnyShadow, sunny), shadowWeight);
+    const float lowerLuminance = (0.94f - 0.14f * emberWeight) * lerp(1.0f, 0.18f, shadowWeight) *
+      lerp(1.0f, lerp(0.87f, 0.70f, offSun), sunny);
     const vec3 lower = lowerPalette * (luminance * lowerLuminance / calcBt709Luminance(lowerPalette));
     delta += (lower - skyRadiance) * lowerWeight;
   }
