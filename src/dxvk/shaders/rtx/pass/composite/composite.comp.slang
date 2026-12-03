@@ -914,6 +914,23 @@ vec3 rasterizedDuskBackdropDelta(vec3 backdrop, vec3 direction)
   return (graded - backdrop) * weight;
 }
 
+vec3 rasterizedDuskVioletDelta(vec3 skyRadiance, vec3 direction)
+{
+  const vec4 phase = cb.sunHazeWeatherAndPhase;
+  const float height = direction.z;
+  const float strength = (0.95f * phase.x + 0.97f * phase.y) * smoothstep(0.14f, 0.34f, height);
+  if (strength <= 0.0f || phase.w > 0.5f) {
+    return vec3(0.0f);
+  }
+
+  const float weight = strength * (1.0f - rasterizedTwilightDiskMask(dot(direction, cb.sunHazeDirectionAndDisk.xyz)));
+  // Keep the horizon's warm band and grade the visible clouds and air with the upper sky.
+  const vec3 violet = vec3(0.23f, 0.036f, 0.74f);
+  const float luminanceScale = lerp(0.85f, 0.48f, smoothstep(0.17f, 0.43f, height));
+  const vec3 graded = violet * (calcBt709Luminance(skyRadiance) * luminanceScale / calcBt709Luminance(violet));
+  return (graded - skyRadiance) * weight;
+}
+
 vec3 warmSunScatterDelta(vec3 scatter, float weight)
 {
   const vec3 hue = cb.sunHazeWeatherAndPhase.w > 0.5f
@@ -1377,8 +1394,10 @@ vec4 compositeResult(
   const vec3 backdrop = sharedRadiance - foregroundRadiance;
   radianceOutput += backdrop;
 #if COMPOSITE_SKY_PROVIDER
-  if (cloudsOverRasterizedSky && primaryMiss && !performedPSR && geometryFlags.portalSpace == PORTAL_SPACE_NONE &&
-      !cb.domeLightArgs.active && !cb.skyCameraInMedium && !cb.skyHostSkyOverride && skyArgs.apDebugView == kApDebugViewOff) {
+  const bool gradeRasterizedSky = cloudsOverRasterizedSky && primaryMiss && !performedPSR &&
+    geometryFlags.portalSpace == PORTAL_SPACE_NONE && !cb.domeLightArgs.active &&
+    !cb.skyCameraInMedium && !cb.skyHostSkyOverride && skyArgs.apDebugView == kApDebugViewOff;
+  if (gradeRasterizedSky) {
     // The camera sees the game's matte here, with foreground emission separated above and clouds still to be composited.
     radianceOutput += rasterizedDuskBackdropDelta(backdrop, primaryRayDirections.worldDirection);
   }
@@ -1571,6 +1590,13 @@ vec4 compositeResult(
   }
 
 #if COMPOSITE_SKY_PROVIDER
+  if (gradeRasterizedSky) {
+    // Grade the composed sky before restoring foreground emission and native volume scatter.
+    radianceOutput += rasterizedDuskVioletDelta(radianceOutput, primaryRayDirections.worldDirection);
+    if (trackSkyLayer) {
+      radianceLayer += rasterizedDuskVioletDelta(radianceLayer, primaryRayDirections.worldDirection);
+    }
+  }
   if (separateNativeScatter)
   {
     radianceOutput += nativeVolumeScatter;

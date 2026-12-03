@@ -9,6 +9,10 @@ the horizon to violet above. The visible cloud aureole and nearby air take on
 the twilight hue while retaining their luminance. The sun disk, local-light
 haze and atmospheric transmittance are preserved.
 
+The upper dusk sky also receives a deeper blue-violet grade after NUMOS
+composition so clouds and air follow the same color. The low horizon band
+and the sun disk keep their existing palette.
+
 ## 2026-12-03 — Numos haze with the original sky
 
 The existing Numos clouds switch in Original Game Sky mode now applies
