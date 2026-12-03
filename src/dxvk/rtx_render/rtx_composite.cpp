@@ -510,6 +510,10 @@ namespace dxvk {
     ctx->getCommonObjects()->metaNumos().bindCompositeResources(*ctx, compositeArgs.skyProviderActive,
       compositeArgs.skyWorldUnitsPerKm, compositeArgs.skyRadianceScale, compositeArgs.skyHostSkyOverride,
       compositeArgs.skyCloudsValid);
+    if (compositeArgs.skyProviderActive == NumosRasterizedSky::kCloudsOnly) {
+      compositeArgs.sunHazeDirectionAndDisk = rtOutput.m_raytraceArgs.vcSkyboxSunsetDirection;
+      compositeArgs.sunHazeWeatherAndPhase = rtOutput.m_raytraceArgs.vcSkyboxSunsetBlend;
+    }
     // Depth-based fog covers only a sky that nothing authored. The game's sky draws carry the game's own fog.
     const bool fullNumosSky = compositeArgs.skyProviderActive == NumosRasterizedSky::kFullSky;
     const bool skyAuthored = settings.gameSkyRasterized || fullNumosSky || domeLightArgs.active;

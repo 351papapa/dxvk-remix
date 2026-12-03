@@ -1,5 +1,12 @@
 # Remix Plus changelog
 
+## 2026-12-03 — Warm sun haze for rasterized sky twilight
+
+The optional skybox twilight bands tint the Numos atmospheric haze near
+the sun in Sunny and ExtraSunny weather. Dawn uses amber and dusk uses
+red-orange. The composite preserves the haze luminance and leaves the
+sun disk, local-light haze and atmospheric transmittance in place.
+
 ## 2026-12-03 — Numos haze with the original sky
 
 The existing Numos clouds switch in Original Game Sky mode now applies

@@ -906,11 +906,43 @@ void applyAerialPerspective(
   // The rasterized sky is the distant background. Only the Numos sky already contains the
   // atmospheric column that the miss path replaces.
   const bool rasterizedSkyMiss = primaryMiss && cb.skyProviderActive == kNumosCloudsOverRasterizedSky;
-  numosApplyAerialPerspective(cb.camera, skyArgs, false,
+  const bool replaceSkyAirColumn = primaryMiss && !rasterizedSkyMiss;
+  const float airDistance = rasterizedSkyMiss ? kApNoSurface : viewDistance;
+  vec3 airInScatter;
+  vec3 airTransmittance;
+  apCompositeAir(cb.camera, skyArgs,
     SkyApNearScatter, SkyApFarScatter, SkyApFarTransmittance, SkyApFroxelAux, SkyApLights, SkyApLightClusters,
-    SkyApSampler, pixelCoordinate, primaryMiss && !rasterizedSkyMiss,
-    rasterizedSkyMiss ? kApNoSurface : viewDistance, hazeVolumeAttenuation, radianceThroughput,
-    cloudOverPixel, radianceOutput);
+    SkyApSampler, pixelCoordinate, replaceSkyAirColumn, airDistance, hazeVolumeAttenuation,
+    radianceThroughput, cloudOverPixel, radianceOutput, airInScatter, airTransmittance);
+
+  const float twilight = cb.sunHazeWeatherAndPhase.x + cb.sunHazeWeatherAndPhase.y;
+  if (rasterizedSkyMiss && twilight > 0.0f && skyArgs.apDebugView == kApDebugViewOff) {
+    const vec2 screenUV = cameraPixelCoordinateToScreenUV(cb.camera, ivec2(pixelCoordinate));
+    const CameraDirections ray = cameraScreenUVToDirection(cb.camera, screenUV, false);
+    const float sunCos = dot(ray.worldDirection, cb.sunHazeDirectionAndDisk.xyz);
+    // Feather the tint between 27 and 8 degrees from the sun and around the native disk.
+    const float aroundSun = smoothstep(0.8910065f, 0.9902681f, sunCos);
+    const float diskMask = cb.sunHazeDirectionAndDisk.w < 1.0f
+      ? smoothstep(cb.sunHazeWeatherAndPhase.z, cb.sunHazeDirectionAndDisk.w, sunCos) : 0.0f;
+    const float strength = 0.72f * twilight * aroundSun * (1.0f - diskMask);
+    if (strength > 0.0f) {
+      const float rangeWorld = skyArgs.apFroxelRange / max(abs(ray.viewDirection.z), 1e-6f);
+      // Subtract the local lamp and beam glow that the near-field integration already added.
+      const bool localAirCached = skyArgs.apLocalLightCount > 0u && rangeWorld > skyArgs.apStartDistance &&
+        hasPreviousAirlight && previousAirlightEnd == asuint(rangeWorld);
+      const vec3 localAir = localAirCached
+        ? previousAirlight * hazeVolumeAttenuation * radianceThroughput : vec3(0.0f);
+      const vec3 haze = max(airInScatter - localAir, vec3(0.0f));
+      const vec3 hue = cb.sunHazeWeatherAndPhase.w > 0.5f
+        ? vec3(1.0f, 0.44f, 0.045f) : vec3(1.0f, 0.11f, 0.018f);
+      const vec3 warmHaze = hue * (calcBt709Luminance(haze) / calcBt709Luminance(hue));
+      radianceOutput += (warmHaze - haze) * strength;
+    }
+  }
+  if (skyArgs.apDebugView != kApDebugViewOff && skyArgs.apDebugView != kApDebugViewNoSunOrSky) {
+    radianceOutput = apDebugViewColor(cb.camera, skyArgs, SkyApFroxelAux, SkyApSampler, pixelCoordinate,
+      replaceSkyAirColumn, airDistance, airInScatter, airTransmittance) * skyArgs.apDebugRadianceScale;
+  }
   if (cb.volumeArgs.enable && skyArgs.apStartDistance > 0.0f &&
       skyArgs.padApDebug0 > 0.0f &&
       (skyArgs.apDebugView == kApDebugViewOff || skyArgs.apDebugView == kApDebugViewNoSunOrSky))

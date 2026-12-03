@@ -160,6 +160,10 @@ struct CompositeArgs {
 
   vec3 legacyMilkyWayCoreColor;
   float moonDiskBrightness;
+
+  // Direction and disk cosine, then Sunny and ExtraSunny weights, disk feather cosine and dawn flag.
+  vec4 sunHazeDirectionAndDisk;
+  vec4 sunHazeWeatherAndPhase;
 };
 
 #ifdef __cplusplus
@@ -170,5 +174,7 @@ static_assert(offsetof(CompositeArgs, nightSkyBackground) == offsetof(CompositeA
 static_assert(offsetof(CompositeArgs, legacyMilkyWayOuterColor) == offsetof(CompositeArgs, nightSkyBackground) + 32);
 static_assert(offsetof(CompositeArgs, legacyMilkyWayCoreColor) == offsetof(CompositeArgs, nightSkyBackground) + 48);
 static_assert(offsetof(CompositeArgs, moonDiskBrightness) == offsetof(CompositeArgs, nightSkyBackground) + 60);
-static_assert(sizeof(CompositeArgs) == offsetof(CompositeArgs, nightSkyBackground) + 64);
+static_assert(offsetof(CompositeArgs, sunHazeDirectionAndDisk) == offsetof(CompositeArgs, nightSkyBackground) + 64);
+static_assert(offsetof(CompositeArgs, sunHazeWeatherAndPhase) == offsetof(CompositeArgs, sunHazeDirectionAndDisk) + 16);
+static_assert(sizeof(CompositeArgs) == offsetof(CompositeArgs, sunHazeWeatherAndPhase) + 16);
 #endif
