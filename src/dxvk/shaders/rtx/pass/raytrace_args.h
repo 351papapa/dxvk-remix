@@ -44,6 +44,10 @@
 #include "rtx/algorithm/nee_cache_data.h"
 #include "rtx/pass/sparse_rendering/sparse_rendering.h"
 
+// Bits of RaytraceArgs::resolveOpacityFlags.
+static const uint ResolveSkipNonOpaqueOnLastInteraction = 1u << 0;
+static const uint ResolveAlphaTestInTraversal = 1u << 1;
+
 struct LightRangeInfo {
   uint offset;
   uint count;
@@ -195,6 +199,11 @@ struct RaytraceArgs {
   SparseRenderingArgs sparseRenderingArgs;
 
   LightGoboArgs lightGoboArgs;
+
+  // Direct sky matte only. W on the direction and Z on the blend delimit the original disk.
+  // W on the blend selects the dawn palette.
+  vec4 vcSkyboxSunsetDirection;
+  vec4 vcSkyboxSunsetBlend;
 
   // ------------------------- Structs above this line, non structs below this line -----------------------------------
 
@@ -517,9 +526,8 @@ struct RaytraceArgs {
   // rtx.lightSampling.bvhSunOcclusionHint.
   uint lightBvhSunOcclusionHint;
 
-  // rtx.resolveFinalInteractionSkipsNonOpaque. The last interaction of a resolve loop traces with
-  // CULL_NON_OPAQUE instead of FORCE_OPAQUE (resolve_expanded.slangh).
-  uint resolveFinalInteractionSkipsNonOpaque;
+  // rtx.resolveFinalInteractionSkipsNonOpaque and rtx.resolveAlphaTestInTraversal.
+  uint resolveOpacityFlags;
 
   // rtx.foliageRays.*, see secondaryRayCullsNonOpaque in integrator_indirect.slangh.
   // foliageRaysCullNonOpaqueFromBounce: the first bounceIteration that culls non-opaque geometry, 0xFF = off.

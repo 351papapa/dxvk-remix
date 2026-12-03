@@ -1,0 +1,63 @@
+#pragma once
+
+// Linear-light colors for the VC direct sky matte. Elevation knots are in degrees.
+static const float kVcSunsetElevations[5] = { 0.0f, 4.0f, 10.0f, 19.0f, 32.0f };
+static const float3 kVcSunsetSunny[5] = {
+  float3(0.98f, 0.60f, 0.26f), float3(0.83f, 0.43f, 0.23f),
+  float3(0.49f, 0.28f, 0.27f), float3(0.22f, 0.18f, 0.24f),
+  float3(0.10f, 0.12f, 0.22f),
+};
+static const float3 kVcSunsetExtraSunny[5] = {
+  float3(1.00f, 0.72f, 0.38f), float3(0.98f, 0.40f, 0.31f),
+  float3(0.75f, 0.13f, 0.32f), float3(0.40f, 0.065f, 0.44f),
+  float3(0.20f, 0.055f, 0.38f),
+};
+static const float3 kVcSunriseSunny[5] = {
+  float3(0.96f, 0.72f, 0.43f), float3(0.76f, 0.58f, 0.46f),
+  float3(0.49f, 0.43f, 0.49f), float3(0.24f, 0.33f, 0.48f),
+  float3(0.12f, 0.24f, 0.40f),
+};
+static const float3 kVcSunriseExtraSunny[5] = {
+  float3(1.00f, 0.74f, 0.47f), float3(1.00f, 0.53f, 0.36f),
+  float3(0.72f, 0.33f, 0.46f), float3(0.39f, 0.27f, 0.52f),
+  float3(0.17f, 0.25f, 0.49f),
+};
+
+float3 applyVcSkyboxSunset(float3 matte, float3 rayDirection, float4 sun, float4 blend)
+{
+  const float weight = blend.x + blend.y;
+  if (weight <= 0.0f)
+    return matte;
+
+  const float elevation = degrees(asin(clamp(rayDirection.z, -1.0f, 1.0f)));
+  const float heightFade = smoothstep(-5.0f, -1.0f, elevation) *
+    (1.0f - smoothstep(24.0f, 40.0f, elevation));
+  if (heightFade <= 0.0f)
+    return matte;
+
+  // Preserve the bright HDR disk within the angular mask. Its transparent edge and nearby sky
+  // still receive the band, so a dark ring does not appear around a low sun.
+  const float diskMask = sun.w < 1.0f ? smoothstep(blend.z, sun.w, dot(rayDirection, sun.xyz)) : 0.0f;
+  const float diskKeep = diskMask * smoothstep(1.0f, 2.0f, max(matte.r, max(matte.g, matte.b)));
+  const float horizontalLength = sqrt(max(dot(rayDirection.xy, rayDirection.xy) * dot(sun.xy, sun.xy), 1e-8f));
+  const float facing = smoothstep(-0.45f, 0.96f, dot(rayDirection.xy, sun.xy) / horizontalLength);
+  const float saturation = blend.y / weight;
+  const bool dawn = blend.w > 0.5f;
+  const float backWeight = dawn ? lerp(0.24f, 0.40f, saturation) : lerp(0.30f, 0.50f, saturation);
+  const float skyColorWeight = weight * heightFade * (1.0f - diskKeep) *
+    lerp(backWeight, dawn ? 0.86f : 0.92f, facing);
+
+  int lower = 0;
+  for (int i = 1; i < 4; ++i) {
+    lower = elevation >= kVcSunsetElevations[i] ? i : lower;
+  }
+  const float t = smoothstep(kVcSunsetElevations[lower], kVcSunsetElevations[lower + 1], elevation);
+  const float3 sunny = dawn
+    ? lerp(kVcSunriseSunny[lower], kVcSunriseSunny[lower + 1], t)
+    : lerp(kVcSunsetSunny[lower], kVcSunsetSunny[lower + 1], t);
+  const float3 extraSunny = dawn
+    ? lerp(kVcSunriseExtraSunny[lower], kVcSunriseExtraSunny[lower + 1], t)
+    : lerp(kVcSunsetExtraSunny[lower], kVcSunsetExtraSunny[lower + 1], t);
+  const float3 tint = lerp(sunny, extraSunny, saturation) * lerp(0.62f, 1.0f, facing);
+  return lerp(matte, tint, skyColorWeight);
+}

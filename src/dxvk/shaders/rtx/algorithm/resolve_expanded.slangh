@@ -148,12 +148,62 @@ void TraceRayCustom<payload_t : IBasePayloadState>(
 uint resolveIterationRayFlags(uint flags, uint8_t interactionIteration, bool lastInteraction)
 {
   if (lastInteraction && interactionIteration > uint8_t(1) &&
-      cb.resolveFinalInteractionSkipsNonOpaque != 0 && (flags & RAY_FLAG_FORCE_OPAQUE) != 0)
+      (cb.resolveOpacityFlags & ResolveSkipNonOpaqueOnLastInteraction) != 0 && (flags & RAY_FLAG_FORCE_OPAQUE) != 0)
   {
     return (flags & ~uint(RAY_FLAG_FORCE_OPAQUE)) | RAY_FLAG_CULL_NON_OPAQUE;
   }
 
   return flags;
+}
+
+// Adapted from Gamination's alpha-test-in-traversal technique. Keep fractional alpha in
+// the normal resolver, and reuse its opacity-only evaluation to discard cutout holes.
+bool resolveAlphaTestInQuery(uint flags, uint softwareTraversalMode, uint softwareSkipMode)
+{
+#ifdef RAY_TRACING_PRIMARY_RAY
+  return (cb.resolveOpacityFlags & ResolveAlphaTestInTraversal) != 0 &&
+    (flags & RAY_FLAG_FORCE_OPAQUE) != 0 &&
+    softwareTraversalMode == SOFT_OMM_TRAVERSAL_NONE && softwareSkipMode == SOFT_OMM_SKIP_NONE;
+#else
+  return false;
+#endif
+}
+
+bool resolveCandidateIsEmptyCutout(RayDesc leg, float coneRadius, RayHitInfo hit)
+{
+#ifdef RAY_TRACING_PRIMARY_RAY
+  Ray ray;
+  ray.origin = leg.Origin;
+  ray.direction = leg.Direction;
+  ray.tMax = leg.TMax;
+  ray.coneRadius = coneRadius;
+  ray.spreadAngle = cb.screenSpacePixelSpreadHalfAngle;
+
+  const RayInteraction interaction = rayInteractionCreate(ray, hit);
+  if (interaction.materialType != surfaceMaterialTypeOpaque)
+  {
+    return false;
+  }
+
+  const Surface surface = surfaces[uint(interaction.surfaceIndex)];
+  if (surface.isFullyOpaque || !surface.isBlendingDisabled || surface.isEmissiveBlend ||
+      surface.alphaTestType == uint8_t(AlphaTestType::kAlways) || surface.isAnimatedWater ||
+      surface.isEye || surface.isMatte || surfaceIsDecal(surface))
+  {
+    return false;
+  }
+
+  const OpaqueSurfaceMaterial material = opaqueSurfaceMaterialCreate(surfaceMaterials[uint(interaction.surfaceIndex)], true);
+  if (material.hasValidDisplacement() || (material.flags & OPAQUE_SURFACE_MATERIAL_FLAG_IS_RAYTRACED_RENDER_TARGET))
+  {
+    return false;
+  }
+
+  const SurfaceInteraction hitSurface = surfaceInteractionCreate<SurfaceIgnoreTangents>(surface, interaction, ray);
+  return opaqueSurfaceMaterialInteractionCalcOpacity(material, surface, hitSurface) == 0.0f;
+#else
+  return false;
+#endif
 }
 
 #define RESOLVE_RAY_QUERY(                                                                \
@@ -213,6 +263,12 @@ uint resolveIterationRayFlags(uint flags, uint8_t interactionIteration, bool las
       {                                                                                   \
         softOmmTraceFlags = softOmmResolveFlags(SOFT_OMM_RESOLVE_PASS_ID, softOmmRequestedFlags, softOmmSkipMode); \
       }                                                                                   \
+      const bool testCutoutCandidates =                                                     \
+        resolveAlphaTestInQuery(softOmmTraceFlags, softOmmTraversalMode, softOmmSkipMode);     \
+      if (testCutoutCandidates)                                                            \
+      {                                                                                    \
+        softOmmTraceFlags &= ~uint(RAY_FLAG_FORCE_OPAQUE);                                  \
+      }                                                                                    \
       rayQuery.TraceRayInline(                                                            \
         topLevelAS,                                                                       \
         softOmmTraceFlags,                                                                \
@@ -222,7 +278,19 @@ uint resolveIterationRayFlags(uint flags, uint8_t interactionIteration, bool las
                                                                                           \
       while (rayQuery.Proceed())                                                          \
       {                                                                                   \
-        if (softOmmTraversalMode != SOFT_OMM_TRAVERSAL_NONE)                              \
+        if (testCutoutCandidates)                                                           \
+        {                                                                                   \
+          if (rayQuery.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)                      \
+          {                                                                                 \
+            RayHitInfo candidate;                                                           \
+            RAY_HIT_INFO_CREATE_RAY_QUERY_CANDIDATE(candidate, rayQuery)                      \
+            if (!resolveCandidateIsEmptyCutout(currentRay, float(payload.coneRadius), candidate)) \
+            {                                                                               \
+              rayQuery.CommitNonOpaqueTriangleHit();                                        \
+            }                                                                               \
+          }                                                                                 \
+        }                                                                                   \
+        else if (softOmmTraversalMode != SOFT_OMM_TRAVERSAL_NONE)                              \
         {                                                                                 \
           if (rayQuery.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)                  \
           {                                                                               \
@@ -371,6 +439,12 @@ uint resolveIterationRayFlags(uint flags, uint8_t interactionIteration, bool las
       {                                                                                   \
         softOmmTraceFlags = softOmmResolveFlags(SOFT_OMM_RESOLVE_PASS_ID, softOmmRequestedFlags, softOmmSkipMode); \
       }                                                                                   \
+      const bool testCutoutCandidates =                                                     \
+        resolveAlphaTestInQuery(softOmmTraceFlags, softOmmTraversalMode, softOmmSkipMode);     \
+      if (testCutoutCandidates)                                                            \
+      {                                                                                    \
+        softOmmTraceFlags &= ~uint(RAY_FLAG_FORCE_OPAQUE);                                  \
+      }                                                                                    \
       rayQuery.TraceRayInline(                                                            \
         topLevelAS,                                                                       \
         softOmmTraceFlags,                                                                \
@@ -380,7 +454,19 @@ uint resolveIterationRayFlags(uint flags, uint8_t interactionIteration, bool las
                                                                                           \
       while (rayQuery.Proceed())                                                          \
       {                                                                                   \
-        if (softOmmTraversalMode != SOFT_OMM_TRAVERSAL_NONE)                              \
+        if (testCutoutCandidates)                                                           \
+        {                                                                                   \
+          if (rayQuery.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)                      \
+          {                                                                                 \
+            RayHitInfo candidate;                                                           \
+            RAY_HIT_INFO_CREATE_RAY_QUERY_CANDIDATE(candidate, rayQuery)                      \
+            if (!resolveCandidateIsEmptyCutout(currentRay, float(payload.coneRadius), candidate)) \
+            {                                                                               \
+              rayQuery.CommitNonOpaqueTriangleHit();                                        \
+            }                                                                               \
+          }                                                                                 \
+        }                                                                                   \
+        else if (softOmmTraversalMode != SOFT_OMM_TRAVERSAL_NONE)                              \
         {                                                                                 \
           if (rayQuery.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)                  \
           {                                                                               \

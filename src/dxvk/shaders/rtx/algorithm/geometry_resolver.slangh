@@ -30,6 +30,7 @@
 #include "rtx/utility/gbuffer_helpers.slangh"
 #include "rtx/utility/debug_view_helpers.slangh"
 #include "rtx/algorithm/sky_provider.slangh"
+#include "rtx/algorithm/vc_skybox_sunset.slangh"
 #include "rtx/concept/camera/camera.slangh"
 #include "rtx/concept/ray/ray.slangh"
 #include "rtx/concept/surface/surface.slangh"
@@ -2300,7 +2301,14 @@ void geometryResolverVertex(
       // A camera ray that never teleported samples the screen-space sky matte, the game's own sky raster
       // for this pixel. The SkyProbe cubemap would show a seam along cube-face edges.
       const vec2 screenUV = cameraPixelCoordinateToScreenUV(cb.camera, ivec2(geometryResolverState.pixelCoordinate));
-      skyRadiance = cb.skyBrightness * SkyMatte.SampleLevel(screenUV, 0);
+      vec3 skyMatte = SkyMatte.SampleLevel(screenUV, 0);
+#ifndef GBUFFER_PSR
+      if ((cb.skyMode == 0u || cb.skyMode == kRasterizedSkyWithNumosClouds) &&
+          cb.isZUp != 0u && cb.startInMediumMaterialIndex == SURFACE_INDEX_INVALID) {
+        skyMatte = applyVcSkyboxSunset(skyMatte, ray.direction, cb.vcSkyboxSunsetDirection, cb.vcSkyboxSunsetBlend);
+      }
+#endif
+      skyRadiance = cb.skyBrightness * skyMatte;
     }
     else
     {

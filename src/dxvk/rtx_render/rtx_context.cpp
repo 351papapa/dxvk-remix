@@ -33,6 +33,7 @@
 #include "dxvk_adapter.h"
 #include "rtx_context.h"
 #include "rtx_fork_game_state.h"
+#include "rtx_vc_skybox_sunset.h"
 #include "rtx_session_log.h"
 #include "rtx_asset_exporter.h"
 #include "rtx_options.h"
@@ -1698,7 +1699,9 @@ namespace dxvk {
     constants.primaryRayMaxInteractions = RtxOptions::primaryRayMaxInteractions();
     constants.psrRayMaxInteractions = RtxOptions::psrRayMaxInteractions();
     constants.secondaryRayMaxInteractions = RtxOptions::secondaryRayMaxInteractions();
-    constants.resolveFinalInteractionSkipsNonOpaque = RtxOptions::resolveFinalInteractionSkipsNonOpaque() ? 1u : 0u;
+    constants.resolveOpacityFlags =
+      (RtxOptions::resolveFinalInteractionSkipsNonOpaque() ? ResolveSkipNonOpaqueOnLastInteraction : 0u) |
+      (RtxOptions::resolveAlphaTestInTraversal() ? ResolveAlphaTestInTraversal : 0u);
     // Cheaper foliage in secondary rays (rtx.foliageRays.*).
     constants.foliageRaysCullNonOpaqueFromBounce =
       RtxOptions::cullNonOpaqueFromBounce() < 0 ? 0xFFu : static_cast<uint32_t>(RtxOptions::cullNonOpaqueFromBounce());
@@ -2141,6 +2144,16 @@ namespace dxvk {
     constants.preExposureHistoryRatio = PreExposure::historyRatio();
 
     constants.skyMode = static_cast<uint32_t>(RtxOptions::skyMode());
+    vc_skybox_sunset::Band sunsetBand;
+    if (RtxOptions::skyMode() == SkyMode::SkyboxRasterization) {
+      std::string wire;
+      if (fork_game_state::GameStateStore::get().tryGet(vc_skybox_sunset::kGameValue, wire))
+        sunsetBand = vc_skybox_sunset::decode(wire);
+    }
+    constants.vcSkyboxSunsetDirection = Vector4(sunsetBand.sunDirection[0], sunsetBand.sunDirection[1],
+      sunsetBand.sunDirection[2], sunsetBand.diskCos);
+    constants.vcSkyboxSunsetBlend = Vector4(sunsetBand.sunny, sunsetBand.extraSunny, sunsetBand.diskEdgeCos,
+      sunsetBand.dawn ? 1.0f : 0.0f);
     // Sky light on particle materials flagged OPAQUE_SURFACE_MATERIAL_FLAG_SKY_LIT_PARTICLE, at full
     // strength. Nothing creates such materials at present.
     constants.particleSkyAmbientScale = getCommonObjects()->metaNumosWeather().precipitationState().precipitationSkyLight;

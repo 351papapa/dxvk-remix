@@ -888,6 +888,9 @@ namespace dxvk {
                "This affects how many Decals, Ray Portals and potentially particles (if unordered approximations are not enabled) may be interacted with along a ray at the cost of performance for higher amounts of interactions.\n"
                "This value is recommended to be set lower than the primary/PSR max ray interactions as secondary ray interactions are less visually relevant relative to the performance cost of resolving them.",
                args.minValue = static_cast<uint8_t>(1), args.maxValue = std::numeric_limits<uint8_t>::max());
+    RTX_OPTION("rtx", bool, resolveAlphaTestInTraversal, false,
+               "Resolve fully discarded alpha-tested cutouts inside primary and PSR ray-query traversal. See the existing "
+               "software opacity micromap options for separate traversal paths. Experimental, disabled by default.");
     RTX_OPTION("rtx", bool, resolveFinalInteractionSkipsNonOpaque, true,
                "Traces the last interaction a resolver ray has left (rtx.primaryRayMaxInteractions, "
                "rtx.psrRayMaxInteractions and rtx.secondaryRayMaxInteractions) without non-opaque geometry, so it lands "
