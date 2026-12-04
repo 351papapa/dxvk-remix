@@ -6,10 +6,12 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <mutex>
 #include <string_view>
 
 #include "numos/renderer.h"
@@ -40,6 +42,18 @@ namespace dxvk {
   namespace {
     numos::Vector3 toNumos(const Vector3& v) { return numos::Vector3(v.x, v.y, v.z); }
     Vector3 toRemix(const numos::Vector3& v) { return Vector3(v.x, v.y, v.z); }
+
+    float readGameMoon0DiskScale() {
+      std::string value;
+      if (!fork_game_state::GameStateStore::get().tryGet("__numos.gameMoon0.diskScale", value))
+        return 1.0f;
+
+      float scale = 1.0f;
+      const auto end = value.data() + value.size();
+      const auto parsed = std::from_chars(value.data(), end, scale);
+      return parsed.ec == std::errc{} && parsed.ptr == end && std::isfinite(scale) && scale > 0.0f
+        ? scale : 1.0f;
+    }
 
     bool wantsNumos() {
       const auto mode = RtxOptions::skyMode();
@@ -159,8 +173,40 @@ namespace dxvk {
     bool secondaryLutHeldBack = false;
     bool lighthouseBeamAvailable = false;
     bool cloudsOnly = false;
+    float gameMoon0DiskScale = 1.0f;
+
+    enum class MoonAimKind { None, GameSky, Numos };
+    struct MoonAimTarget {
+      MoonAimKind kind = MoonAimKind::None;
+      Vector3 direction = {};
+    };
+    mutable std::mutex moonAimTargetMutex;
+    MoonAimTarget moonAimTarget;
 
     explicit Impl(DxvkDevice* device) : gpu(device, env::getDllDirectory() + "/numos/spirv") { }
+
+    void uploadAtmosphereArgs(RtxContext& ctx, const Rc<DxvkBuffer>& buffer) const {
+      const auto& args = renderer.outputs().args;
+      const auto& settings = renderer.settings();
+      if (gameMoon0DiskScale != 1.0f && settings.moons[0].enabled) {
+        // NUMOS packs the real moon first, followed by enabled game moons.
+        const auto slot = settings.realMoonEnabled ? 1u : 0u;
+        const auto& moon = args.moons[slot];
+        const float radius = moon.angularRadius * gameMoon0DiskScale;
+        constexpr float kMaxMoonHalfAngle = 1.57079632679f;
+        if (moon.enabled && radius > 0.0f && radius < kMaxMoonHalfAngle) {
+          auto drawArgs = args;
+          auto& drawMoon = drawArgs.moons[slot];
+          drawMoon.angularRadius = radius;
+          // The disk shader normalizes radiance by its solid angle. Restore authored radiance.
+          const float ratio = std::sin(radius * 0.5f) / std::sin(moon.angularRadius * 0.5f);
+          drawMoon.discGain *= ratio * ratio;
+          ctx.writeToBuffer(buffer, 0, sizeof(drawArgs), &drawArgs);
+          return;
+        }
+      }
+      ctx.writeToBuffer(buffer, 0, sizeof(args), &args);
+    }
 
     void setLighthouseBeamAvailable(bool available) {
       if (available == lighthouseBeamAvailable) {
@@ -475,6 +521,7 @@ namespace dxvk {
     applyVcSunDustTint(settings);
     holdBackUncompiledPasses(ctx, settings);
     m_impl->renderer.setSettings(settings);
+    m_impl->gameMoon0DiskScale = cloudsOnly ? 1.0f : readGameMoon0DiskScale();
     m_impl->renderer.setWeatherBlending(weather.isBlending());
 
     Rc<DxvkContext> dxvkCtx = &ctx;
@@ -566,7 +613,7 @@ namespace dxvk {
     const numos::FrameOutputs& out = m_impl->renderer.outputs();
     // A partial write (the buffer has a tail pad): DXVK updates it in place in the command stream,
     // ordered before this frame's readers, instead of renaming it under bindings already taken.
-    ctx.writeToBuffer(m_argsBuffer, 0, sizeof(numos::AtmosphereArgs), &out.args);
+    m_impl->uploadAtmosphereArgs(ctx, m_argsBuffer);
     if (cloudsOnly) {
       dropLights();
     } else {
@@ -645,7 +692,7 @@ namespace dxvk {
     m_postDepthDone = true;
     // NUMOS republishes its args after the cloud pass (whether it ran, its history state): the
     // composite reads those. Same partial, in-place write as in beginFrame.
-    ctx.writeToBuffer(m_argsBuffer, 0, sizeof(numos::AtmosphereArgs), &m_impl->renderer.outputs().args);
+    m_impl->uploadAtmosphereArgs(ctx, m_argsBuffer);
     m_impl->gpu.endFrame();
   }
 
@@ -679,6 +726,55 @@ namespace dxvk {
     ctx.bindResourceBuffer(BINDING_NIGHT_SKY_MILKY_WAY, buffer(o ? o->nightSkyMilkyWay : 0));
     ctx.bindResourceView(BINDING_NIGHT_SKY_STARLIGHT_LOW, view(o ? o->nightSkyStarlightLow : 0), nullptr);
     ctx.bindResourceView(BINDING_NIGHT_SKY_MOON, view(o ? o->nightSkyMoon : 0), nullptr);
+  }
+
+  void RtxNumos::updateGameMoonAimTarget(bool gameSkyRasterized, bool fullNumosSky, bool domeOverride) {
+    Impl::MoonAimTarget target;
+    const auto* frame = outputs();
+    const auto& settings = m_impl->renderer.settings();
+    if (!domeOverride && !fullNumosSky && gameSkyRasterized) {
+      target.kind = Impl::MoonAimKind::GameSky;
+    } else if (!domeOverride && fullNumosSky && frame && settings.moons[0].enabled) {
+      const auto& args = frame->args;
+      const auto slot = settings.realMoonEnabled ? 1u : 0u;
+      const auto& moon = args.moons[slot];
+      const float eyeRadius = args.planetRadius + std::max(args.cameraAltitudeKm, 0.0f);
+      const float radiusRatio = args.planetRadius / eyeRadius;
+      const float horizonMu = -std::sqrt(std::max(1.0f - radiusRatio * radiusRatio, 0.0f));
+      if (moon.enabled && moon.direction.y > horizonMu) {
+        // The inverse mapping used by atmosphereYUpToWorld.
+        const float up = args.flipUpAxis ? -moon.direction.y : moon.direction.y;
+        target.kind = Impl::MoonAimKind::Numos;
+        target.direction = args.isZUp
+          ? Vector3(moon.direction.x, moon.direction.z, up)
+          : Vector3(moon.direction.x, up, moon.direction.z);
+      }
+    }
+    std::lock_guard<std::mutex> lock{ m_impl->moonAimTargetMutex };
+    m_impl->moonAimTarget = target;
+  }
+
+  std::string RtxNumos::gameMoonAimTarget() const {
+    Impl::MoonAimTarget target;
+    {
+      std::lock_guard<std::mutex> lock{ m_impl->moonAimTargetMutex };
+      target = m_impl->moonAimTarget;
+    }
+    if (target.kind == Impl::MoonAimKind::GameSky)
+      return "game-sky";
+    if (target.kind == Impl::MoonAimKind::None)
+      return "none";
+
+    std::string result = "numos";
+    for (const float component : { target.direction.x, target.direction.y, target.direction.z }) {
+      char buffer[32];
+      const auto encoded = std::to_chars(buffer, buffer + sizeof(buffer), component);
+      if (encoded.ec != std::errc{})
+        return "none";
+      result += ' ';
+      result.append(buffer, encoded.ptr);
+    }
+    return result;
   }
 
   void RtxNumos::bindCompositeResources(RtxContext& ctx, uint32_t& skyProviderActive, float& skyWorldUnitsPerKm,

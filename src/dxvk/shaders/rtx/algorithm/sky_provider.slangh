@@ -10,6 +10,7 @@
 
 #include "numos/host/numos_host.slangh"
 #include "rtx/algorithm/numos_rasterized_cloud.slangh"
+#include "rtx/algorithm/vc_skybox_sunset.slangh"
 
 static const uint kRasterizedSkyWithNumosClouds = 2u;
 
@@ -26,7 +27,7 @@ bool skyProviderTracksCloudDepth()
 
 // PSR rays see the host sky along their own directions, with Numos clouds
 // premultiplied over it in the path tracer's radiance units.
-vec3 skyProviderCompositeCloudDome(vec3 directionWorld, vec3 hostSky)
+vec3 skyProviderCompositeCloudDome(vec3 directionWorld, vec3 hostSky, vec3 ungradedSky, bool gradeTwilight)
 {
   if (cb.skyMode != kRasterizedSkyWithNumosClouds || !skyArgs.cloudSecondaryLutEnable)
   {
@@ -40,9 +41,38 @@ vec3 skyProviderCompositeCloudDome(vec3 directionWorld, vec3 hostSky)
   if (!cb.domeLightArgs.active && transmittance < 1.0f - 1e-4f)
   {
     const vec3 numosSky = sampleSkyViewLutForRay(directionYUp, AtmosphereSkyViewLut, AtmosphereSkyViewSampler);
-    gain = numosRasterizedCloudGain(cloud.rgb, 1.0f - transmittance, hostSky / cb.skyRadianceUnscale, numosSky);
+    gain = numosRasterizedCloudGain(cloud.rgb, 1.0f - transmittance, ungradedSky / cb.skyRadianceUnscale, numosSky);
   }
-  return hostSky * transmittance + cloud.rgb * (cb.skyRadianceUnscale * gain);
+  vec3 cloudRadiance = cloud.rgb * (cb.skyRadianceUnscale * gain);
+  if (gradeTwilight && transmittance < 1.0f - 1e-4f)
+    cloudRadiance += rasterizedTwilightCloudDelta(cloudRadiance, directionWorld,
+      cb.vcSkyboxSunsetDirection, vec4(cb.vcSkyboxSunsetBlend.xyz, abs(cb.vcSkyboxSunsetBlend.w)));
+  return hostSky * transmittance + cloudRadiance;
+}
+
+// Specular misses see the captured sky in their traced direction. Match the camera sky's
+// matte, background and cloud grading in that order. The directional cloud LUT supplies
+// the distant clouds while the existing path segments supply local volume attenuation.
+vec3 skyProviderRasterizedEnvironment(vec3 directionWorld, vec3 matte, bool specular)
+{
+  const vec3 ungradedSky = cb.skyBrightness * matte;
+  if (!specular)
+    return ungradedSky;
+
+  const vec4 sun = cb.vcSkyboxSunsetDirection;
+  const vec4 phase = vec4(cb.vcSkyboxSunsetBlend.xyz, abs(cb.vcSkyboxSunsetBlend.w));
+  const bool gradeTwilight = cb.isZUp != 0u && phase.x + phase.y > 0.0f &&
+    (asuint(cb.vcSkyboxSunsetBlend.w) & 0x80000000u) == 0u &&
+    (cb.skyMode == 0u || cb.skyMode == kRasterizedSkyWithNumosClouds);
+  const bool compositeTwilight = gradeTwilight && cb.skyMode == kRasterizedSkyWithNumosClouds;
+  const vec3 direction = gradeTwilight ? normalize(directionWorld) : directionWorld;
+  vec3 sky = gradeTwilight ? cb.skyBrightness * applyVcSkyboxSunset(matte, direction, sun, phase) : ungradedSky;
+  if (compositeTwilight)
+    sky += rasterizedDuskBackdropDelta(sky, direction, sun, phase);
+  sky = skyProviderCompositeCloudDome(direction, sky, ungradedSky, compositeTwilight);
+  if (compositeTwilight)
+    sky += rasterizedDuskColorDelta(sky, direction, sun, phase);
+  return sky;
 }
 
 // Returns the radiance of the sky along a ray that left the scene. Camera rays (isPrimaryRay) get the sky

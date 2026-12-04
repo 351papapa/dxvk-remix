@@ -507,15 +507,18 @@ namespace dxvk {
       && rtOutput.m_raytraceArgs.cameraWaterSurfaceValid && rtOutput.m_raytraceArgs.isZUp ? 1u : 0u;
     compositeArgs.cameraWaterSurfaceHeight = rtOutput.m_raytraceArgs.cameraWaterSurfaceHeight;
     // Sky provider (NUMOS): active only while it rendered this frame.
-    ctx->getCommonObjects()->metaNumos().bindCompositeResources(*ctx, compositeArgs.skyProviderActive,
+    auto& numos = ctx->getCommonObjects()->metaNumos();
+    numos.bindCompositeResources(*ctx, compositeArgs.skyProviderActive,
       compositeArgs.skyWorldUnitsPerKm, compositeArgs.skyRadianceScale, compositeArgs.skyHostSkyOverride,
       compositeArgs.skyCloudsValid);
     if (compositeArgs.skyProviderActive == NumosRasterizedSky::kCloudsOnly) {
       compositeArgs.sunHazeDirectionAndDisk = rtOutput.m_raytraceArgs.vcSkyboxSunsetDirection;
       compositeArgs.sunHazeWeatherAndPhase = rtOutput.m_raytraceArgs.vcSkyboxSunsetBlend;
+      compositeArgs.sunHazeWeatherAndPhase.w = std::abs(compositeArgs.sunHazeWeatherAndPhase.w);
     }
     // Depth-based fog covers only a sky that nothing authored. The game's sky draws carry the game's own fog.
     const bool fullNumosSky = compositeArgs.skyProviderActive == NumosRasterizedSky::kFullSky;
+    numos.updateGameMoonAimTarget(settings.gameSkyRasterized, fullNumosSky, domeLightArgs.active);
     const bool skyAuthored = settings.gameSkyRasterized || fullNumosSky || domeLightArgs.active;
     compositeArgs.fogApplyToSky = fogApplyToSky() && !skyAuthored;
     // A submerged camera (any start-in medium): no aerial perspective, see composite_args.h.

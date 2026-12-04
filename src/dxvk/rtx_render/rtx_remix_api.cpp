@@ -2748,15 +2748,22 @@ namespace {
     const char* value) {
     REMIX_FORK_RECORD(SetConfigVariable, key, value);
     const dxvk::perf::ApiScope perfApiScope { dxvk::perf::Api::SetConfigVariable, 1 }; // rtx.profile.detailedLogging
-    std::lock_guard lock { s_mutex };
 
     if (!key || key[0] == '\0' || !value) {
       return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
     }
 
+    const std::string_view keyView(key);
+    // These frame snapshots have no ownership reply. The config command delivers them in
+    // bridge order without draining the bridge for an acknowledgment on the game thread.
+    if (keyView == "__vegetation.pushers_v1" || keyView == "__lensRain.motion_v1") {
+      dxvk::fork_game_state::GameStateStore::get().set(std::string(keyView), std::string(value));
+      return REMIXAPI_ERROR_CODE_SUCCESS;
+    }
+
+    std::lock_guard lock { s_mutex };
     // The D3D9 bridge routes the legacy pairing markers through this ordered config command.
     namespace paired = dxvk::paired_legacy_draw;
-    const std::string_view keyView(key);
     if (keyView == paired::beginKey || keyView == paired::endKey) {
 #if !defined(REMIX_D3D9_FRONTEND) || REMIX_D3D9_FRONTEND
       auto* remixDevice = tryAsDxvk();
@@ -3778,6 +3785,12 @@ extern "C"
       const uint32_t mask = ready ? ((dxvk::DxvkPostFx::gameWaterDropsEnable() ? 1u : 0u)
         | (dxvk::DxvkPostFx::gameBloodDropsEnable() ? 2u : 0u)) : 0u;
       value = dxvk::str::format("1 ", mask, " ", stamp.frame, " ", stamp.token);
+    } else if (std::strcmp(key, "__vc.queuedFrameState.version") == 0) {
+      value = "1";
+    } else if (std::strcmp(key, "__numos.gameMoon0.aimTarget") == 0) {
+      auto* device = tryAsDxvk();
+      if (!device) { return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED; }
+      value = device->GetDXVKDevice()->getCommon()->metaNumos().gameMoonAimTarget();
     } else if (std::strcmp(key, remixapi::local_coronas::statusKey) == 0) {
       auto* device = tryAsDxvk();
       if (!device) { return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED; }

@@ -17,6 +17,7 @@
 // lights get it divided out here and the shaders through RaytraceArgs::skyRadianceUnscale.
 
 #include <memory>
+#include <string>
 
 #include "rtx_common_object.h"
 #include "rtx_option.h"
@@ -75,6 +76,10 @@ namespace dxvk {
     // The composite's NUMOS inputs (composite_binding_indices.h) and its CompositeArgs sky fields.
     void bindCompositeResources(RtxContext& ctx, uint32_t& skyProviderActive, float& skyWorldUnitsPerKm,
                                 float& skyRadianceScale, uint32_t& skyHostSkyOverride, uint32_t& skyCloudsValid);
+
+    // Snapshot of the Game Moon 0 target drawn by the latest composite.
+    void updateGameMoonAimTarget(bool gameSkyRasterized, bool fullNumosSky, bool domeOverride);
+    std::string gameMoonAimTarget() const;
 
     // This frame's outputs, or null while NUMOS is not rendering.
     const numos::FrameOutputs* outputs() const;

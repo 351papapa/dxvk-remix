@@ -2946,6 +2946,7 @@ void geometryPSRResolverVertex(
     if (cb.domeLightArgs.active)
     {
       skyRadiance = cb.domeLightArgs.radiance * sampleDomeLightTexture(LinearWrapSampler, ray.direction, cb.domeLightArgs.textureIndex, cb.domeLightArgs.worldToLightTransform);
+      skyRadiance = skyProviderCompositeCloudDome(ray.direction, skyRadiance, skyRadiance, false);
     }
     else if (skyProviderActive())
     {
@@ -2963,9 +2964,8 @@ void geometryPSRResolverVertex(
     }
     else
     {
-      skyRadiance = cb.skyBrightness * SkyProbe.SampleLevel(ray.direction, 0);
+      skyRadiance = skyProviderRasterizedEnvironment(ray.direction, SkyProbe.SampleLevel(ray.direction, 0), true);
     }
-    skyRadiance = skyProviderCompositeCloudDome(ray.direction, skyRadiance);
 #ifndef RESOLVER_USE_VOLUMETRIC_ATTENUATION
     skyRadiance *= evalResolvedVolumeAttenuation(true, 0.0f, ray.origin, ray.direction);
 #endif

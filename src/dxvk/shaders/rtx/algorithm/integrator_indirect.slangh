@@ -444,13 +444,10 @@ void integratePathVertex(
     }
     else
     {
-      skyRadiance = cb.skyBrightness * SkyProbe.SampleLevel(pathState.direction, 0);
-      // Opacity transmission can see the sky behind a cutout even when the primary
-      // ray hit its surface. Use the same cloud backdrop as other specular paths.
-      if (!pathState.skyGatherEligible)
-      {
-        skyRadiance = skyProviderCompositeCloudDome(pathState.direction, skyRadiance);
-      }
+      // Specular and transmission paths see the directional twilight and clouds.
+      // Leave diffuse sky gathers on their original lighting input.
+      skyRadiance = skyProviderRasterizedEnvironment(pathState.direction,
+        SkyProbe.SampleLevel(pathState.direction, 0), !pathState.skyGatherEligible);
     }
     
     emissiveRadiance += skyRadiance * radianceAttenuation;

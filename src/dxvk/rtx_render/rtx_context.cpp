@@ -86,6 +86,7 @@
 
 #include <chrono>
 #include <ctime>
+#include <fstream>
 #include <nvapi.h>
 
 #include <NvLowLatencyVk.h>
@@ -106,6 +107,30 @@ namespace dxvk {
 
   bool g_allowSrgbConversionForOutput = true;
   bool g_forceKeepObjectPickingImage = false;
+
+  static bool vcSkyboxGradientReflectionEnabled() {
+    static const std::string switchFile = env::getEnvVar("VC_SKY_REFLECTION_AB_SWITCH");
+    if (switchFile.empty())
+      return true;
+
+    using Clock = std::chrono::steady_clock;
+    static thread_local auto nextPoll = Clock::time_point::min();
+    static thread_local int lastState = -1;
+    const auto now = Clock::now();
+    if (now >= nextPoll) {
+      nextPoll = now + std::chrono::milliseconds(120);
+      std::ifstream stream(switchFile, std::ios::binary);
+      char value;
+      if (stream.get(value) && (value == '0' || value == '1')) {
+        const int state = value - '0';
+        if (state != lastState) {
+          Logger::info(state != 0 ? "Skybox gradient reflection: active = on" : "Skybox gradient reflection: active = off");
+          lastState = state;
+        }
+      }
+    }
+    return lastState != 0;
+  }
 
   static std::string getScreenshotDirectory() {
     std::string path = env::getEnvVar("DXVK_SCREENSHOT_PATH");
@@ -2154,8 +2179,9 @@ namespace dxvk {
     }
     constants.vcSkyboxSunsetDirection = Vector4(sunsetBand.sunDirection[0], sunsetBand.sunDirection[1],
       sunsetBand.sunDirection[2], sunsetBand.diskCos);
+    const float reflectionSign = vcSkyboxGradientReflectionEnabled() ? 1.0f : -1.0f;
     constants.vcSkyboxSunsetBlend = Vector4(sunsetBand.sunny, sunsetBand.extraSunny, sunsetBand.diskEdgeCos,
-      sunsetBand.dawn ? 1.0f : 0.0f);
+      std::copysign(sunsetBand.dawn ? 1.0f : 0.0f, reflectionSign));
     // Sky light on particle materials flagged OPAQUE_SURFACE_MATERIAL_FLAG_SKY_LIT_PARTICLE, at full
     // strength. Nothing creates such materials at present.
     constants.particleSkyAmbientScale = getCommonObjects()->metaNumosWeather().precipitationState().precipitationSkyLight;
