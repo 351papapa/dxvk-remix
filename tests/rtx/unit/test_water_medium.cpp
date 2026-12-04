@@ -29,6 +29,12 @@ int main() {
     check(std::exp(-optics.extinction[channel] * 0.0f) == 1.0f, "a zero-length water segment does not absorb");
   }
   check(closeTo(optics.extinction.x, std::log(4.0f) / 4.0f), "linear transmission is not gamma converted");
+  for (const float distance : {0.02f, 2.0f, 7.5f, 400.0f}) {
+    const auto material = waterOpticalProperties(Vector3(0.5f), distance, 0.025f, true);
+    check(material.distance == distance && closeTo(material.extinction.x, -std::log(0.5f) / distance + 0.025f),
+      "Material transmission and its authored measurement distance produce the same attenuation at every scale.");
+  }
+
   const auto white = waterOpticalProperties(Vector3(1.0f), 1.0f);
   check(white.extinction == Vector3(0.0f), "white transmission has exactly zero extinction");
 

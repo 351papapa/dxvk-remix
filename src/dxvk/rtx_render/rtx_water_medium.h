@@ -22,9 +22,12 @@ struct WaterOpticalProperties {
 // Added neutral particles increase total extinction. A zero particle coefficient preserves the
 // authored material exactly; scattering remains a fraction of the resulting neutral extinction.
 inline WaterOpticalProperties waterOpticalProperties(Vector3 transmittance, float distance,
-  float particleExtinction = 0.0f) {
+  float particleExtinction = 0.0f, bool authoredMaterial = false) {
   WaterOpticalProperties optics;
-  optics.distance = std::isfinite(distance) ? std::clamp(distance, 0.1f, 100.0f) : 1.0f;
+  // Material distances span the positive range supported by the translucent surface encoding.
+  const float minimumDistance = authoredMaterial ? 0.001f : 0.1f;
+  const float maximumDistance = authoredMaterial ? 65504.0f : 100.0f;
+  optics.distance = std::isfinite(distance) ? std::clamp(distance, minimumDistance, maximumDistance) : 1.0f;
   for (uint32_t channel = 0; channel < 3; ++channel) {
     const float value = transmittance[channel];
     optics.transmittance[channel] = std::isfinite(value) ? std::clamp(value, 0.0001f, 1.0f) : 1.0f;

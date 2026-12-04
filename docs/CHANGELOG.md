@@ -1,5 +1,9 @@
 # Remix Plus changelog
 
+## 2026-12-04 — Authored water transmission distance
+
+Single-material animated water uses the translucent material's measurement distance together with its transmission color. Ocean water and unverified legacy meshes retain their configured optics.
+
 ## 2026-12-03 — Depth-test world ribbons against the ray-traced scene
 
 A plugin can supply a white world-space ribbon that the Runtime composites before HUD layers and clips against the primary scene depth. The Windows mapping `Local\Remix.DepthRibbon.v1.<runtimePid>` carries a 16-byte sequence, tick, vertex count and index count header, followed by 3,294 four-float world-position/opacity vertices and 17,280 32-bit indices. Only fresh, stable packets with valid triangle indices are drawn.

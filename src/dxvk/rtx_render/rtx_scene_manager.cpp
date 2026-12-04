@@ -2503,9 +2503,8 @@ namespace dxvk {
     XXH64_hash_t preCreationHash = renderMaterialData.getHash();
     preCreationHash = XXH64(&overrideWater, sizeof(overrideWater), preCreationHash);
     if (overrideWater) {
-      const Vector3* transmittance = useAuthoredWaterTransmittance
-        ? &renderMaterialData.getTranslucentMaterialData().getTransmittanceColor() : nullptr;
-      const auto optics = WaterSystem::opticalProperties(transmittance);
+      const auto optics = WaterSystem::opticalProperties(
+        useAuthoredWaterTransmittance ? &renderMaterialData.getTranslucentMaterialData() : nullptr);
       preCreationHash = XXH64(&useAuthoredWaterTransmittance, sizeof(useAuthoredWaterTransmittance), preCreationHash);
       preCreationHash = XXH64(&optics.transmittance, sizeof(optics.transmittance), preCreationHash);
       preCreationHash = XXH64(&optics.materialDistance, sizeof(optics.materialDistance), preCreationHash);
@@ -2986,9 +2985,7 @@ namespace dxvk {
       const auto& translucentMaterial = renderMaterialData.getTranslucentMaterialData();
       if (build.overrideWater) {
         auto waterMaterial = translucentMaterial;
-        const Vector3* transmittance = build.useAuthoredWaterTransmittance
-          ? &translucentMaterial.getTransmittanceColor() : nullptr;
-        const auto optics = WaterSystem::opticalProperties(transmittance);
+        const auto optics = WaterSystem::opticalProperties(build.useAuthoredWaterTransmittance ? &translucentMaterial : nullptr);
         waterMaterial.setTransmittanceColor(optics.transmittance);
         waterMaterial.setTransmittanceMeasurementDistance(optics.materialDistance);
         waterMaterial.setEnableThinWalled(false);

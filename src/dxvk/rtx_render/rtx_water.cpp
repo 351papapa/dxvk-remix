@@ -59,15 +59,18 @@ WaterMediumState getWeatherCameraWaterMedium(const WaterMediumState& medium, con
     RtxOptions::getMeterToWorldUnitScale(), WaterSystem::underwaterScattering());
 }
 
-WaterOpticalProperties WaterSystem::opticalProperties(const Vector3* transmittance) {
+WaterOpticalProperties WaterSystem::opticalProperties(const TranslucentMaterialData* material) {
   const float requestedParticles = particleExtinctionPerMeter();
   const float particlesPerMeter = std::isfinite(requestedParticles) ? std::clamp(requestedParticles, 0.0f, 1.0f) : 0.0f;
   const float worldUnitsPerMeter = RtxOptions::getMeterToWorldUnitScale();
   // Invalid scene scales must not turn clear water into an infinitely dense medium.
   const float particlesPerWorldUnit = std::isfinite(worldUnitsPerMeter) && worldUnitsPerMeter > 0.0f
     ? particlesPerMeter / (std::max)(worldUnitsPerMeter, 0.000001f) : 0.0f;
-  const Vector3 baseColor = transmittance != nullptr ? *transmittance : transmittanceColor();
-  return waterOpticalProperties(baseColor, transmittanceDistance(), particlesPerWorldUnit);
+  if (material != nullptr) {
+    return waterOpticalProperties(material->getTransmittanceColor(), material->getTransmittanceMeasurementDistance(),
+      particlesPerWorldUnit, true);
+  }
+  return waterOpticalProperties(transmittanceColor(), transmittanceDistance(), particlesPerWorldUnit);
 }
 
 void WaterSystem::fillShoreProbeArgs(RaytraceArgs& args) {

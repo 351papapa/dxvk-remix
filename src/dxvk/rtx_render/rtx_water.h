@@ -16,6 +16,7 @@ struct RaytraceArgs;
 namespace dxvk {
 class RtCamera;
 class SceneManager;
+struct TranslucentMaterialData;
 class LocalWaterCamera;
 struct WaterLightSurface {
   bool valid = false;
@@ -38,7 +39,7 @@ public:
   void compositeFoam(RtxContext* ctx, const Resources::RaytracingOutput& output);
   void fillShoreWetnessArgs(WetnessArgs& args);
   void bindShoreWetnessResources(RtxContext* ctx);
-  static WaterOpticalProperties opticalProperties(const Vector3* transmittance = nullptr);
+  static WaterOpticalProperties opticalProperties(const TranslucentMaterialData* material = nullptr);
   static void fillShoreProbeArgs(RaytraceArgs& args);
   float selectLocalCameraWater(const RtCamera& camera, bool available);
   void dispatchLocalCameraProbe(RtxContext& ctx, const Resources::RaytracingOutput& output);
