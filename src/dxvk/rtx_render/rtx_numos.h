@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string>
+
 // Fork: the NUMOS sky provider (submodules/numos) in Remix, while rtx.skyMode is Numos.
 //
 // Frame flow (rtx_context.cpp):
@@ -24,6 +26,7 @@
 #include "rtx_resources.h"
 
 namespace numos {
+  struct FrameInputs;
   struct FrameOutputs;
   struct Settings;
   struct WeatherSnapshot;
@@ -108,6 +111,8 @@ namespace dxvk {
     void syncLights(RtxContext& ctx, const numos::FrameOutputs& outputs);
     void dropLights();
     void gatherLocalLights(RtxContext& ctx);
+    // Reads the strikes the game reports (__sky.lightningStrike) into this frame's inputs.
+    void readGameLightning(numos::Settings& settings, numos::FrameInputs& in);
 
     std::unique_ptr<Impl> m_impl;
     Rc<DxvkBuffer> m_argsBuffer;
@@ -117,6 +122,7 @@ namespace dxvk {
     uint32_t m_frameIndex = 0;
     uint32_t m_lastCameraCutFrame = 0;
     uint32_t m_lastWorldChangeCount = 0;  // rtx.skyProvider.worldChangeCount last seen
+    std::string m_lastGameStrike;         // the last __sky.lightningStrike value seen
     bool m_hostSkyOverride = false;
     bool m_postDepthDone = false;  // dispatchPostDepth ran since this frame's beginFrame
     bool m_argsCleared = false;    // the args buffer was zeroed once (it is read even while NUMOS is off)
