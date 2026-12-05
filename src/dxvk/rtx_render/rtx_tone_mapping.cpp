@@ -27,6 +27,9 @@
 #include "rtx_render/rtx_shader_manager.h"
 #include "rtx.h"
 #include "rtx/pass/tonemap/tonemapping.h"
+#include "rtx/pass/tonemap/vc_daylight_sky_display.h"
+#include "rtx_fork_game_state.h"
+#include "rtx_numos_weather.h"
 #include "rtx_fork_hooks.h"
 #include "rtx_color_grade.h"
 #include "../../util/util_global_time.h"
@@ -40,23 +43,65 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 
 namespace dxvk {
   // Defined within an unnamed namespace to ensure unique definition across binary.
   namespace {
+    struct VcDaylightDisplay {
+      RTX_OPTION("rtx.vcSkybox", bool, daylightDisplayShoulder, false,
+        "Compress SDR highlights on visible daytime Sunny and ExtraSunny rasterized sky while global tone mapping is disabled.");
+      RTX_OPTION("rtx.vcSkybox", float, daylightDisplayKnee, 0.76f,
+        "Exposed linear brightness below which the daylight sky display is unchanged.");
+      RTX_OPTION("rtx.vcSkybox", float, daylightDisplayCeiling, 0.98f,
+        "Exposed linear asymptote of the daylight sky display shoulder.");
+    };
+
+    float clearWeatherWeight(const std::string& ids) {
+      // The bridge publishes the actual id first, followed by fallback preset ids.
+      const size_t end = ids.find(',');
+      const char* last = ids.data() + (end == std::string::npos ? ids.size() : end);
+      int first = -1;
+      const auto result = std::from_chars(ids.data(), last, first);
+      return result.ec == std::errc() && result.ptr == last && (first == 0 || first == 4) ? 1.0f : 0.0f;
+    }
+
+    float daylightDisplayWeight(RtxContext& ctx) {
+      std::string clock;
+      if (!fork_game_state::GameStateStore::get().tryGet("__window.hour", clock))
+        return 0.0f;
+      float hour = 0.0f;
+      const auto parse = std::from_chars(clock.data(), clock.data() + clock.size(), hour);
+      if (parse.ec != std::errc() || parse.ptr != clock.data() + clock.size() ||
+          !std::isfinite(hour) || hour <= 6.0f || hour >= 18.0f)
+        return 0.0f;
+
+      const float ramp = std::clamp(std::min(hour - 6.0f, 18.0f - hour), 0.0f, 1.0f);
+      const float incoming = clearWeatherWeight(NumosWeather::gameWeather());
+      const float outgoing = clearWeatherWeight(NumosWeather::gameWeatherOutgoing());
+      const float reported = NumosWeather::gameWeatherBlend();
+      const float blend = std::clamp(reported >= 0.0f ? reported :
+        ctx.getCommonObjects()->metaNumosWeather().transitionProgress(), 0.0f, 1.0f);
+      return ramp * ramp * (3.0f - 2.0f * ramp) * (outgoing + (incoming - outgoing) * blend);
+    }
+
     class ApplyTonemappingShader : public ManagedShader
     {
       SHADER_SOURCE(ApplyTonemappingShader, VK_SHADER_STAGE_COMPUTE_BIT, tonemapping_apply_tonemapping)
 
-      PUSH_CONSTANTS(ToneMappingApplyToneMappingArgs)
+      PUSH_CONSTANTS(VcDisplayToneMappingArgs)
 
       BEGIN_PARAMETER()
         TEXTURE2DARRAY(TONEMAPPING_APPLY_BLUE_NOISE_TEXTURE_INPUT)
         RW_TEXTURE2D(TONEMAPPING_APPLY_TONEMAPPING_COLOR_INPUT)
         RW_TEXTURE1D_READONLY(TONEMAPPING_APPLY_TONEMAPPING_EXPOSURE_INPUT)
         RW_TEXTURE2D(TONEMAPPING_APPLY_TONEMAPPING_COLOR_OUTPUT)
+        TEXTURE2D(TONEMAPPING_APPLY_PRIMARY_DEPTH_INPUT)
+        TEXTURE2D(TONEMAPPING_APPLY_SHARED_FLAGS_INPUT)
+        TEXTURE2D(TONEMAPPING_APPLY_ALPHA_GBUFFER_INPUT)
+        TEXTURE2D(TONEMAPPING_APPLY_SECONDARY_HIT_INPUT)
       END_PARAMETER()
     };
 
@@ -711,7 +756,8 @@ namespace dxvk {
     const VkExtent3D workgroups = util::computeBlockCount(colorBuffer.view->imageInfo().extent, VkExtent3D{ 16 , 16, 1 });
 
     // Prepare shader arguments.
-    ToneMappingApplyToneMappingArgs pushArgs = {};
+    VcDisplayToneMappingArgs displayArgs = {};
+    auto& pushArgs = displayArgs.tone;
     pushArgs.toneMappingEnabled    = tonemappingEnabled();
     pushArgs.performSRGBConversion = performSRGBConversion;
     pushArgs.enableAutoExposure    = autoExposureEnabled;
@@ -721,6 +767,23 @@ namespace dxvk {
     pushArgs.hdrOutput             = hdrOutputActive() ? 1u : 0u;
     pushArgs.tonemapPrimaries      = static_cast<uint32_t>(primaries());
     pushArgs.grade                 = gradeArgs(ctx);
+
+    const auto& output = ctx->getResourceManager().getRaytracingOutput();
+    const auto& ray = output.m_raytraceArgs;
+    if (VcDaylightDisplay::daylightDisplayShoulder() && !pushArgs.toneMappingEnabled && !pushArgs.hdrOutput &&
+        RtxOptions::skyMode() == SkyMode::SkyboxRasterization && ray.isZUp && !ray.domeLightArgs.active &&
+        ray.startInMediumMaterialIndex == SURFACE_INDEX_INVALID && !ray.numActiveRayPortals) {
+      displayArgs.daylightWeight = daylightDisplayWeight(*ctx);
+      displayArgs.shoulderKnee = std::clamp(VcDaylightDisplay::daylightDisplayKnee(), 0.0f, 0.99f);
+      displayArgs.shoulderCeiling = std::clamp(VcDaylightDisplay::daylightDisplayCeiling(),
+        displayArgs.shoulderKnee + 0.001f, 1.0f);
+      displayArgs.missLinearViewZ = ray.primaryDirectMissLinearViewZ;
+      displayArgs.checkAlphaSurface = ray.enableStochasticAlphaBlend;
+      float pixelJitter[2];
+      ctx->getSceneManager().getCamera().getJittering(pixelJitter);
+      displayArgs.pixelJitterX = pixelJitter[0];
+      displayArgs.pixelJitterY = pixelJitter[1];
+    }
 
     // Dither args.
     switch (ditherMode()) {
@@ -734,8 +797,12 @@ namespace dxvk {
     ctx->bindResourceView(TONEMAPPING_APPLY_TONEMAPPING_COLOR_INPUT, inputBuffer.view, nullptr);
     ctx->bindResourceView(TONEMAPPING_APPLY_TONEMAPPING_EXPOSURE_INPUT, exposureView, nullptr);
     ctx->bindResourceView(TONEMAPPING_APPLY_TONEMAPPING_COLOR_OUTPUT, colorBuffer.view, nullptr);
+    ctx->bindResourceView(TONEMAPPING_APPLY_PRIMARY_DEPTH_INPUT, output.m_primaryLinearViewZ.view, nullptr);
+    ctx->bindResourceView(TONEMAPPING_APPLY_SHARED_FLAGS_INPUT, output.m_sharedFlags.view, nullptr);
+    ctx->bindResourceView(TONEMAPPING_APPLY_ALPHA_GBUFFER_INPUT, output.m_alphaBlendGBuffer.view, nullptr);
+    ctx->bindResourceView(TONEMAPPING_APPLY_SECONDARY_HIT_INPUT, output.m_secondaryHitDistance.view, nullptr);
     ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, ApplyTonemappingShader::getShader());
-    ctx->pushConstants(0, sizeof(pushArgs), &pushArgs);
+    ctx->pushConstants(0, sizeof(displayArgs), &displayArgs);
     ctx->dispatch(workgroups.width, workgroups.height, workgroups.depth);
   }
 

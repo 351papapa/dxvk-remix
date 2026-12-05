@@ -1,5 +1,11 @@
 # Remix Plus changelog
 
+## 2026-12-06 — Preserve daytime rasterized sky color
+
+An optional SDR highlight shoulder limits color clipping in the exposed daytime rasterized sky during Sunny and ExtraSunny weather when global tone mapping is disabled. Primary depth, shared ray classifications, translucent coverage and secondary-hit distance limit the correction to sky pixels and the narrow horizon edge.
+
+The default-off switch is rtx.vcSkybox.daylightDisplayShoulder. Adjust the linear response with rtx.vcSkybox.daylightDisplayKnee (0.76) and rtx.vcSkybox.daylightDisplayCeiling (0.98).
+
 ## 2026-12-04 — Authored water transmission distance
 
 Single-material animated water uses the translucent material's measurement distance together with its transmission color. Ocean water and unverified legacy meshes retain their configured optics.
