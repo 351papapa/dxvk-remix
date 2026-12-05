@@ -911,10 +911,11 @@ void applyAerialPerspective(
   const float airDistance = rasterizedSkyMiss ? kApNoSurface : viewDistance;
   vec3 airInScatter;
   vec3 airTransmittance;
-  apCompositeAir(cb.camera, skyArgs,
-    SkyApNearScatter, SkyApFarScatter, SkyApFarTransmittance, SkyApFroxelAux, SkyApLights, SkyApLightClusters,
-    SkyApSampler, pixelCoordinate, replaceSkyAirColumn, airDistance, hazeVolumeAttenuation,
-    radianceThroughput, cloudOverPixel, radianceOutput, airInScatter, airTransmittance);
+  const NumosAirComposite airComposite = numosEvaluateAir(cb.camera, skyArgs,
+    SkyApNearScatter, SkyApTileDepth, SkyApFarScatter, SkyApFarTransmittance, SkyApFroxelAux,
+    SkyApLights, SkyApLightClusters, SkyApSampler, pixelCoordinate, replaceSkyAirColumn, airDistance);
+  numosApplyAir(airComposite, hazeVolumeAttenuation, radianceThroughput, cloudOverPixel,
+    radianceOutput, airInScatter, airTransmittance);
 
   const float twilight = cb.sunHazeWeatherAndPhase.x + cb.sunHazeWeatherAndPhase.y;
   if (rasterizedSkyMiss && twilight > 0.0f && skyArgs.apDebugView == kApDebugViewOff) {

@@ -88,6 +88,11 @@ namespace dxvk {
     RTX_OPTION("rtx.weather", bool, controlVolumetricFog, false,
       "Allow weather presets to change global volumetric fog, its froxel distance, noise and translucent shadows. "
       "Unset fields inherit the global volumetric settings. The volumetric master switch remains independent.");
+    RTX_OPTION("rtx.weather", bool, gameSky, false,
+      "Apply the sky settings the game integration reports each frame (the __sky.settings game value: NUMOS settings "
+      "such as the fog's visibility and color or the sunlight, taken from the game's own live weather) over the weather "
+      "presets. The presets then fill in only what the game does not report. Ignored while a preset is previewed or "
+      "tuned.");
 
     struct Preset {
       std::string name;                  // the file name without .conf
@@ -188,8 +193,12 @@ namespace dxvk {
     const numos::Settings& lastBase() const;
     const numos::Settings& current() const;
     void fillWetnessArgs(WetnessArgs& args) const;
+    // The settings the game's __sky.settings value set this frame (rtx.atmosphere. keys), for the dev menu.
+    // Empty when rtx.weather.gameSky is off or the game reports none.
+    const std::vector<std::string>& gameSkyKeys() const;
 
   private:
+    const numos::Settings& updatePresets(const numos::Settings& base, float deltaSeconds);
     void ensureLoaded();
     void writeMissingNumosPresets();
     void applyPreset(const Preset* preset, numos::Settings& settings) const;
