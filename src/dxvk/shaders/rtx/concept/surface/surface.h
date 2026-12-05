@@ -483,6 +483,15 @@ struct Surface
     set { data13.z = newValue ? packedFlagSet(data13.z, 1 << 14) : packedFlagUnset(data13.z, 1 << 14); }
   }
 
+  // The sprite sheet animates only the emissive texture, adjusted in the surface material interaction; the surface
+  // interaction skips it (skipSurfaceInteractionSpritesheetAdjustment) so the other textures keep the whole UV range.
+  // Bit 23 avoids windowLightClass (bits 15-16), texgenMode (bits 17-18), and LegacySurface flags (bits 19-22).
+  property bool spriteSheetEmissiveOnly
+  {
+    get { return packedFlagGet(data13.z, 1u << 23); }
+    set { data13.z = newValue ? packedFlagSet(data13.z, 1u << 23) : packedFlagUnset(data13.z, 1u << 23); }
+  }
+
   property uint tFactor
   {
     get { return data13.y; }

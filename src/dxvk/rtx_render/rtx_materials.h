@@ -396,7 +396,9 @@ struct RtSurface {
 
     static_assert(static_cast<uint32_t>(TexGenMode::Count) <= 4);
     textureFlags |= ((static_cast<uint32_t>(texgenMode) & 0x3) << 17);
-    // textureFlags bits 19-30 unused
+    // textureFlags bits 19-22 reserved for LegacySurface flags (legacy_surface_shared.h)
+    textureFlags |= spriteSheetEmissiveOnly ? (1u << 23) : 0u;
+    // textureFlags bits 24-30 unused
 
     writeGPUHelper(data, offset, textureFlags);
 
@@ -471,6 +473,7 @@ struct RtSurface {
   bool isVertexColorBakedLighting = true;
   bool isMotionBlurMaskOut = false;
   bool skipSurfaceInteractionSpritesheetAdjustment = false;
+  bool spriteSheetEmissiveOnly = false;
 
   RtTextureArgSource textureColorArg1Source = RtTextureArgSource::Texture;
   RtTextureArgSource textureColorArg2Source = RtTextureArgSource::None;
@@ -540,7 +543,8 @@ struct RtSurface {
       "  isClipPlaneEnabled: ", isClipPlaneEnabled, "\n",
       "  isTextureFactorBlend: ", isTextureFactorBlend, "\n",
       "  isMotionBlurMaskOut: ", isMotionBlurMaskOut, "\n",
-      "  skipSurfaceInteractionSpritesheetAdjustment: ", skipSurfaceInteractionSpritesheetAdjustment));
+      "  skipSurfaceInteractionSpritesheetAdjustment: ", skipSurfaceInteractionSpritesheetAdjustment, "\n",
+      "  spriteSheetEmissiveOnly: ", spriteSheetEmissiveOnly));
     
     // Print alpha state
     Logger::warn("=== Alpha State ===");
@@ -2690,6 +2694,18 @@ public:
     return m_particleSystem.has_value() ? &m_particleSystem.value() : nullptr;
   }
   
+  // Whether the material animates only its emissive texture with its sprite sheet (enable_emission_animated_only).
+  bool getSpriteSheetEmissiveOnly() const {
+    switch (getType()) {
+    case MaterialDataType::Opaque:
+      return getOpaqueMaterialData().getEnableEmissionAnimatedOnly();
+    case MaterialDataType::Translucent:
+      return getTranslucentMaterialData().getEnableEmissionAnimatedOnly();
+    default:
+      return false;
+    }
+  }
+
   void getSpriteSheetData(uint8_t& spriteSheetRows, uint8_t& spriteSheetCols, uint8_t& spriteSheetFPS) const {
     // Note: Extract spritesheet information from the associated material data as it ends up stored in the Surface
     // not in the Surface Material like most material information.
