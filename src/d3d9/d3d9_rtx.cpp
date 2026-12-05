@@ -1147,7 +1147,8 @@ namespace dxvk {
         (DxvkContext* ctx, frontend::PreparedInstance* peer) {
       assert(dynamic_cast<RtxContext*>(ctx));
       DrawCallState drawCallState;
-      if (m_drawCallStateQueue.pop(drawCallState)) {
+      // DrawCallState has no move operations, so a plain pop would leave the draw's textures and buffers in the ring.
+      if (m_drawCallStateQueue.popAndClear(drawCallState)) {
         if (drawCallState.captureSession && drawCallState.captureToken && drawCallState.finalizeGeometryHashes()) {
           m_frontend.capture(drawCallState);
           if (mode != frontends::d3d9::CommitMode::CaptureOnly) {
