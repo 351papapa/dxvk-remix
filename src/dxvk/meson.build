@@ -700,7 +700,8 @@ numos_haze_headers = custom_target(
 rtx_shaders = custom_target(
   'rtx_shaders',
   build_by_default: true,
-  output: ['_built_shaders.txt'],
+  build_always_stale: true,
+  output: ['_built_shaders.txt', 'rtx_shaders_data.obj'],
   depends: [numos_haze_headers],
   depend_files: files(
     'shaders/rtx/pass/water_hull.comp.slang',
@@ -713,7 +714,7 @@ rtx_shaders = custom_target(
     'shaders/rtx/pass/depth_ribbon/depth_ribbon_vertex.vert.slang',
     'shaders/rtx/pass/depth_ribbon/depth_ribbon_fragment.frag.slang',
   ),
-  command: [ python_interpreter ] + rtx_shaders_command_arguments
+  command: [ python_interpreter ] + rtx_shaders_command_arguments + [ '-object', '@OUTPUT1@' ]
 )
 
 # NV-DXVK start: NUMOS sky provider (submodules/numos): the CPU library, and its passes built with
