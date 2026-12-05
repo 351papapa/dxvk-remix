@@ -1517,6 +1517,7 @@ namespace dxvk {
     }
     effect.enabled = enabled;
     effect.historyInvalid = true;
+    Logger::info(str::format("External effect '", effect.manifest.id, "' ", enabled ? "enabled" : "disabled", "."));
     return true;
   }
 
@@ -1973,6 +1974,39 @@ namespace dxvk {
     return result;
   }
 
+  void RtxExternalEffects::noteBlockedByPostFx() {
+    if (m_postFxOffLogged) {
+      return;
+    }
+    for (const Effect& effect : m_effects) {
+      if (effect.enabled && !(runGameDrivenWithPostFxOff() && isGameDriven(effect))) {
+        m_postFxOffLogged = true;
+        Logger::warn(str::format("External effect '", effect.manifest.id, "' is enabled but does not run: rtx.postfx.enable is off ",
+                                 "(the Medium and Low graphics presets turn it off)."));
+        return;
+      }
+    }
+  }
+
+  bool RtxExternalEffects::isGameDriven(const Effect& effect) {
+    auto& gameState = fork_game_state::GameStateStore::get();
+    std::string text;
+    for (const RtxExternalEffectParameter& parameter : effect.manifest.parameters) {
+      if (!parameter.gameValue.empty() && gameState.tryGet(parameter.gameValue, text)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool RtxExternalEffects::runsWithPostFxOff(const std::string& id) const {
+    if (!runGameDrivenWithPostFxOff()) {
+      return false;
+    }
+    const Effect* effect = findEffect(id);
+    return effect != nullptr && effect->enabled && isGameDriven(*effect);
+  }
+
   bool RtxExternalEffects::hasEffect(const std::string& id) const {
     return findEffect(id) != nullptr;
   }
@@ -2108,6 +2142,29 @@ namespace dxvk {
       mergeUnknownPersistedEntries(stream.str(), effectParameterValues(), knownEffectIds));
   }
 
+  void RtxExternalEffects::applyGameValues(Effect& effect, float* values) {
+    const std::vector<RtxExternalEffectParameter>& parameters = effect.manifest.parameters;
+    const std::vector<uint8_t> wasLive = effect.gameValueLive;
+    effect.gameValueLive.assign(parameters.size(), 0);
+    auto& gameState = fork_game_state::GameStateStore::get();
+    std::string text;
+    for (size_t i = 0; i < parameters.size(); i++) {
+      const RtxExternalEffectParameter& parameter = parameters[i];
+      if (parameter.gameValue.empty() || !gameState.tryGet(parameter.gameValue, text)) {
+        continue;
+      }
+      if (parseRtxExternalEffectGameValue(text, parameter, values + parameter.valueOffset)) {
+        std::copy_n(values + parameter.valueOffset, parameter.valueCount,
+                    effect.gameValues.data() + parameter.valueOffset);
+        effect.gameValueLive[i] = 1;
+        if (i >= wasLive.size() || !wasLive[i]) {
+          Logger::info(str::format("External effect '", effect.manifest.id, "': parameter '", parameter.id,
+                                   "' follows game value ", parameter.gameValue, " = '", text, "'."));
+        }
+      }
+    }
+  }
+
   void RtxExternalEffects::dispatch(
     Rc<RtxContext> ctx,
     Resources::RaytracingOutput& rtOutput,
@@ -2116,6 +2173,11 @@ namespace dxvk {
     Effect* effect = findEffect(id);
     if (effect == nullptr) {
       return;
+    }
+    if (effect->enabled && (!enabled() || effect->passes.empty()) && !effect->skipLogged) {
+      effect->skipLogged = true;
+      Logger::warn(str::format("External effect '", effect->manifest.id, "' is enabled but does not run: ",
+                               !enabled() ? "rtx.postfx.external.enabled is off." : "it has no compiled passes."));
     }
     if (!enabled() || !effect->enabled || effect->passes.empty()) {
       // An effect that is not running has no reason to hold its working set;
@@ -2231,6 +2293,7 @@ namespace dxvk {
     ExternalEffectParameterData parameterData = {};
     parameterData.valueCount = effect->manifest.parameterValueCount;
     std::copy(effect->values.begin(), effect->values.end(), parameterData.values);
+    applyGameValues(*effect, parameterData.values);
 
     DxvkDevice* device = ctx->getDevice().ptr();
     if (m_frameDataBuffer == nullptr || m_uniformBufferDevice != device) {
@@ -2381,6 +2444,10 @@ namespace dxvk {
 
   void RtxExternalEffects::showGlobalSettings(DxvkDevice* device) {
     RemixGui::Checkbox("External Effects Enabled", &enabledObject());
+    RemixGui::Checkbox("Run Game-Driven Effects With Post FX Off", &runGameDrivenWithPostFxOffObject());
+    RemixGui::SetTooltipToLastWidgetOnHover(
+      "Runs enabled effects that follow a game value the game currently sets (param.<id>.gameValue) even while "
+      "Post FX Enabled is off, as the Medium and Low graphics presets set it. The other optional effects stay off.");
     RemixGui::Checkbox("Recompile On Save", &hotReloadObject());
     RemixGui::SetTooltipToLastWidgetOnHover(
       "Watches the search path and rebuilds an effect when its source, or a file it includes, "
@@ -2496,6 +2563,14 @@ namespace dxvk {
       bool parameterChanged = false;
       ImGui::PushID(parameter.id.c_str());
 
+      // A parameter bound to a game value shows the game's value while the game sets it.
+      const size_t parameterIndex = static_cast<size_t>(&parameter - effect->manifest.parameters.data());
+      const bool gameDriven = parameterIndex < effect->gameValueLive.size() && effect->gameValueLive[parameterIndex];
+      if (gameDriven) {
+        values = effect->gameValues.data() + parameter.valueOffset;
+        ImGui::BeginDisabled();
+      }
+
       switch (parameter.type) {
       case RtxExternalEffectParameterType::Bool: {
         bool value = values[0] >= 0.5f;
@@ -2580,6 +2655,13 @@ namespace dxvk {
       // must not be read as a format specifier.
       if (!parameter.tooltip.empty()) {
         RemixGui::SetTooltipToLastWidgetOnHover(parameter.tooltip.c_str());
+      }
+      if (gameDriven) {
+        ImGui::EndDisabled();
+        parameterChanged = false;
+      }
+      if (!parameter.gameValue.empty()) {
+        ImGui::TextDisabled(gameDriven ? "  Set by the game (%s)" : "  Game value %s not set", parameter.gameValue.c_str());
       }
 
       ImGui::PopID();

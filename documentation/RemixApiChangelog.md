@@ -268,6 +268,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- 2026-12-04: the `__grade.saturation`, `__grade.contrast`, `__grade.brightness` and
+  `__grade.tint` game values (`SetGameValue`). No struct, slot or version change.
+  While `rtx.tonemap.gameGrade` is on, they apply a game's own grade on top of the
+  color grade on screen every frame. See `documentation/RemixGradeAPI.md`.
+- 2026-12-04: RemixFx parameters bound to game values. No struct, slot or
+  version change. An effect file's `param.<id>.gameValue = <key>` makes the
+  value a plugin sets with `SetGameValue` under that key replace the
+  parameter while the key is set (whitespace-separated numbers, one per
+  component or one for all). See `docs/RemixFx.md`, "Binding a parameter to a
+  game value".
 - 2026-11-23: USD gobo overrides can match API spot lights by their 64-bit light hash.
   The runtime reports support through `GetGameValue("__remix.lightGobos.apiOverrideVersion", ...)`.
   See [Light Gobos](LightGobos.md).
