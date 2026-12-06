@@ -460,6 +460,8 @@ dxvk_src = files([
   'rtx_render/rtx_retained_world_batch.cpp',
   'rtx_render/rtx_retained_world_batch.h',
   'rtx_render/rtx_retained_world_batch_cpu.h',
+  'rtx_render/rtx_retained_world_status.cpp',
+  'rtx_render/rtx_retained_world_status.h',
   'rtx_render/rtx_pt_performance.h',
   'rtx_render/rtx_rtxdi_rayquery.cpp',
   'rtx_render/rtx_rtxdi_rayquery.h',
