@@ -25,9 +25,9 @@ from numos_scene_shaders import fnv1a, optimize_scene_shader, replace_once, spec
 
 
 SOURCE_HASHES = {
-    'lib/aerial_perspective_lights.slangh': 'c42d983c7b9f32081bb3813952df8dffdccae80d428a30546bfd8783e2af6f69',
-    'passes/aerial_perspective_light_cull.comp.slang': '3ead6e44a7c8a25e9530378f9e511afbc5b455eb4309e11a7bf6eecd342d28ec',
-    'passes/aerial_perspective_froxel_lighting.comp.slang': '4e9b224c23303277de88bfadaac6502daeed6c8c4db09b5bf52d6d3282023a98',
+    'lib/aerial_perspective_lights.slangh': '98fad3b204aad07daa4b61c5f1242db3ab69efb98a9a90e692c887c741d9efa3',
+    'passes/aerial_perspective_light_cull.comp.slang': 'da64aa71835d7b2eed0853fc0523485c69cbee3d37906d2fb6ed71b6f231036a',
+    'passes/aerial_perspective_froxel_lighting.comp.slang': '0b5466468e39944f93a8b9bb40a2b88d30d43aa6aa213c3c67741a6b7a890d7f',
 }
 LAYOUT_VERSION = 1
 NOTICE = ('// Modified by Remix Plus (2026): complete grouped bitset light lists, shared dual-format\n'
@@ -147,8 +147,8 @@ def generate_haze_overlay(numos, overlay):
                           '#include "numos/lib/aerial_perspective_light.h"\n'
                           '#include "numos/lib/numos_haze_helpers.slangh"')
     lights = replace_once(lights,
-        '  const uint count = min(clusters[offset], AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_CLUSTER);',
-        '  ApHazeLightIterator lightIterator = apHazeLightIterator(clusters, offset, args.apLocalLightCount);')
+        '  const uint count = min(clusters[offset], AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_TILE);',
+        '  ApHazeLightIterator lightIterator = apHazeLightIterator(clusters, offset, args.apLocalLightCount, AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_TILE);')
     lights = replace_once(lights,
         '  for (uint slot = 0u; slot < count; ++slot) {\n'
         '    const AerialPerspectiveLight light = lights[clusters[offset + 1u + slot]];',
@@ -186,8 +186,13 @@ def generate_haze_overlay(numos, overlay):
         '    }\n'
         '    return;\n'
         '  }')
-    cull = replace_once(cull, 'lightIndex < lightCount && count < AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_CLUSTER',
-                         'lightIndex < lightCount')
+    cull = replace_once(cull,
+        '    // The CPU sorts the list by importance, so stopping at the cap keeps the brightest lights.\n'
+        '    const uint tileCap = clamp(args.apLocalLightTileMaxCount, 1u, AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_TILE);\n'
+        '    uint count = 0u;\n'
+        '    for (uint lightIndex = 0u; lightIndex < lightCount && count < tileCap; ++lightIndex) {',
+        '    uint count = 0u;\n'
+        '    for (uint lightIndex = 0u; lightIndex < lightCount; ++lightIndex) {')
     cull = replace_once(cull, 'outside = outside || dot(rel, planes[k]) < -light.influenceRadius;',
                          'outside = outside || apHazeOutsidePlane(light, rel, planes[k]);')
     cull = replace_once(cull,
@@ -236,14 +241,84 @@ def generate_haze_overlay(numos, overlay):
         '  aerialPerspectiveLightClusters[clusterOffset] = kApHazeBitsetMarker | written;')
     froxel = replace_once(froxel,
         '    const uint count = min(aerialPerspectiveLightClusters[clusterOffset], AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_CLUSTER);\n'
-        '    if (count != 0u) {',
-        '    ApHazeLightIterator lightIterator = apHazeLightIterator(aerialPerspectiveLightClusters, clusterOffset, args.apLocalLightCount);\n'
-        '    if ((aerialPerspectiveLightClusters[clusterOffset] & ~kApHazeBitsetMarker) != 0u) {')
-    froxel = replace_once(froxel,
+        '    if (count != 0u) {\n'
+        '      const ApPhaseMix phaseMix = apPhaseMixAt(apSampleMedium(samplePos, args));\n'
+        '      // One light picked in proportion to its unshadowed luminance, by inverting the cluster\'s CDF with\n'
+        '      // the froxel\'s own golden-ratio sequence over frames. Successive frames then pick each light in\n'
+        '      // close to its exact share, where independent random picks left the luminance-weighted\n'
+        '      // visibility noisy wherever lights are partly shadowed.\n'
+        '      float lightWeights[AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_CLUSTER];\n'
+        '      float weightSum = 0.0f;\n'
         '      for (uint slot = 0u; slot < count; ++slot) {\n'
-        '        const uint lightIndex = aerialPerspectiveLightClusters[clusterOffset + 1u + slot];',
+        '        const uint lightIndex = aerialPerspectiveLightClusters[clusterOffset + 1u + slot];\n'
+        '        const vec3 radiance = aerialPerspectiveLightRadiance(aerialPerspectiveLights[lightIndex], samplePos,\n'
+        '                                                             viewDirWorld, phaseMix, args);\n'
+        '        const float w = dot(radiance, vec3(0.2126f, 0.7152f, 0.0722f));\n'
+        '        lightWeights[slot] = w > 0.0f ? w : 0.0f;\n'
+        '        weightSum += lightWeights[slot];\n'
+        '      }\n'
+        '      vec3 chosenRadiance = vec3(0.0f);\n'
+        '      float chosenWeight = 0.0f;\n'
+        '      uint chosenIndex = 0u;\n'
+        '      if (weightSum > 0.0f) {\n'
+        '        const uint lightHash = apHash(froxel.x * 3266489917u ^ froxel.y * 668265263u ^ froxel.z * 374761393u);\n'
+        '        const float u = float((lightHash + args.apFrameIndex * 2654435769u) >> 8u) * (1.0f / 16777216.0f);\n'
+        '        const float target = u * weightSum;\n'
+        '        float cumulative = 0.0f;\n'
+        '        uint chosenSlot = count;\n'
+        '        for (uint slot = 0u; slot < count; ++slot) {\n'
+        '          if (lightWeights[slot] > 0.0f) {\n'
+        '            chosenSlot = slot;\n'
+        '            cumulative += lightWeights[slot];\n'
+        '            if (target < cumulative) {\n'
+        '              break;\n'
+        '            }\n'
+        '          }\n'
+        '        }\n'
+        '        if (chosenSlot < count) {\n'
+        '          chosenIndex = aerialPerspectiveLightClusters[clusterOffset + 1u + chosenSlot];\n'
+        '          chosenWeight = lightWeights[chosenSlot];\n'
+        '          chosenRadiance = aerialPerspectiveLightRadiance(aerialPerspectiveLights[chosenIndex], samplePos,\n'
+        '                                                          viewDirWorld, phaseMix, args);\n'
+        '        }\n'
+        '      }',
+        '    ApHazeLightIterator lightIterator = apHazeLightIterator(aerialPerspectiveLightClusters, clusterOffset, args.apLocalLightCount, AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_CLUSTER);\n'
+        '    if ((aerialPerspectiveLightClusters[clusterOffset] & ~kApHazeBitsetMarker) != 0u) {\n'
+        '      const ApPhaseMix phaseMix = apPhaseMixAt(apSampleMedium(samplePos, args));\n'
+        '      // One light picked in proportion to its unshadowed luminance, by inverting the cluster\'s CDF with\n'
+        '      // the froxel\'s own golden-ratio sequence over frames, over the complete grouped light list.\n'
+        '      float weightSum = 0.0f;\n'
         '      uint lightIndex;\n'
-        '      while (apHazeNextLight(aerialPerspectiveLightClusters, lightIterator, lightIndex)) {')
+        '      while (apHazeNextLight(aerialPerspectiveLightClusters, lightIterator, lightIndex)) {\n'
+        '        const vec3 radiance = aerialPerspectiveLightRadiance(aerialPerspectiveLights[lightIndex], samplePos,\n'
+        '                                                             viewDirWorld, phaseMix, args);\n'
+        '        const float w = dot(radiance, vec3(0.2126f, 0.7152f, 0.0722f));\n'
+        '        weightSum += w > 0.0f ? w : 0.0f;\n'
+        '      }\n'
+        '      vec3 chosenRadiance = vec3(0.0f);\n'
+        '      float chosenWeight = 0.0f;\n'
+        '      uint chosenIndex = 0u;\n'
+        '      if (weightSum > 0.0f) {\n'
+        '        const uint lightHash = apHash(froxel.x * 3266489917u ^ froxel.y * 668265263u ^ froxel.z * 374761393u);\n'
+        '        const float u = float((lightHash + args.apFrameIndex * 2654435769u) >> 8u) * (1.0f / 16777216.0f);\n'
+        '        const float target = u * weightSum;\n'
+        '        float cumulative = 0.0f;\n'
+        '        ApHazeLightIterator pickIterator = apHazeLightIterator(aerialPerspectiveLightClusters, clusterOffset, args.apLocalLightCount, AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_CLUSTER);\n'
+        '        while (apHazeNextLight(aerialPerspectiveLightClusters, pickIterator, lightIndex)) {\n'
+        '          const vec3 radiance = aerialPerspectiveLightRadiance(aerialPerspectiveLights[lightIndex], samplePos,\n'
+        '                                                               viewDirWorld, phaseMix, args);\n'
+        '          const float w = dot(radiance, vec3(0.2126f, 0.7152f, 0.0722f));\n'
+        '          if (w > 0.0f) {\n'
+        '            chosenIndex = lightIndex;\n'
+        '            chosenWeight = w;\n'
+        '            chosenRadiance = radiance;\n'
+        '            cumulative += w;\n'
+        '            if (target < cumulative) {\n'
+        '              break;\n'
+        '            }\n'
+        '          }\n'
+        '        }\n'
+        '      }')
 
     outputs = {
         'numos/lib/aerial_perspective_lights.slangh': lights,

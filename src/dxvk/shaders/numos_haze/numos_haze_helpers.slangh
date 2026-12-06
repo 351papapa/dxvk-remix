@@ -27,7 +27,8 @@ struct ApHazeLightIterator {
   bool bitset;
 };
 
-ApHazeLightIterator apHazeLightIterator(StructuredBuffer<uint> records, uint offset, uint lightCount) {
+ApHazeLightIterator apHazeLightIterator(StructuredBuffer<uint> records, uint offset, uint lightCount,
+                                        uint maxLegacyCount = kApHazeWordCount) {
   ApHazeLightIterator it;
   it.offset = offset;
   it.lightCount = lightCount;
@@ -39,7 +40,7 @@ ApHazeLightIterator apHazeLightIterator(StructuredBuffer<uint> records, uint off
   it.legacyNext = 0u;
   const uint header = records[offset];
   it.bitset = (header & kApHazeBitsetMarker) != 0u;
-  it.legacyCount = min(header, kApHazeWordCount);
+  it.legacyCount = min(header, maxLegacyCount);
   if ((header & ~kApHazeBitsetMarker) == 0u || lightCount == 0u) {
     it.wordIndex = kApHazeWordCount;
     it.legacyCount = 0u;

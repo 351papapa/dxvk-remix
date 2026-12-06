@@ -940,7 +940,7 @@ void applyAerialPerspective(
       replaceSkyAirColumn, airDistance, airInScatter, airTransmittance) * skyArgs.apDebugRadianceScale;
   }
   if (cb.volumeArgs.enable && skyArgs.apStartDistance > 0.0f &&
-      skyArgs.padApDebug0 > 0.0f &&
+      skyArgs.padCirrus2 > 0.0f &&
       (skyArgs.apDebugView == kApDebugViewOff || skyArgs.apDebugView == kApDebugViewNoSunOrSky))
   {
     const vec2 screenUV = cameraPixelCoordinateToScreenUV(cb.camera, ivec2(pixelCoordinate));

@@ -51,7 +51,8 @@ float3 compositeBeforeHandoffBeams(StructuredBuffer<AerialPerspectiveLight> ligh
   const uint2 tile = min(uint2(screenUv * vec2(args.apFroxelSizeX, args.apFroxelSizeY)) / AERIAL_PERSPECTIVE_LIGHT_TILE_SIZE,
                          uint2(args.apLocalLightTilesX, args.apLocalLightTilesY) - 1u);
   const uint offset = apLightTileOffset(tile, args);
-  ApHazeLightIterator lightIterator = apHazeLightIterator(clusters, offset, args.apLocalLightCount);
+  ApHazeLightIterator lightIterator = apHazeLightIterator(clusters, offset, args.apLocalLightCount,
+                                                          AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_TILE);
   const float nativeScattering = dot(volumeArgs.scatteringCoefficient, float3(1.0f / 3.0f)) * args.apWorldUnitsPerKm;
   const ApPhaseMix fogPhase = {0.0f, 0.0f, 1.0f};
   float3 total = float3(0.0f);
