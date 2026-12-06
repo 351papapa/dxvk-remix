@@ -706,7 +706,7 @@ namespace dxvk {
         if (ImGui::Button("Reload##MoonTexture")) {
           ctx->getCommonObjects()->metaNumos().reloadNightSky();
         }
-        ImGui::TextDisabled("Image path relative to the game folder (PNG/JPG/TGA/BMP, 2:1 equirectangular or square disc).");
+        ImGui::TextDisabled("Texture path relative to the game folder (DDS BC1/BC3/BC7/RGBA8 or PNG/JPG, 2:1 or square disc).");
         ImGui::TreePop();
       }
       if (ImGui::TreeNode("Game moons")) {

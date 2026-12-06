@@ -158,34 +158,166 @@ namespace dxvk {
       return (folder / asset).lexically_normal();
     }
 
-    bool loadCustomMoonTextureNmon(const std::string& path, std::vector<uint8_t>& outNmon) {
+    VkFormat stripSrgbForRawDecode(VkFormat format) {
+      switch (format) {
+      case VK_FORMAT_R8_SRGB: return VK_FORMAT_R8_UNORM;
+      case VK_FORMAT_R8G8_SRGB: return VK_FORMAT_R8G8_UNORM;
+      case VK_FORMAT_R8G8B8A8_SRGB: return VK_FORMAT_R8G8B8A8_UNORM;
+      case VK_FORMAT_B8G8R8A8_SRGB: return VK_FORMAT_B8G8R8A8_UNORM;
+      case VK_FORMAT_A8B8G8R8_SRGB_PACK32: return VK_FORMAT_A8B8G8R8_UNORM_PACK32;
+      case VK_FORMAT_BC1_RGB_SRGB_BLOCK: return VK_FORMAT_BC1_RGB_UNORM_BLOCK;
+      case VK_FORMAT_BC1_RGBA_SRGB_BLOCK: return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+      case VK_FORMAT_BC2_SRGB_BLOCK: return VK_FORMAT_BC2_UNORM_BLOCK;
+      case VK_FORMAT_BC3_SRGB_BLOCK: return VK_FORMAT_BC3_UNORM_BLOCK;
+      case VK_FORMAT_BC7_SRGB_BLOCK: return VK_FORMAT_BC7_UNORM_BLOCK;
+      default: return format;
+      }
+    }
+
+    enum class CustomMoonLoadStatus {
+      None,
+      ReadyCpu,
+      PendingGpu,
+    };
+
+    struct PendingMoonDecode {
+      std::string resolvedPath;
+      uint32_t width = 0;
+      uint32_t height = 0;
+      Rc<DxvkBuffer> staging;
+      Rc<sync::Fence> fence;
+      std::vector<uint8_t> stars;
+      std::vector<uint8_t> milkyWay;
+      std::vector<uint8_t> starlightLow;
+    };
+
+    CustomMoonLoadStatus startCustomMoonLoad(
+      RtxContext& ctx,
+      const std::string& path,
+      std::vector<uint8_t>& outNmon,
+      std::optional<PendingMoonDecode>& outPending) {
       outNmon.clear();
+      outPending.reset();
       if (path.empty()) {
-        return false;
+        return CustomMoonLoadStatus::None;
       }
       const std::filesystem::path resolved = resolveGameRelativePath(path);
       RtxExternalEffectImage decoded;
       std::string error;
       if (!loadRtxExternalEffectImage(resolved, /*srgb=*/false, decoded, error)) {
         Logger::warn(str::format("[NUMOS] Failed to load custom moon texture \"", resolved.u8string(), "\": ", error));
-        return false;
+        return CustomMoonLoadStatus::None;
       }
       if (decoded.format == VK_FORMAT_B8G8R8A8_UNORM || decoded.format == VK_FORMAT_B8G8R8A8_SRGB) {
         for (size_t i = 0; i + 3u < decoded.data.size(); i += 4u) {
           std::swap(decoded.data[i], decoded.data[i + 2u]);
         }
-      } else if (decoded.format != VK_FORMAT_R8G8B8A8_UNORM && decoded.format != VK_FORMAT_R8G8B8A8_SRGB) {
+        if (!buildCustomMoonNmonFromRgba8(decoded.data.data(), decoded.extent.width, decoded.extent.height, outNmon)) {
+          Logger::warn(str::format("[NUMOS] Custom moon texture \"", resolved.u8string(), "\" could not be packed to NMON."));
+          return CustomMoonLoadStatus::None;
+        }
+        Logger::info(str::format("[NUMOS] Loaded custom moon texture \"", resolved.u8string(),
+                                 "\" (", decoded.extent.width, "x", decoded.extent.height, ")."));
+        return CustomMoonLoadStatus::ReadyCpu;
+      }
+      if (decoded.format == VK_FORMAT_R8G8B8A8_UNORM || decoded.format == VK_FORMAT_R8G8B8A8_SRGB) {
+        if (!buildCustomMoonNmonFromRgba8(decoded.data.data(), decoded.extent.width, decoded.extent.height, outNmon)) {
+          Logger::warn(str::format("[NUMOS] Custom moon texture \"", resolved.u8string(), "\" could not be packed to NMON."));
+          return CustomMoonLoadStatus::None;
+        }
+        Logger::info(str::format("[NUMOS] Loaded custom moon texture \"", resolved.u8string(),
+                                 "\" (", decoded.extent.width, "x", decoded.extent.height, ")."));
+        return CustomMoonLoadStatus::ReadyCpu;
+      }
+
+      // Compressed or alternate DDS formats (BC1/BC2/BC3/BC7, etc.): decode asynchronously on the GPU
+      // through meta-blit into an RGBA8 byte-order staging buffer so any DDS format works seamlessly.
+      const VkFormat srcFormat = stripSrgbForRawDecode(decoded.format);
+      auto device = ctx.getDevice();
+      const VkFormatProperties formatProps = device->adapter()->formatProperties(srcFormat);
+      if ((formatProps.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) == 0u) {
         Logger::warn(str::format("[NUMOS] Custom moon texture \"", resolved.u8string(),
-                                 "\" must be PNG/JPG/TGA/BMP or uncompressed RGBA8/BGRA8 DDS."));
-        return false;
+                                 "\" has an unsupported GPU format (", int(decoded.format), ")."));
+        return CustomMoonLoadStatus::None;
       }
-      if (!buildCustomMoonNmonFromRgba8(decoded.data.data(), decoded.extent.width, decoded.extent.height, outNmon)) {
-        Logger::warn(str::format("[NUMOS] Custom moon texture \"", resolved.u8string(), "\" could not be packed to NMON."));
-        return false;
-      }
-      Logger::info(str::format("[NUMOS] Loaded custom moon texture \"", resolved.u8string(),
-                               "\" (", decoded.extent.width, "x", decoded.extent.height, ")."));
-      return true;
+
+      DxvkImageCreateInfo srcInfo = {};
+      srcInfo.type = VK_IMAGE_TYPE_2D;
+      srcInfo.format = srcFormat;
+      srcInfo.sampleCount = VK_SAMPLE_COUNT_1_BIT;
+      srcInfo.extent = { decoded.extent.width, decoded.extent.height, 1u };
+      srcInfo.numLayers = 1u;
+      srcInfo.mipLevels = 1u;
+      srcInfo.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+      srcInfo.stages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+      srcInfo.access = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
+      srcInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+      srcInfo.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+      Rc<DxvkImage> srcImage = device->createImage(
+        srcInfo, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, DxvkMemoryStats::Category::RTXMaterialTexture,
+        "NUMOS Custom Moon Source");
+
+      DxvkImageCreateInfo dstInfo = {};
+      dstInfo.type = VK_IMAGE_TYPE_2D;
+      dstInfo.format = VK_FORMAT_B8G8R8A8_UNORM;
+      dstInfo.sampleCount = VK_SAMPLE_COUNT_1_BIT;
+      dstInfo.extent = { decoded.extent.width, decoded.extent.height, 1u };
+      dstInfo.numLayers = 1u;
+      dstInfo.mipLevels = 1u;
+      dstInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+      dstInfo.stages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+      dstInfo.access = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+      dstInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+      dstInfo.layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+      Rc<DxvkImage> dstImage = device->createImage(
+        dstInfo, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, DxvkMemoryStats::Category::RTXRenderTarget,
+        "NUMOS Custom Moon Decode");
+
+      DxvkBufferCreateInfo bufInfo = {};
+      bufInfo.size = VkDeviceSize(decoded.extent.width) * decoded.extent.height * 4u;
+      bufInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+      bufInfo.stages = VK_PIPELINE_STAGE_TRANSFER_BIT;
+      bufInfo.access = VK_ACCESS_TRANSFER_WRITE_BIT;
+      Rc<DxvkBuffer> staging = device->createBuffer(
+        bufInfo, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+        DxvkMemoryStats::Category::RTXBuffer, "NUMOS Custom Moon Staging");
+
+      const VkImageSubresourceLayers sublayers = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 0u, 1u };
+      ctx.updateImage(srcImage, sublayers, VkOffset3D { 0, 0, 0 }, srcInfo.extent,
+                      decoded.data.data(), decoded.rowPitch, decoded.layerPitch);
+
+      // Blitting into B8G8R8A8_UNORM with a {B, G, R, A} source swizzle guarantees DXVK uses its
+      // fragment-shader meta-blit (which supports BC1/BC2/BC3/BC7) and stores exact RGBA8 byte order.
+      const VkComponentMapping identityMap = {
+        VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
+        VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY };
+      const VkComponentMapping swapRbMap = {
+        VK_COMPONENT_SWIZZLE_B, VK_COMPONENT_SWIZZLE_G,
+        VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_A };
+      VkImageBlit region = {};
+      region.srcSubresource = sublayers;
+      region.srcOffsets[0] = { 0, 0, 0 };
+      region.srcOffsets[1] = { int32_t(decoded.extent.width), int32_t(decoded.extent.height), 1 };
+      region.dstSubresource = sublayers;
+      region.dstOffsets[0] = { 0, 0, 0 };
+      region.dstOffsets[1] = { int32_t(decoded.extent.width), int32_t(decoded.extent.height), 1 };
+
+      ctx.blitImage(dstImage, identityMap, srcImage, swapRbMap, region, VK_FILTER_NEAREST);
+      ctx.copyImageToBuffer(staging, 0u, 0u, 0u, dstImage, sublayers, VkOffset3D { 0, 0, 0 }, dstInfo.extent);
+      ctx.emitMemoryBarrier(0u, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                            VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+
+      Rc<sync::Fence> fence = new sync::Fence(0u);
+      ctx.signal(fence, 1u);
+
+      PendingMoonDecode pending;
+      pending.resolvedPath = resolved.u8string();
+      pending.width = decoded.extent.width;
+      pending.height = decoded.extent.height;
+      pending.staging = std::move(staging);
+      pending.fence = std::move(fence);
+      outPending = std::move(pending);
+      return CustomMoonLoadStatus::PendingGpu;
     }
 
     void applyHostSkyboxSunColor(RtxContext& ctx, numos::Settings& settings) {
@@ -277,6 +409,7 @@ namespace dxvk {
     bool lighthouseBeamAvailable = false;
     bool cloudsOnly = false;
     float gameMoon0DiskScale = 1.0f;
+    std::optional<PendingMoonDecode> pendingMoonDecode;
 
     enum class MoonAimKind { None, GameSky, Numos };
     struct MoonAimTarget {
@@ -443,19 +576,42 @@ namespace dxvk {
     }
   }
 
-  void RtxNumos::loadNightSky() {
+  void RtxNumos::loadNightSky(RtxContext& ctx) {
     const std::string customPath = moonTexturePath();
     if (m_nightSkyLoaded && m_loadedMoonTexturePath == customPath) {
+      if (m_impl->pendingMoonDecode.has_value() && m_impl->pendingMoonDecode->fence->value() >= 1u) {
+        auto pending = std::move(*m_impl->pendingMoonDecode);
+        m_impl->pendingMoonDecode.reset();
+        std::vector<uint8_t> customMoon;
+        const auto* rgba = static_cast<const uint8_t*>(pending.staging->mapPtr(0u));
+        if (rgba != nullptr && buildCustomMoonNmonFromRgba8(rgba, pending.width, pending.height, customMoon)) {
+          numos::NightSkyAssets assets;
+          assets.stars = pending.stars.data();               assets.starsSize = pending.stars.size();
+          assets.milkyWay = pending.milkyWay.data();         assets.milkyWaySize = pending.milkyWay.size();
+          assets.starlightLow = pending.starlightLow.data(); assets.starlightLowSize = pending.starlightLow.size();
+          assets.moon = customMoon.data();                   assets.moonSize = customMoon.size();
+          assets.gameMoons[0] = customMoon.data();           assets.gameMoonSizes[0] = customMoon.size();
+          m_impl->renderer.setNightSkyAssets(assets);
+          Logger::info(str::format("[NUMOS] Loaded custom moon texture \"", pending.resolvedPath,
+                                   "\" (", pending.width, "x", pending.height, ", GPU-decoded DDS)."));
+        } else {
+          Logger::warn(str::format("[NUMOS] Custom moon texture \"", pending.resolvedPath,
+                                   "\" GPU readback failed; keeping built-in moon."));
+        }
+      }
       return;
     }
+    m_impl->pendingMoonDecode.reset();
     m_nightSkyLoaded = true;
     m_loadedMoonTexturePath = customPath;
     const std::string dir = env::getDllDirectory() + "/numos/nightsky/";
-    const std::vector<uint8_t> stars = readFile(dir + "stars.bin");
-    const std::vector<uint8_t> milkyWay = readFile(dir + "milkyway.bin");
-    const std::vector<uint8_t> starlightLow = readFile(dir + "starlight_low.bin");
+    std::vector<uint8_t> stars = readFile(dir + "stars.bin");
+    std::vector<uint8_t> milkyWay = readFile(dir + "milkyway.bin");
+    std::vector<uint8_t> starlightLow = readFile(dir + "starlight_low.bin");
     std::vector<uint8_t> customMoon;
-    const bool hasCustomMoon = loadCustomMoonTextureNmon(customPath, customMoon);
+    std::optional<PendingMoonDecode> pending;
+    const CustomMoonLoadStatus status = startCustomMoonLoad(ctx, customPath, customMoon, pending);
+    const bool hasCustomMoon = status == CustomMoonLoadStatus::ReadyCpu;
     const std::vector<uint8_t> moon = hasCustomMoon ? std::vector<uint8_t>{} : readFile(dir + "moon.bin");
     if (stars.empty() || milkyWay.empty() || starlightLow.empty() || (!hasCustomMoon && moon.empty())) {
       Logger::warn(str::format("[NUMOS] Night sky data missing or incomplete in ", dir,
@@ -473,6 +629,12 @@ namespace dxvk {
       assets.moon = moon.data();                 assets.moonSize = moon.size();
     }
     m_impl->renderer.setNightSkyAssets(assets);
+    if (status == CustomMoonLoadStatus::PendingGpu && pending.has_value()) {
+      pending->stars = std::move(stars);
+      pending->milkyWay = std::move(milkyWay);
+      pending->starlightLow = std::move(starlightLow);
+      m_impl->pendingMoonDecode = std::move(pending);
+    }
   }
 
   void RtxNumos::gatherLocalLights(RtxContext& ctx) {
@@ -623,7 +785,7 @@ namespace dxvk {
 
     m_postDepthDone = false;
     const bool cloudsOnly = RtxOptions::skyMode() == SkyMode::SkyboxRasterization;
-    loadNightSky();
+    loadNightSky(ctx);
     // The user's settings with the weather presets blended over them (rtx_numos_weather.h). The weather
     // reaches NUMOS inside the settings, so FrameInputs::weather stays null.
     const auto& weather = ctx.getCommonObjects()->metaNumosWeather();

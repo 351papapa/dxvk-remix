@@ -62,8 +62,8 @@ namespace dxvk {
       "side of it, and the depth switches at the value itself.",
       args.minValue = 0.0f, args.maxValue = 1.0f);
     RTX_OPTION("rtx.numos", std::string, moonTexturePath, "",
-      "Optional custom moon texture image (PNG, JPG, TGA, or BMP) relative to the game folder or absolute. "
-      "Supports both 2:1 equirectangular maps and square circular moon sprites. Empty uses the built-in moon.");
+      "Optional custom moon texture (DDS including BC1/BC3/BC7/RGBA8, or PNG/JPG/TGA/BMP) relative to the game "
+      "folder or absolute. Supports both 2:1 equirectangular maps and square circular moon sprites. Empty uses the built-in moon.");
 
     explicit RtxNumos(DxvkDevice* device);
     ~RtxNumos();
@@ -105,7 +105,7 @@ namespace dxvk {
   private:
     struct Impl;  // NUMOS types stay out of this header, which dxvk_objects.h spreads everywhere
 
-    void loadNightSky();
+    void loadNightSky(RtxContext& ctx);
     // Whether the pass's pipeline has compiled. Never waits for the compile.
     bool pipelineReady(RtxContext& ctx, numos::PassId pass);
     // Whether every pass NUMOS cannot render without has its pipeline compiled.
