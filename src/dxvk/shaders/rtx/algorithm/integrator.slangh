@@ -260,8 +260,16 @@ bool evalNEESecondary(
 #endif
 
   // The visibility test function applies an offset to the surface position to avoid self
-  // intersection, so the actual length is slightly different from the estimatedLength here.
-  float estimatedLength = length(lightSample.position - minimalSurfaceInteraction.position);
+  // intersection, so the actual length from the offset origin to the light sample is shorter
+  // along rayDirection than the raw un-offset distance.
+  const vec3 rayVector = lightSample.position - minimalSurfaceInteraction.position;
+  const float estimatedLength = length(rayVector);
+  const vec3 rayDirection = safeNormalize(rayVector, vec3(0.0f, 0.0f, 1.0f));
+  const bool penetrateSurface = isThinOpaqueSubsurface && (dot(opaqueSurfaceMaterialInteraction.shadingNormal, rayDirection) <= 0.0f);
+  const vec3 effectiveTriangleNormal = penetrateSurface ? -minimalSurfaceInteraction.geometryNormal : minimalSurfaceInteraction.geometryNormal;
+  const vec3 originOffset = calculateRayOffset(minimalSurfaceInteraction.positionError, effectiveTriangleNormal);
+  const float originAdvance = max(0.0f, dot(originOffset, rayDirection));
+  const float targetErrorOffset = calculateRayOffset(calculatePositionError(lightSample.position), vec3(1.0f, 0.0f, 0.0f)).x;
 
   // A floating point value is composed of sign + exponent + mantissa. The floating point
   // precision problem usually happens in the mantissa level. Therefore reducing the mantissa
@@ -269,6 +277,15 @@ bool evalNEESecondary(
   // The floatOffset here is based on experiment.
   const uint floatOffset = 4096;
   float ratio = max(0.98, asfloat(asuint(estimatedLength) - floatOffset) / estimatedLength);
+
+  // Also compensate for the normal-direction ray origin offset applied inside traceVisibilityRay
+  // and the target surface's world-space intersection error so NEE visibility rays do not overshoot
+  // and self-occlude on the sampled emissive triangle (especially at large world coordinates or short distances).
+  if (estimatedLength > 0.0f)
+  {
+    const float adjustedLength = max(0.0f, estimatedLength - originAdvance - targetErrorOffset);
+    ratio = min(ratio, adjustedLength / estimatedLength);
+  }
 
   // Shadow rays from the surfaces indirect rays hit ignore occluders past rtx.ptPerformance.indirectRayMaxDistance.
   ratio = min(ratio, cb.secondaryRayMaxDistance / max(estimatedLength, 1e-6f));

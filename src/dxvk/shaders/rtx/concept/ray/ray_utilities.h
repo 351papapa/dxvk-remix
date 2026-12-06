@@ -65,9 +65,10 @@ namespace dxvk {
 // The error is scaled by the 1/kFloatULP constant defined in the calculateRayOffset(...) function,
 // which is moved there for efficiency: we don't want to do extra multiplications when combining
 // errors from different positions.
-// This function should be used on every position value in the chain of transforms, like so:
+// This function should be used on every position value in the chain of transforms, scaling
+// object-space magnitudes into world space when objectToWorld carries non-unit scale:
 //
-//   float error = calculatePositionError(objectSpacePosition);
+//   float error = calculatePositionError(objectSpacePosition * objectToWorldColumnScales);
 //   float3 worldSpacePosition = mul(objectToWorld, objectSpacePosition);
 //   error = max(error, calculatePositionError(worldSpacePosition));       <-- update the error
 //   ...

@@ -464,26 +464,36 @@ SurfaceInteraction surfaceInteractionCreate<let GenerateTangents : bool>(
   // requires usage of a normal matrix though. World position is now also needed for the position calculation in general as it is higher
   // precision to calculate it this way on the Surface Interaction than on the Ray Interaction.
 
+  const mat4x3 objectToWorld = (usePreviousPositions && !surface.isStatic)
+    ? surface.prevObjectToWorld
+    : surface.objectToWorld;
+
   vec3 worldPositions[3];
+  worldPositions[0] = mul(objectToWorld, vec4(positions[0], 1.0f));
+  worldPositions[1] = mul(objectToWorld, vec4(positions[1], 1.0f));
+  worldPositions[2] = mul(objectToWorld, vec4(positions[2], 1.0f));
 
-  if (usePreviousPositions && !surface.isStatic)
-  {
-    worldPositions[0] = mul(surface.prevObjectToWorld, vec4(positions[0], 1.0f));
-    worldPositions[1] = mul(surface.prevObjectToWorld, vec4(positions[1], 1.0f));
-    worldPositions[2] = mul(surface.prevObjectToWorld, vec4(positions[2], 1.0f));
-  }
-  else
-  {
-    worldPositions[0] = mul(surface.objectToWorld, vec4(positions[0], 1.0f));
-    worldPositions[1] = mul(surface.objectToWorld, vec4(positions[1], 1.0f));
-    worldPositions[2] = mul(surface.objectToWorld, vec4(positions[2], 1.0f));
-  }
-
-  // Calculate the approximate position error in object space
+  // Calculate the approximate position error in world-space units.
+  // Object-space vertex quantization error scales into world space by the linear part of
+  // objectToWorld; scaling per axis prevents non-unit asset transforms (e.g. cm-authored
+  // meshes scaled by 0.01) from inflating world-space ray offsets by 1/scale.
+  const vec3 objectToWorldColScale = sqrt(
+    objectToWorld[0].xyz * objectToWorld[0].xyz +
+    objectToWorld[1].xyz * objectToWorld[1].xyz +
+    objectToWorld[2].xyz * objectToWorld[2].xyz);
+  const float scaledObjectPositionError = max(
+    calculatePositionError(positions[0] * objectToWorldColScale),
+    max(calculatePositionError(positions[1] * objectToWorldColScale),
+        calculatePositionError(positions[2] * objectToWorldColScale)));
+  const float worldVertexPositionError = max(
+    calculatePositionError(worldPositions[0]),
+    max(calculatePositionError(worldPositions[1]),
+        calculatePositionError(worldPositions[2])));
+  const float translationPositionError = calculatePositionError(
+    vec3(objectToWorld[0].w, objectToWorld[1].w, objectToWorld[2].w));
   surfaceInteraction.positionError = max(
-    calculatePositionError(positions[0]),
-    max(calculatePositionError(positions[1]),
-        calculatePositionError(positions[2])));
+    scaledObjectPositionError,
+    max(worldVertexPositionError, translationPositionError));
 
   // Compute world position
   // Note: This calculation is done with world space positions rather than model space positions and transforming it to world space
