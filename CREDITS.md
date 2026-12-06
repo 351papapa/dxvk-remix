@@ -222,9 +222,3 @@ The ground probes, object-distance probe and thin-layer transition in
 `7f5210e1a7cd1356bf0271230f82e6132b08ad8c` under its zlib/libpng license.
 The VC adaptation selects translucent AnimatedWater surfaces and preserves the
 native camera-water volume when the camera is submerged.
-
-## Procedural Milky Way
-
-The analytic band in `legacy_milky_way.slangh` adapts Kim2091's original
-Remix Plus sky and noise functions from `30eb0e404`. The NVIDIA MIT header
-from both historical shader files is preserved.

@@ -24,7 +24,6 @@
 #include "rtx_numos.h"
 #include "rtx_numos_gpu.h"
 #include "rtx_numos_haze_lights.h"
-#include "rtx_numos_night.h"
 #include "rtx_numos_settings.h"
 #include "rtx_numos_weather.h"
 #include "rtx_precipitation.h"
@@ -47,7 +46,6 @@ namespace dxvk {
     const NumosWeather::Preset* g_weatherPreset = nullptr;
     const numos::Settings* g_shownSettings = nullptr;
     const numos::FrameOutputs* g_numosOutputs = nullptr;  // this frame's, or null while NUMOS is off
-    NumosNightAppearanceState g_shownNightAppearance;
 
     // Opens the Weather Presets window (defined with the window below).
     void openPresetWindow();
@@ -57,7 +55,6 @@ namespace dxvk {
       g_weatherPreset = weather.find(weather.activePreset());
       g_shownSettings = &weather.current();
       g_numosOutputs = ctx->getCommonObjects()->metaNumos().outputs();
-      g_shownNightAppearance = weather.nightAppearanceState();
     }
 
     // ------------------------------------------------------------------------------------------
@@ -681,44 +678,6 @@ namespace dxvk {
       ImGui::TreePop();
     }
 
-    template <typename T, typename Parameter, size_t N>
-    bool nightWeatherOverride(T NumosNightAppearanceState::* member, const Parameter (&parameters)[N],
-                              const std::array<std::optional<T>, N>& fields) {
-      for (size_t i = 0; i < N; ++i) {
-        if (parameters[i].member == member) {
-          return fields[i].has_value();
-        }
-      }
-      return false;
-    }
-
-    void nightAppearanceFloat(const char* label, RtxOption<float>& option, float NumosNightAppearanceState::* member,
-                              float step, float low, float high, const char* format) {
-      if (g_weatherPreset != nullptr && nightWeatherOverride(member, kNumosNightWeatherFloats, g_weatherPreset->nightAppearance.floats)) {
-        float shown = g_shownNightAppearance.*member;
-        ImGui::BeginDisabled();
-        ImGui::DragFloat(label, &shown, step, low, high, format, kClamp);
-        ImGui::EndDisabled();
-        weatherTag();
-      } else if (member == &NumosNightAppearanceState::milkyWayBrightness) {
-        RemixGui::SliderFloat(label, &option, low, high, format, kClamp | ImGuiSliderFlags_Logarithmic);
-      } else {
-        RemixGui::DragFloat(label, &option, step, low, high, format, kClamp);
-      }
-    }
-
-    void nightAppearanceColor(const char* label, RtxOption<Vector3>& option, Vector3 NumosNightAppearanceState::* member) {
-      if (g_weatherPreset != nullptr && nightWeatherOverride(member, kNumosNightWeatherColors, g_weatherPreset->nightAppearance.colors)) {
-        Vector3 shown = g_shownNightAppearance.*member;
-        ImGui::BeginDisabled();
-        ImGui::ColorEdit3(label, shown.data);
-        ImGui::EndDisabled();
-        weatherTag();
-      } else {
-        RemixGui::ColorEdit3(label, &option);
-      }
-    }
-
     void showNightTab() {
       ImGui::TextWrapped("The night is drawn at its physical brightness, times the Night Gain and the star and moon gains "
                          "below. How bright it looks is otherwise the exposure's job (auto-exposure limits and compensation "
@@ -737,37 +696,7 @@ namespace dxvk {
         setting("starScintillation", "Twinkle", 0.01f, 0.0f, 4.0f, "%.2f");
         ImGui::TreePop();
       }
-      if (ImGui::TreeNode("Night Sky Appearance")) {
-        RemixGui::Checkbox("Enable Night Sky Appearance", &NumosNightAppearance::nightAppearanceObject());
-        ImGui::BeginDisabled(!NumosNightAppearance::nightAppearance());
-        nightAppearanceFloat("Star Brightness", NumosNightAppearance::starBrightnessObject(), &NumosNightAppearanceState::starBrightness, 0.1f, 0.0f, 64.0f, "%.2f");
-        nightAppearanceFloat("Star Magnitude Limit", NumosNightAppearance::starMagnitudeLimitObject(), &NumosNightAppearanceState::starMagnitudeLimit, 0.05f, -2.0f, 7.5f, "%.2f");
-        bool legacy = NumosNightAppearance::legacyMilkyWay();
-        if (g_weatherPreset != nullptr && g_weatherPreset->nightAppearance.legacyMilkyWay.has_value()) {
-          legacy = g_shownNightAppearance.legacyMilkyWay;
-          ImGui::BeginDisabled();
-          ImGui::Checkbox("Legacy Procedural Milky Way", &legacy);
-          ImGui::EndDisabled();
-          weatherTag();
-        } else {
-          RemixGui::Checkbox("Legacy Procedural Milky Way", &NumosNightAppearance::legacyMilkyWayObject());
-          legacy = NumosNightAppearance::legacyMilkyWay();
-        }
-        if (legacy) {
-          nightAppearanceFloat("Legacy Milky Way Brightness", NumosNightAppearance::legacyMilkyWayBrightnessObject(), &NumosNightAppearanceState::legacyMilkyWayBrightness, 0.001f, 0.0f, 1.0f, "%.3f");
-          nightAppearanceColor("Legacy Milky Way Outer Color", NumosNightAppearance::legacyMilkyWayOuterColorObject(), &NumosNightAppearanceState::legacyMilkyWayOuterColor);
-          nightAppearanceColor("Legacy Milky Way Core Color", NumosNightAppearance::legacyMilkyWayCoreColorObject(), &NumosNightAppearanceState::legacyMilkyWayCoreColor);
-          nightAppearanceFloat("Legacy Milky Way Dust", NumosNightAppearance::legacyMilkyWayDustAmountObject(), &NumosNightAppearanceState::legacyMilkyWayDustAmount, 0.01f, 0.0f, 1.0f, "%.2f");
-        } else {
-          nightAppearanceFloat("Milky Way Brightness", NumosNightAppearance::milkyWayBrightnessObject(), &NumosNightAppearanceState::milkyWayBrightness, 0.0f, 0.0f, 8192.0f, "%.1f");
-        }
-        nightAppearanceColor("Night Sky Color", NumosNightAppearance::nightSkyColorObject(), &NumosNightAppearanceState::nightSkyColor);
-        nightAppearanceFloat("Night Sky Brightness", NumosNightAppearance::nightSkyBrightnessObject(), &NumosNightAppearanceState::nightSkyBrightness, 0.00005f, 0.0f, 0.05f, "%.5f");
-        ImGui::EndDisabled();
-        ImGui::TreePop();
-      }
       if (ImGui::TreeNode("Moon")) {
-        RemixGui::DragFloat("Moon Disk Brightness", &NumosNightAppearance::moonDiskBrightnessObject(), 0.001f, 0.0f, 2.0f, "%.3f", kClamp);
         setting("realMoonEnabled", "Earth's Moon");
         setting("realMoonAngularDiameter", "Moon Size", 0.01f, 0.05f, 20.0f, "%.3f deg");
         ImGui::TextDisabled("Its place and phase follow the date: Sky > Day / night cycle > Season & location.");
@@ -2007,57 +1936,6 @@ namespace dxvk {
       }
 
       ImGui::Separator();
-      if (ImGui::CollapsingHeader("Night sky appearance")) {
-        ImGui::TextWrapped("Unset fields inherit the global night sky. Enable Night Sky Appearance in the Night tab.");
-        const auto shown = weather.nightAppearanceState();
-        ImGui::PushID("NightSkyAppearance");
-        auto& legacy = p.nightAppearance.legacyMilkyWay;
-        const char* modes[] = { "Inherit global", "Enabled", "Disabled" };
-        int mode = legacy.has_value() ? (*legacy ? 1 : 2) : 0;
-        if (ImGui::Combo("Legacy Procedural Milky Way", &mode, modes, 3)) {
-          legacy = mode == 0 ? std::nullopt : std::optional<bool>(mode == 1);
-          p.dirty = true;
-        }
-        for (size_t i = 0; i < p.nightAppearance.floats.size(); ++i) {
-          const auto& parameter = kNumosNightWeatherFloats[i];
-          auto& value = p.nightAppearance.floats[i];
-          ImGui::PushID(parameter.name);
-          bool enabled = value.has_value();
-          if (ImGui::Checkbox(parameter.label, &enabled)) {
-            value = enabled ? std::optional<float>(shown.*parameter.member) : std::nullopt;
-            p.dirty = true;
-          }
-          if (enabled) {
-            ImGui::SameLine();
-            ImGui::SetNextItemWidth(140.0f);
-            const float step = (parameter.maximum - parameter.minimum) * 0.001f;
-            if (ImGui::DragFloat("##value", &*value, step, parameter.minimum, parameter.maximum, "%.4g", kClamp)) {
-              p.dirty = true;
-            }
-          }
-          ImGui::PopID();
-        }
-        for (size_t i = 0; i < p.nightAppearance.colors.size(); ++i) {
-          const auto& parameter = kNumosNightWeatherColors[i];
-          auto& value = p.nightAppearance.colors[i];
-          ImGui::PushID(parameter.name);
-          bool enabled = value.has_value();
-          if (ImGui::Checkbox(parameter.label, &enabled)) {
-            value = enabled ? std::optional<Vector3>(shown.*parameter.member) : std::nullopt;
-            p.dirty = true;
-          }
-          if (enabled) {
-            ImGui::SameLine();
-            ImGui::SetNextItemWidth(180.0f);
-            if (ImGui::ColorEdit3("##value", value->data)) {
-              p.dirty = true;
-            }
-          }
-          ImGui::PopID();
-        }
-        ImGui::PopID();
-      }
-
       if (ImGui::CollapsingHeader("Ocean wave weather")) {
         if (ImGui::SliderFloat("Rain weight", &p.water.rain, 0.0f, 1.0f)) { p.dirty = true; }
         if (ImGui::SliderFloat("Storm weight", &p.water.storm, 0.0f, 1.0f)) { p.dirty = true; }

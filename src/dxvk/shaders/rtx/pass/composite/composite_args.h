@@ -148,19 +148,6 @@ struct CompositeArgs {
   // Converts denoised radiance back to this frame's pre-exposure.
   float denoiserToFrame;
 
-  vec3 nightSkyBackground;
-  float nightStarBrightness;
-  float nightStarMinFlux;
-  float nightMilkyWayBrightness;
-  uint legacyMilkyWay;
-  float legacyMilkyWayBrightness;
-
-  vec3 legacyMilkyWayOuterColor;
-  float legacyMilkyWayDustAmount;
-
-  vec3 legacyMilkyWayCoreColor;
-  float moonDiskBrightness;
-
   // Direction and disk cosine, then Sunny and ExtraSunny weights, disk feather cosine and dawn flag.
   vec4 sunHazeDirectionAndDisk;
   vec4 sunHazeWeatherAndPhase;
@@ -170,11 +157,7 @@ struct CompositeArgs {
 static_assert(offsetof(CompositeArgs, cameraWaterSurfaceActive) == offsetof(CompositeArgs, stochasticAlphaBlendAverageSearchMatches) + 4);
 static_assert(offsetof(CompositeArgs, cameraWaterSurfaceHeight) == offsetof(CompositeArgs, stochasticAlphaBlendAverageSearchMatches) + 8);
 static_assert(offsetof(CompositeArgs, denoiserToFrame) == offsetof(CompositeArgs, stochasticAlphaBlendAverageSearchMatches) + 12);
-static_assert(offsetof(CompositeArgs, nightSkyBackground) == offsetof(CompositeArgs, stochasticAlphaBlendAverageSearchMatches) + 16);
-static_assert(offsetof(CompositeArgs, legacyMilkyWayOuterColor) == offsetof(CompositeArgs, nightSkyBackground) + 32);
-static_assert(offsetof(CompositeArgs, legacyMilkyWayCoreColor) == offsetof(CompositeArgs, nightSkyBackground) + 48);
-static_assert(offsetof(CompositeArgs, moonDiskBrightness) == offsetof(CompositeArgs, nightSkyBackground) + 60);
-static_assert(offsetof(CompositeArgs, sunHazeDirectionAndDisk) == offsetof(CompositeArgs, nightSkyBackground) + 64);
+static_assert(offsetof(CompositeArgs, sunHazeDirectionAndDisk) == offsetof(CompositeArgs, stochasticAlphaBlendAverageSearchMatches) + 16);
 static_assert(offsetof(CompositeArgs, sunHazeWeatherAndPhase) == offsetof(CompositeArgs, sunHazeDirectionAndDisk) + 16);
 static_assert(sizeof(CompositeArgs) == offsetof(CompositeArgs, sunHazeWeatherAndPhase) + 16);
 #endif

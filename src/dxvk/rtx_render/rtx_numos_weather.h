@@ -47,7 +47,6 @@
 #include "rtx_wetness_preset.h"
 #include "rtx_precipitation_state.h"
 #include "rtx_volumetric_weather.h"
-#include "rtx_numos_night_weather.h"
 
 namespace numos {
   struct Settings;
@@ -105,7 +104,6 @@ namespace dxvk {
       WetnessPreset wetness;
       PrecipitationPreset precipitation;
       VolumetricWeatherPreset volumetric;
-      NumosNightAppearancePreset nightAppearance;
       WaterWeatherState water;
       bool dirty = false;                // edited since the last load or save
       bool numosBuiltIn = false;         // the name of one of NUMOS's presets (it can be reset)
@@ -131,7 +129,6 @@ namespace dxvk {
     WaterWeatherState waterState() const;
     const PrecipitationState& precipitationState() const;
     VolumetricWeatherState volumetricState(const VolumetricWeatherState& base) const;
-    NumosNightAppearanceState nightAppearanceState() const;
     // Shows a decoded seed's weather until the preset or the game weather changes.
     void holdSnapshot(const numos::WeatherSnapshot& weather);
 

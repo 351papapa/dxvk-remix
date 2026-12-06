@@ -488,8 +488,6 @@ dxvk_src = files([
   'rtx_render/rtx_numos_settings.h',
   'rtx_render/rtx_numos.cpp',
   'rtx_render/rtx_numos.h',
-  'rtx_render/rtx_numos_night.h',
-  'rtx_render/rtx_numos_night_weather.h',
   'rtx_render/rtx_numos_weather.cpp',
   'rtx_render/rtx_numos_weather.h',
   'rtx_render/rtx_numos_ui.cpp',

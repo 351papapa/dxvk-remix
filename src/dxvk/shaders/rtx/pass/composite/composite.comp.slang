@@ -30,9 +30,6 @@
 //!variant composite_sky_provider.comp
 //!>       COMPOSITE_SKY_PROVIDER=1
 
-//!variant composite_sky_provider_night_appearance.comp
-//!>       COMPOSITE_SKY_PROVIDER=1 COMPOSITE_NIGHT_APPEARANCE=1
-
 //!end-variants
 
 #include "rtx/pass/composite/composite_bindings.slangh"
@@ -66,9 +63,6 @@
 #include "numos/host/numos_host.slangh"
 #if COMPOSITE_SKY_PROVIDER
 #undef apLocalLightAirlight
-#endif
-#ifdef COMPOSITE_NIGHT_APPEARANCE
-#include "rtx/pass/composite/numos_night_appearance.slangh"
 #endif
 // Fail compilation if the generated overlay is missing or lost include precedence.
 static const uint kNumosHazeLayoutMarker = kApHazeBitsetMarker;
@@ -969,14 +963,7 @@ void applySkyDisks(bool primaryMiss, bool performedPSR, vec3 directionWorld, vec
   {
     return;
   }
-  // Scale the visible disk before NUMOS clamps it. Its coverage and scene lighting use the original args.
-  AtmosphereArgs diskArgs = skyArgs;
-  if (cb.moonDiskBrightness != 1.0f) {
-    [unroll] for (uint i = 0u; i < MAX_MOONS; ++i) {
-      diskArgs.moons[i].illuminance *= cb.moonDiskBrightness;
-    }
-  }
-  radianceOutput += numosSkyDisks(directionWorld, diskArgs, diskArgs.isZUp != 0u) * radianceThroughput / cb.skyRadianceScale;
+  radianceOutput += numosSkyDisks(directionWorld, skyArgs, skyArgs.isZUp != 0u) * radianceThroughput / cb.skyRadianceScale;
 #endif
 }
 
@@ -1366,15 +1353,6 @@ vec4 compositeResult(
   if (diagnoseDisks) {
     storeInDebugView(pixelCoordinate, (radianceOutput - beforeDisks) * backgroundAlpha);
   }
-
-#ifdef COMPOSITE_NIGHT_APPEARANCE
-  if (cb.skyProviderActive == kNumosFullAtmosphere && !cb.skyHostSkyOverride && !cb.skyCameraInMedium && primaryMiss && !performedPSR) {
-    const vec3 adjustment = numosNightAppearanceAdjustment(primaryRayDirections.worldDirection, primaryAttenuation);
-    if (any(adjustment != vec3(0.0f))) {
-      radianceOutput = max(radianceOutput + adjustment, vec3(0.0f));
-    }
-  }
-#endif
 
   if (cloudsOverRasterizedSky) {
     // The dome sky is added separately from the ray miss and needs the same cloud transmittance.
