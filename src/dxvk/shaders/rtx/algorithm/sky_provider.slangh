@@ -27,8 +27,9 @@ bool skyProviderTracksCloudDepth()
 
 // PSR rays see the host sky along their own directions, with Numos clouds
 // premultiplied over it in the path tracer's radiance units.
-vec3 skyProviderCompositeCloudDome(vec3 directionWorld, vec3 hostSky, vec3 ungradedSky, bool gradeTwilight)
+vec3 skyProviderCompositeCloudDomeWithTransmittance(vec3 directionWorld, vec3 hostSky, vec3 ungradedSky, bool gradeTwilight, out float outTransmittance)
 {
+  outTransmittance = 1.0f;
   if (cb.skyMode != kRasterizedSkyWithNumosClouds || !skyArgs.cloudSecondaryLutEnable)
   {
     return hostSky;
@@ -37,6 +38,7 @@ vec3 skyProviderCompositeCloudDome(vec3 directionWorld, vec3 hostSky, vec3 ungra
   const vec3 directionYUp = normalize(worldToAtmosphereYUp(directionWorld, skyArgs.isZUp != 0u, skyArgs.flipUpAxis != 0u));
   const vec4 cloud = sampleCloudDomeLutSmooth(AtmosphereCloudSecondaryLut, AtmosphereSkyViewSampler, cloudDomeDirToUv(directionYUp), 0.0f);
   const float transmittance = saturate(cloud.a);
+  outTransmittance = transmittance;
   float gain = 1.0f;
   if (!cb.domeLightArgs.active && transmittance < 1.0f - 1e-4f)
   {
@@ -50,10 +52,16 @@ vec3 skyProviderCompositeCloudDome(vec3 directionWorld, vec3 hostSky, vec3 ungra
   return hostSky * transmittance + cloudRadiance;
 }
 
+vec3 skyProviderCompositeCloudDome(vec3 directionWorld, vec3 hostSky, vec3 ungradedSky, bool gradeTwilight)
+{
+  float unusedTransmittance;
+  return skyProviderCompositeCloudDomeWithTransmittance(directionWorld, hostSky, ungradedSky, gradeTwilight, unusedTransmittance);
+}
+
 // Specular misses see the captured sky in their traced direction. Match the camera sky's
 // matte, background and cloud grading in that order. The directional cloud LUT supplies
 // the distant clouds while the existing path segments supply local volume attenuation.
-vec3 skyProviderRasterizedEnvironment(vec3 directionWorld, vec3 matte, bool specular)
+vec3 skyProviderRasterizedEnvironment(vec3 directionWorld, vec3 matte, bool specular, bool includeSkyDisks = false)
 {
   const vec3 ungradedSky = cb.skyBrightness * matte;
   if (!specular)
@@ -69,9 +77,12 @@ vec3 skyProviderRasterizedEnvironment(vec3 directionWorld, vec3 matte, bool spec
   vec3 sky = gradeTwilight ? cb.skyBrightness * applyVcSkyboxSunset(matte, direction, sun, phase) : ungradedSky;
   if (compositeTwilight)
     sky += rasterizedDuskBackdropDelta(sky, direction, sun, phase);
-  sky = skyProviderCompositeCloudDome(direction, sky, ungradedSky, compositeTwilight);
+  float cloudTransmittance = 1.0f;
+  sky = skyProviderCompositeCloudDomeWithTransmittance(direction, sky, ungradedSky, compositeTwilight, cloudTransmittance);
   if (compositeTwilight)
     sky += rasterizedDuskColorDelta(sky, direction, sun, phase);
+  if (includeSkyDisks && cb.skyMode == kRasterizedSkyWithNumosClouds && !cb.domeLightArgs.active)
+    sky += numosSkyDisks(direction, skyArgs, cb.isZUp != 0u) * (cb.skyRadianceUnscale * cloudTransmittance);
   return sky;
 }
 

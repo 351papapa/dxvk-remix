@@ -61,6 +61,9 @@ namespace dxvk {
       "(rtx.numos.cloudMotionVectors). The motion vectors blend from the surface's to the clouds' over 0.15 either "
       "side of it, and the depth switches at the value itself.",
       args.minValue = 0.0f, args.maxValue = 1.0f);
+    RTX_OPTION("rtx.numos", std::string, moonTexturePath, "",
+      "Optional custom moon texture image (PNG, JPG, TGA, or BMP) relative to the game folder or absolute. "
+      "Supports both 2:1 equirectangular maps and square circular moon sprites. Empty uses the built-in moon.");
 
     explicit RtxNumos(DxvkDevice* device);
     ~RtxNumos();
@@ -81,8 +84,9 @@ namespace dxvk {
                                 float& skyRadianceScale, uint32_t& skyHostSkyOverride, uint32_t& skyCloudsValid);
 
     // Snapshot of the Game Moon 0 target drawn by the latest composite.
-    void updateGameMoonAimTarget(bool gameSkyRasterized, bool fullNumosSky, bool domeOverride);
+    void updateGameMoonAimTarget(bool gameSkyRasterized, bool numosSkyDisks, bool domeOverride);
     std::string gameMoonAimTarget() const;
+    void reloadNightSky() { m_nightSkyLoaded = false; }
 
     // This frame's outputs, or null while NUMOS is not rendering.
     const numos::FrameOutputs* outputs() const;
@@ -118,6 +122,7 @@ namespace dxvk {
     Rc<DxvkBuffer> m_argsBuffer;
     bool m_rendering = false;
     bool m_nightSkyLoaded = false;
+    std::string m_loadedMoonTexturePath;
     float m_missLinearViewZ = 0.0f;
     uint32_t m_frameIndex = 0;
     uint32_t m_lastCameraCutFrame = 0;

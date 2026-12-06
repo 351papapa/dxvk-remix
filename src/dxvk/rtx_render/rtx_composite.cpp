@@ -513,7 +513,8 @@ namespace dxvk {
     }
     // Depth-based fog covers only a sky that nothing authored. The game's sky draws carry the game's own fog.
     const bool fullNumosSky = compositeArgs.skyProviderActive == NumosRasterizedSky::kFullSky;
-    numos.updateGameMoonAimTarget(settings.gameSkyRasterized, fullNumosSky, domeLightArgs.active);
+    const bool numosSkyDisks = compositeArgs.skyProviderActive != 0;
+    numos.updateGameMoonAimTarget(settings.gameSkyRasterized, numosSkyDisks, domeLightArgs.active);
     const bool skyAuthored = settings.gameSkyRasterized || fullNumosSky || domeLightArgs.active;
     compositeArgs.fogApplyToSky = fogApplyToSky() && !skyAuthored;
     // A submerged camera (any start-in medium): no aerial perspective, see composite_args.h.

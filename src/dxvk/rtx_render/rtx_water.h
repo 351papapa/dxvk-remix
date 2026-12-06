@@ -54,7 +54,7 @@ public:
   void submitGpuSurface(Rc<DxvkContext> ctx);
 
   static void showImguiSettings();
-  static bool needsWetnessShader() { return enabled() && (shoreWetnessStrength() > 0.0f || detailStrength() > 0.0f); }
+  static bool needsWetnessShader() { return enabled(); }
   RTX_OPTION("rtx.water", std::string, foamColorTexture, "", "DDS albedo and coverage texture for foam shaded through scene materials.");
   RTX_OPTION("rtx.water", std::string, foamNormalTexture, "", "DDS tangent-space normal texture for foam shaded through scene materials.");
   RTX_OPTION("rtx.water", std::string, foamCompositeTexture, "", "DDS pattern for the screen-space foam display.");
@@ -93,8 +93,6 @@ public:
   RTX_OPTION("rtx.water", float, beachWaveLength, 8.9f, "Shore depth-domain phase scale; local crest distance also depends on the beach slope.");
   RTX_OPTION("rtx.water", float, beachWavePeriod, 4.5f, "Seconds between beach wave crests.");
   RTX_OPTION("rtx.water", float, beachWaveDepth, 3.1f, "Water depth in world units over which terrain-driven beach waves develop.");
-  RTX_OPTION("rtx.water", float, detailStrength, 1.5f, "Multiplier on existing weather-driven AnimatedWater micro-wave strength.");
-  RTX_OPTION("rtx.water", float, detailScale, 1.0f, "Multiplier on existing weather-driven AnimatedWater micro-wave scale.");
   RTX_OPTION("rtx.water", float, interactionStrength, 2.0f, "Object and boat wake impulse strength multiplier.");
   RTX_OPTION("rtx.water", float, interactionRadius, 1.5f, "Object and boat wake impulse radius multiplier.");
   RTX_OPTION("rtx.water", float, propagationSpeed, 4.0f, "Interaction wave propagation speed in game world units per second.");

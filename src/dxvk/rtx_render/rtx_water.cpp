@@ -533,10 +533,8 @@ void WaterSystem::showImguiSettings() {
     RemixGui::Checkbox("Override water material", &overrideMaterialObject());
     RemixGui::ColorEdit3("Transmittance color", &transmittanceColorObject());
     RemixGui::SliderFloat("Transmittance distance", &transmittanceDistanceObject(), 0.1f, 100.0f, "%.2f", flags);
-    RemixGui::SliderFloat("Detail wave strength", &detailStrengthObject(), 0.0f, 3.0f, "%.2f", flags);
-    RemixGui::SliderFloat("Detail wave scale", &detailScaleObject(), 0.25f, 4.0f, "%.2f", flags);
     RemixGui::SliderFloat("Added particle extinction / m", &particleExtinctionPerMeterObject(), 0.0f, 1.0f, "%.4f", flags);
-    ImGui::TextWrapped("Detail waves control surface distortion and reflections. Refraction also follows the water material index of refraction.");
+    ImGui::TextWrapped("Detail wave strength and scale are configured per weather preset (Weather Presets > Ocean wave weather). Refraction also follows the water material index of refraction.");
     ImGui::TextWrapped("Transmittance and suspended particles are shared by the water surface, underwater lighting and caustics.");
   }
   if (ImGui::CollapsingHeader("Waves and interactions")) {

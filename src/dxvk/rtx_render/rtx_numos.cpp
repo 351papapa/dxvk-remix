@@ -8,6 +8,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -15,12 +16,16 @@
 #include <sstream>
 #include <string_view>
 
+#include <Windows.h>
+
 #include "numos/renderer.h"
 #include "numos/weather.h"
 
 #include "rtx_context.h"
+#include "rtx_external_effect_image.h"
 #include "rtx_numos_gpu.h"
 #include "rtx_numos_haze_lights.h"
+#include "rtx_numos_moon_texture.h"
 #include "rtx_numos_rasterized_sky.h"
 #include "rtx_numos_settings.h"
 #include "rtx_numos_weather.h"
@@ -100,6 +105,7 @@ namespace dxvk {
     constexpr uint32_t kBlueNoiseView = 1;
 
     constexpr float kMinDistantHalfAngle = 0.0005f;
+    constexpr uint64_t kVcSunLightHash = 0xFFFF000000000001ull;
     constexpr uint64_t kVcLighthouseLight = 0x56434c4947485448ull;
     constexpr float kVcLighthouseReachMeters = 450.0f;
     constexpr float kVcLighthouseScatteringPerKm = 1.0f;
@@ -133,6 +139,102 @@ namespace dxvk {
         return {};
       }
       return std::vector<uint8_t>((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    }
+
+    std::filesystem::path resolveGameRelativePath(const std::string& path) {
+      if (path.empty()) {
+        return {};
+      }
+      const std::filesystem::path asset = std::filesystem::u8path(path);
+      if (asset.is_absolute()) {
+        return asset.lexically_normal();
+      }
+      wchar_t executable[32768] = {};
+      GetModuleFileNameW(nullptr, executable, 32768);
+      auto folder = std::filesystem::path(executable).parent_path();
+      if (_wcsicmp(folder.filename().c_str(), L".trex") == 0) {
+        folder = folder.parent_path();
+      }
+      return (folder / asset).lexically_normal();
+    }
+
+    bool loadCustomMoonTextureNmon(const std::string& path, std::vector<uint8_t>& outNmon) {
+      outNmon.clear();
+      if (path.empty()) {
+        return false;
+      }
+      const std::filesystem::path resolved = resolveGameRelativePath(path);
+      RtxExternalEffectImage decoded;
+      std::string error;
+      if (!loadRtxExternalEffectImage(resolved, /*srgb=*/false, decoded, error)) {
+        Logger::warn(str::format("[NUMOS] Failed to load custom moon texture \"", resolved.u8string(), "\": ", error));
+        return false;
+      }
+      if (decoded.format == VK_FORMAT_B8G8R8A8_UNORM || decoded.format == VK_FORMAT_B8G8R8A8_SRGB) {
+        for (size_t i = 0; i + 3u < decoded.data.size(); i += 4u) {
+          std::swap(decoded.data[i], decoded.data[i + 2u]);
+        }
+      } else if (decoded.format != VK_FORMAT_R8G8B8A8_UNORM && decoded.format != VK_FORMAT_R8G8B8A8_SRGB) {
+        Logger::warn(str::format("[NUMOS] Custom moon texture \"", resolved.u8string(),
+                                 "\" must be PNG/JPG/TGA/BMP or uncompressed RGBA8/BGRA8 DDS."));
+        return false;
+      }
+      if (!buildCustomMoonNmonFromRgba8(decoded.data.data(), decoded.extent.width, decoded.extent.height, outNmon)) {
+        Logger::warn(str::format("[NUMOS] Custom moon texture \"", resolved.u8string(), "\" could not be packed to NMON."));
+        return false;
+      }
+      Logger::info(str::format("[NUMOS] Loaded custom moon texture \"", resolved.u8string(),
+                               "\" (", decoded.extent.width, "x", decoded.extent.height, ")."));
+      return true;
+    }
+
+    void applyHostSkyboxSunColor(RtxContext& ctx, numos::Settings& settings) {
+      const auto& lightManager = ctx.getSceneManager().getLightManager();
+      const RtLight* sunLight = lightManager.findExternalLight(reinterpret_cast<remixapi_LightHandle>(kVcSunLightHash));
+      if (sunLight != nullptr && sunLight->getType() != RtLightType::Distant) {
+        sunLight = nullptr;
+      }
+      if (sunLight == nullptr) {
+        constexpr float kDegToRad = 0.01745329251994329577f;
+        const float elev = settings.sunElevation * kDegToRad;
+        const float azim = settings.sunRotation * kDegToRad;
+        const Vector3 sunDirYUp(std::cos(elev) * std::sin(azim), std::sin(elev), std::cos(elev) * std::cos(azim));
+        const float up = settings.flipUpAxis ? -sunDirYUp.y : sunDirYUp.y;
+        const Vector3 sunDirWorld = RtxOptions::zUp()
+          ? Vector3(sunDirYUp.x, sunDirYUp.z, up)
+          : Vector3(sunDirYUp.x, up, sunDirYUp.z);
+        float bestLuma = 0.0f;
+        for (const RtLight* light : lightManager.getLinearizedLights()) {
+          if (light == nullptr || light->isSkyProviderLight || light->getType() != RtLightType::Distant) {
+            continue;
+          }
+          const RtDistantLight& distant = light->getDistantLight();
+          const Vector3 toLight = -distant.getDirection();
+          if (dot(toLight, sunDirWorld) < 0.85f) {
+            continue;
+          }
+          const Vector3 rad = distant.getRadiance();
+          const float luma = 0.2126f * rad.x + 0.7152f * rad.y + 0.0722f * rad.z;
+          if (std::isfinite(luma) && luma > bestLuma) {
+            bestLuma = luma;
+            sunLight = light;
+          }
+        }
+      }
+      if (sunLight == nullptr) {
+        return;
+      }
+      const Vector3 rad = sunLight->getDistantLight().getRadiance();
+      const float luma = 0.2126f * std::max(rad.x, 0.0f) + 0.7152f * std::max(rad.y, 0.0f) + 0.0722f * std::max(rad.z, 0.0f);
+      if (!std::isfinite(luma) || luma <= 1e-7f) {
+        return;
+      }
+      const numos::Vector3 tint(
+        std::max(rad.x, 0.0f) / luma,
+        std::max(rad.y, 0.0f) / luma,
+        std::max(rad.z, 0.0f) / luma);
+      settings.sunIlluminance = settings.sunIlluminance * tint;
+      ONCE(Logger::info("[NUMOS] Skybox mode sun color linked to game distant sun light."));
     }
 
     // The cloud render variant NUMOS dispatches with these settings, as Renderer::Impl::dispatchCloudRender picks it.
@@ -342,16 +444,20 @@ namespace dxvk {
   }
 
   void RtxNumos::loadNightSky() {
-    if (m_nightSkyLoaded) {
+    const std::string customPath = moonTexturePath();
+    if (m_nightSkyLoaded && m_loadedMoonTexturePath == customPath) {
       return;
     }
     m_nightSkyLoaded = true;
+    m_loadedMoonTexturePath = customPath;
     const std::string dir = env::getDllDirectory() + "/numos/nightsky/";
     const std::vector<uint8_t> stars = readFile(dir + "stars.bin");
     const std::vector<uint8_t> milkyWay = readFile(dir + "milkyway.bin");
     const std::vector<uint8_t> starlightLow = readFile(dir + "starlight_low.bin");
-    const std::vector<uint8_t> moon = readFile(dir + "moon.bin");
-    if (stars.empty() || milkyWay.empty() || starlightLow.empty() || moon.empty()) {
+    std::vector<uint8_t> customMoon;
+    const bool hasCustomMoon = loadCustomMoonTextureNmon(customPath, customMoon);
+    const std::vector<uint8_t> moon = hasCustomMoon ? std::vector<uint8_t>{} : readFile(dir + "moon.bin");
+    if (stars.empty() || milkyWay.empty() || starlightLow.empty() || (!hasCustomMoon && moon.empty())) {
       Logger::warn(str::format("[NUMOS] Night sky data missing or incomplete in ", dir,
                                ": no stars, or a plain moon (deploy the whole build output)."));
     }
@@ -360,7 +466,12 @@ namespace dxvk {
     assets.stars = stars.data();               assets.starsSize = stars.size();
     assets.milkyWay = milkyWay.data();         assets.milkyWaySize = milkyWay.size();
     assets.starlightLow = starlightLow.data(); assets.starlightLowSize = starlightLow.size();
-    assets.moon = moon.data();                 assets.moonSize = moon.size();
+    if (hasCustomMoon) {
+      assets.moon = customMoon.data();           assets.moonSize = customMoon.size();
+      assets.gameMoons[0] = customMoon.data();   assets.gameMoonSizes[0] = customMoon.size();
+    } else {
+      assets.moon = moon.data();                 assets.moonSize = moon.size();
+    }
     m_impl->renderer.setNightSkyAssets(assets);
   }
 
@@ -512,19 +623,20 @@ namespace dxvk {
 
     m_postDepthDone = false;
     const bool cloudsOnly = RtxOptions::skyMode() == SkyMode::SkyboxRasterization;
-    if (!cloudsOnly) {
-      loadNightSky();
-    }
+    loadNightSky();
     // The user's settings with the weather presets blended over them (rtx_numos_weather.h). The weather
     // reaches NUMOS inside the settings, so FrameInputs::weather stays null.
     const auto& weather = ctx.getCommonObjects()->metaNumosWeather();
     numos::Settings settings = weather.current();
     applyVcSunDustTint(settings);
+    if (cloudsOnly) {
+      applyHostSkyboxSunColor(ctx, settings);
+    }
     holdBackUncompiledPasses(ctx, settings);
     numos::FrameInputs in;
     readGameLightning(settings, in);
     m_impl->renderer.setSettings(settings);
-    m_impl->gameMoon0DiskScale = cloudsOnly ? 1.0f : readGameMoon0DiskScale();
+    m_impl->gameMoon0DiskScale = readGameMoon0DiskScale();
     m_impl->renderer.setWeatherBlending(weather.isBlending());
 
     Rc<DxvkContext> dxvkCtx = &ctx;
@@ -775,13 +887,13 @@ namespace dxvk {
     ctx.bindResourceView(BINDING_NIGHT_SKY_MOON, view(o ? o->nightSkyMoon : 0), nullptr);
   }
 
-  void RtxNumos::updateGameMoonAimTarget(bool gameSkyRasterized, bool fullNumosSky, bool domeOverride) {
+  void RtxNumos::updateGameMoonAimTarget(bool gameSkyRasterized, bool numosSkyDisks, bool domeOverride) {
     Impl::MoonAimTarget target;
     const auto* frame = outputs();
     const auto& settings = m_impl->renderer.settings();
-    if (!domeOverride && !fullNumosSky && gameSkyRasterized) {
+    if (!domeOverride && !numosSkyDisks && gameSkyRasterized) {
       target.kind = Impl::MoonAimKind::GameSky;
-    } else if (!domeOverride && fullNumosSky && frame && settings.moons[0].enabled) {
+    } else if (!domeOverride && numosSkyDisks && frame && settings.moons[0].enabled) {
       const auto& args = frame->args;
       const auto slot = settings.realMoonEnabled ? 1u : 0u;
       const auto& moon = args.moons[slot];

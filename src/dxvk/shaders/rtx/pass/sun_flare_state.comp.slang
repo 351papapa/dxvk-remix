@@ -174,7 +174,7 @@ void main(uint3 threadId : SV_DispatchThreadID) {
   const float3 atmosphericSun = skyArgs.sunDirection;
   float3 sun = skyProviderSunDirection();
   const float sunLength = length(sun);
-  if (!skyProviderActive() || !isfinite(sunLength) || sunLength < 0.5f) {
+  if (!skyProviderTracksCloudDepth() || !isfinite(sunLength) || sunLength < 0.5f) {
     FlareState[uint2(0, 0)] = float4(previous.xy, 0.0f, waterDepth);
     FlareState[uint2(1, 0)] = float4(0.0f);
     return;

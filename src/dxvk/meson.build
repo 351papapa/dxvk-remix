@@ -484,6 +484,7 @@ dxvk_src = files([
   'rtx_render/rtx_numos_haze_lights.h',
   'rtx_render/rtx_numos_haze_probe.cpp',
   'rtx_render/rtx_numos_haze_probe.h',
+  'rtx_render/rtx_numos_moon_texture.h',
   'rtx_render/rtx_numos_settings.cpp',
   'rtx_render/rtx_numos_settings.h',
   'rtx_render/rtx_numos.cpp',

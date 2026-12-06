@@ -2108,10 +2108,6 @@ namespace dxvk {
     constants.wetnessArgs.contactWetness = 1.0f + (constants.wetnessArgs.weatherWetness - 1.0f) * authoredWetnessWeight;
     getCommonObjects()->metaWater().publishControls(camera);
     getCommonObjects()->metaWater().fillShoreWetnessArgs(constants.wetnessArgs);
-    if (WaterSystem::enabled()) {
-      constants.wetnessArgs.waterWaveStrength = std::clamp(constants.wetnessArgs.waterWaveStrength * WaterSystem::detailStrength(), 0.0f, 3.0f);
-      constants.wetnessArgs.waterWaveScale *= std::clamp(WaterSystem::detailScale(), 0.25f, 4.0f);
-    }
     constants.wetnessArgs.noRainNodeCount = static_cast<uint32_t>(m_wetnessZones.nodes().size());
     OpaqueMaterialOptions::fillShaderParams(constants.opaqueMaterialArgs);
     constants.opaqueMaterialArgs.legacySpecularLevel = std::clamp(LegacyMaterialDefaults::specularLevel(), 0.0f, 1.0f);

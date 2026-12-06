@@ -2977,7 +2977,7 @@ void geometryPSRResolverVertex(
     }
     else
     {
-      skyRadiance = skyProviderRasterizedEnvironment(ray.direction, SkyProbe.SampleLevel(ray.direction, 0), true);
+      skyRadiance = skyProviderRasterizedEnvironment(ray.direction, SkyProbe.SampleLevel(ray.direction, 0), true, true);
     }
 #ifndef RESOLVER_USE_VOLUMETRIC_ATTENUATION
     skyRadiance *= evalResolvedVolumeAttenuation(true, 0.0f, ray.origin, ray.direction);

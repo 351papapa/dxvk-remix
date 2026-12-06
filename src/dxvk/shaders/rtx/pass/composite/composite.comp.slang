@@ -869,7 +869,7 @@ void applySkyContribution(
 // miss. radianceThroughput weights the in-scatter.
 // It is skipped while the camera is under water (cb.skyCameraInMedium), where the path tracer's medium
 // owns every ray (NUMOS docs/aerial-perspective-v2.md, 4.4).
-void applyAerialPerspective(
+vec3 applyAerialPerspective(
   uint2 pixelCoordinate,
   bool primaryMiss,
   float viewDistance,
@@ -883,7 +883,7 @@ void applyAerialPerspective(
   if (cb.skyProviderActive == 0 || cb.skyCameraInMedium != 0 ||
       cb.skyHostSkyOverride != 0 || skyArgs.apFroxelSizeX == 0u)
   {
-    return;
+    return vec3(1.0f);
   }
   // Haze starts at the native handoff in ray-distance world units. A homogeneous
   // native far tail attenuates the background but lies behind this in-scatter.
@@ -947,6 +947,9 @@ void applyAerialPerspective(
       skyArgs, cb.volumeArgs, screenUV, ray.worldDirection, forwardPerDistance, beamEnd) * radianceThroughput;
   }
   radianceOutput /= scale;
+  return airComposite.fogT;
+#else
+  return vec3(1.0f);
 #endif
 }
 
@@ -1430,6 +1433,7 @@ vec4 compositeResult(
   //   * a path that hit something gets it at its own virtual distance, weighted by its own attenuation;
   //   * everything else gets it at the PSR surface's distance, where the air in front of the pixel ends.
   // The PSR surface distance comes from AtmosphereForeground.w, which the geometry resolver writes.
+  vec3 skyDiskFogTransmittance = vec3(1.0f);
   if (psrAerialSurface) {
     const vec3 psrSurfaceVolumeAttenuation = calcVolumetricAttenuation(cb.volumeArgs, none, false,
       psrSurfaceDistance, cameraGetWorldPosition(cb.camera), primaryRayDirections.worldDirection);
@@ -1478,7 +1482,7 @@ vec4 compositeResult(
     // Background radiance already carries foreground transparency from the geometry resolver.
     // The sky already carries its full column; on a miss NUMOS replaces its first range with the
     // shadowed near field.
-    applyAerialPerspective(pixelCoordinate, primaryMiss, viewDistance, volumeAttenuation,
+    skyDiskFogTransmittance = applyAerialPerspective(pixelCoordinate, primaryMiss, viewDistance, volumeAttenuation,
       primaryAttenuation, cloudOverPixel, radianceOutput);
     if (trackSkyLayer) {
       // On a miss the layer so far is exactly the cloud laid over the sky (cloudOverPixel); with that
@@ -1502,6 +1506,19 @@ vec4 compositeResult(
     radianceOutput += rasterizedDuskColorDelta(radianceOutput, primaryRayDirections.worldDirection, cb.sunHazeDirectionAndDisk, cb.sunHazeWeatherAndPhase);
     if (trackSkyLayer) {
       radianceLayer += rasterizedDuskColorDelta(radianceLayer, primaryRayDirections.worldDirection, cb.sunHazeDirectionAndDisk, cb.sunHazeWeatherAndPhase);
+    }
+  }
+  if (cloudsOverRasterizedSky && primaryMiss && !performedPSR &&
+      !cb.domeLightArgs.active && !cb.skyCameraInMedium && !cb.skyHostSkyOverride &&
+      skyArgs.apDebugView == kApDebugViewOff) {
+    // In Skybox + NUMOS clouds mode, add NUMOS's HDR sun and moon disks after dusk sky grading so
+    // the twilight grade never tints or darkens the solar disk and aerial perspective does not
+    // double-attenuate the atmospheric column transmittance already included in numosSkyDisks.
+    const vec3 beforeRasterDisks = diagnoseDisks ? radianceOutput : vec3(0.0f);
+    radianceOutput += numosSkyDisks(primaryRayDirections.worldDirection, skyArgs, skyArgs.isZUp != 0u) *
+      (primaryAttenuation * (1.0f - saturate(cloudCoverage)) * skyDiskFogTransmittance / cb.skyRadianceScale);
+    if (diagnoseDisks) {
+      storeInDebugView(pixelCoordinate, (radianceOutput - beforeRasterDisks) * backgroundAlpha);
     }
   }
   if (separateNativeScatter)

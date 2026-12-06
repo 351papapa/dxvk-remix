@@ -678,7 +678,7 @@ namespace dxvk {
       ImGui::TreePop();
     }
 
-    void showNightTab() {
+    void showNightTab(DxvkContext* ctx) {
       ImGui::TextWrapped("The night is drawn at its physical brightness, times the Night Gain and the star and moon gains "
                          "below. How bright it looks is otherwise the exposure's job (auto-exposure limits and compensation "
                          "in the tonemapping settings).");
@@ -700,6 +700,13 @@ namespace dxvk {
         setting("realMoonEnabled", "Earth's Moon");
         setting("realMoonAngularDiameter", "Moon Size", 0.01f, 0.05f, 20.0f, "%.3f deg");
         ImGui::TextDisabled("Its place and phase follow the date: Sky > Day / night cycle > Season & location.");
+        ImGui::Separator();
+        RemixGui::InputText("Custom Moon Texture", &RtxNumos::moonTexturePathObject());
+        ImGui::SameLine();
+        if (ImGui::Button("Reload##MoonTexture")) {
+          ctx->getCommonObjects()->metaNumos().reloadNightSky();
+        }
+        ImGui::TextDisabled("Image path relative to the game folder (PNG/JPG/TGA/BMP, 2:1 equirectangular or square disc).");
         ImGui::TreePop();
       }
       if (ImGui::TreeNode("Game moons")) {
@@ -911,7 +918,7 @@ namespace dxvk {
       ImGui::EndTabItem();
     }
     if (ImGui::BeginTabItem("Night")) {
-      showNightTab();
+      showNightTab(ctx);
       ImGui::EndTabItem();
     }
     if (ImGui::BeginTabItem("Weather")) {
@@ -1936,10 +1943,40 @@ namespace dxvk {
       }
 
       ImGui::Separator();
+      const auto isWaterDetailParam = [](const WetnessParameter& param) {
+        return param.member == &WetnessArgs::waterWaveStrength || param.member == &WetnessArgs::waterWaveScale;
+      };
       if (ImGui::CollapsingHeader("Ocean wave weather")) {
         if (ImGui::SliderFloat("Rain weight", &p.water.rain, 0.0f, 1.0f)) { p.dirty = true; }
         if (ImGui::SliderFloat("Storm weight", &p.water.storm, 0.0f, 1.0f)) { p.dirty = true; }
-        ImGui::TextWrapped("Weights blend the water system's rain and storm wave multipliers. A total above one is normalized.");
+        WetnessArgs waterDefaults;
+        WetnessOptions::fillShaderParams(waterDefaults);
+        for (size_t i = 0; i < p.wetness.values.size(); ++i) {
+          if (!isWaterDetailParam(kWetnessParameters[i])) {
+            continue;
+          }
+          const char* label = kWetnessParameters[i].member == &WetnessArgs::waterWaveStrength
+            ? "Detail wave strength" : "Detail wave scale";
+          ImGui::PushID(int(i));
+          bool enabled = p.wetness.values[i].has_value();
+          if (ImGui::Checkbox(label, &enabled)) {
+            p.wetness.values[i] = enabled ? std::optional<float>(waterDefaults.*kWetnessParameters[i].member) : std::nullopt;
+            p.dirty = true;
+          }
+          if (enabled) {
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(120.0f);
+            if (ImGui::DragFloat("##value", &*p.wetness.values[i], 0.01f, 0.0f, 100.0f, "%.3f", kClamp)) {
+              p.dirty = true;
+            }
+            ImGui::SameLine();
+            if (ImGui::Checkbox("Multiply", &p.wetness.relative[i])) {
+              p.dirty = true;
+            }
+          }
+          ImGui::PopID();
+        }
+        ImGui::TextWrapped("Weights blend the water system's rain and storm wave multipliers. Detail wave controls drive AnimatedWater micro-wave strength and scale per weather preset.");
       }
       if (ImGui::CollapsingHeader("Precipitation")) {
         const auto defaults = PrecipitationSystem::baseState();
@@ -2032,6 +2069,9 @@ namespace dxvk {
         WetnessOptions::fillShaderParams(defaults);
         ImGui::TextWrapped("Overrides require Wetness / Rain to be enabled. Unset rain intensity uses each instance's rain tag.");
         for (size_t i = 0; i < p.wetness.values.size(); ++i) {
+          if (isWaterDetailParam(kWetnessParameters[i])) {
+            continue;
+          }
           ImGui::PushID(int(i));
           bool enabled = p.wetness.values[i].has_value();
           if (ImGui::Checkbox(kWetnessParameters[i].name, &enabled)) {
