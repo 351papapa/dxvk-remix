@@ -24,7 +24,7 @@ namespace dxvk {
     RTX_OPTION("rtx.windowLight", float, startHour, 19.0f, "Night start in game hours, from 0 to 24. Equal start and end hours keep a constant lit share.");
     RTX_OPTION("rtx.windowLight", float, endHour, 5.0f, "Night end in game hours, from 0 to 24. Night can cross midnight.");
     RTX_OPTION("rtx.windowLight", uint32_t, nightSeed, 0u, "Additional random seed. Each game night has a stable pattern; changing this value selects another pattern.");
-    RTX_OPTION("rtx.windowLight", bool, streetLampsEnabled, false, "Classify street lamps separately. Lamps emit at night or in bad weather and are dark otherwise. Lamp matching takes precedence over other window lighting rules.");
+    RTX_OPTION("rtx.windowLight", bool, streetLampsEnabled, false, "Classify street lamps separately. Lamps emit during the configured night hours and are dark otherwise. Lamp matching takes precedence over other window lighting rules.");
     RTX_OPTION("rtx.windowLight", std::string, streetLampTextureNames, "", "Case-insensitive street lamp texture name fragments separated by semicolons. Lamp textures keep their original emissive footprint.");
   };
 }

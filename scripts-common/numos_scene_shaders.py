@@ -188,6 +188,141 @@ def optimize_scene_shader(target, reflection, spirvopt, spirvval):
     optimized.replace(target)
 
 
+CLOUD_HORIZON_LAYOUT_VERSION = 1
+
+CLOUD_DIRECT_AIR_TRANSMITTANCE = r'''
+// Remix Plus modification: direct 4-point Gauss-Legendre atmospheric transmittance along [0, tKm]
+// used whenever the fp16 Transmittance LUT ratio approaches subnormals/underflow (e.g. thick
+// storm Rayleigh scattering or grazing horizon rays), preventing hard channel stair-steps and
+// sudden cloud texture wipeout.
+vec3 cloudDirectAirTransmittance(float tKm, CloudShadeContext ctx, AtmosphereArgs args) {
+  if (!(tKm > 0.0f)) {
+    return vec3(1.0f);
+  }
+  static const float kGl4X[4] = { 0.0694318442f, 0.3300094782f, 0.6699905218f, 0.9305681558f };
+  static const float kGl4W[4] = { 0.1739274226f, 0.3260725774f, 0.3260725774f, 0.1739274226f };
+  const vec3 planetCenter = getCloudPlanetCenter(args);
+  vec3 tau = vec3(0.0f);
+  [unroll]
+  for (int i = 0; i < 4; ++i) {
+    const vec3 p = ctx.viewDirYUp * (tKm * kGl4X[i]) - planetCenter;
+    const float h = clamp(length(p) - args.planetRadius, 0.0f, args.atmosphereThickness);
+    tau += sampleAtmosphereMedium(h, args).extinction * (tKm * kGl4W[i]);
+  }
+  return exp(-max(tau, vec3(0.0f)));
+}
+'''
+
+
+def apply_cloud_horizon_fixes(source):
+    # 1) Avoid fp16 Transmittance LUT ratio underflow near the horizon under heavy scattering.
+    source = replace_once(
+        source,
+        'vec3 cloudAerialPerspective(float tKm, CloudShadeContext ctx, AtmosphereArgs args, out vec3 airT) {',
+        CLOUD_DIRECT_AIR_TRANSMITTANCE + '\nvec3 cloudAerialPerspective(float tKm, CloudShadeContext ctx, AtmosphereArgs args, out vec3 airT) {'
+    )
+    source = replace_once(
+        source,
+        '  if (ctx.viewDirYUp.y < 0.0f && mu <= 0.0f) {\n'
+        '    airT = sampleTransmittanceLut(AtmosphereTransmittanceLut, AtmosphereSkyViewSampler, alt, -mu, args)\n'
+        '         / max(ctx.airTransmittanceEye, vec3(1e-6f));\n'
+        '  } else {\n'
+        '    airT = ctx.airTransmittanceAll\n'
+        '         / max(sampleTransmittanceLut(AtmosphereTransmittanceLut, AtmosphereSkyViewSampler, alt, mu, args),\n'
+        '               vec3(1e-6f));\n'
+        '  }\n'
+        '  airT = saturate(airT);',
+        '  vec3 tNum;\n'
+        '  vec3 tDen;\n'
+        '  if (ctx.viewDirYUp.y < 0.0f && mu <= 0.0f) {\n'
+        '    tNum = sampleTransmittanceLut(AtmosphereTransmittanceLut, AtmosphereSkyViewSampler, alt, -mu, args);\n'
+        '    tDen = ctx.airTransmittanceEye;\n'
+        '  } else {\n'
+        '    tNum = ctx.airTransmittanceAll;\n'
+        '    tDen = sampleTransmittanceLut(AtmosphereTransmittanceLut, AtmosphereSkyViewSampler, alt, mu, args);\n'
+        '  }\n'
+        '  const vec3 lutAirT = saturate(tNum / max(tDen, vec3(1e-6f)));\n'
+        '  const vec3 minT = min(tNum, tDen);\n'
+        '  if (any(minT < vec3(2e-3f))) {\n'
+        '    const vec3 directAirT = cloudDirectAirTransmittance(tKm, ctx, args);\n'
+        '    const vec3 lutWeight = smoothstep(vec3(2e-4f), vec3(2e-3f), minT);\n'
+        '    airT = lerp(directAirT, lutAirT, lutWeight);\n'
+        '  } else {\n'
+        '    airT = lutAirT;\n'
+        '  }'
+    )
+    # 2) Keep meanCloudDepthKm weighted by view-ray cloud optical contribution (independent of airT)
+    #    so distant horizon clouds under heavy scattering do not collapse meanCloudDepthKm to 0 and
+    #    skip composite height fog or corrupt cloud depth occlusion / temporal reprojection.
+    source = replace_once(
+        source,
+        '  float sampleWeight       = viewTransmittance * dot(airT, vec3(1.0f / 3.0f)) * (1.0f - stepTransmittance);',
+        '  const float depthWeight  = viewTransmittance * (1.0f - stepTransmittance);\n'
+        '  float sampleWeight       = depthWeight * dot(airT, vec3(1.0f / 3.0f));'
+    )
+    source = replace_once(
+        source,
+        '  sumWeightedDistKm += tSampleKm * sampleWeight;\n'
+        '  sumWeight         += sampleWeight;\n'
+        '  if (!slab.primary) {\n'
+        '    g_cloudLayer2Weight += sampleWeight;\n'
+        '  }',
+        '  sumWeightedDistKm += tSampleKm * depthWeight;\n'
+        '  sumWeight         += depthWeight;\n'
+        '  if (!slab.primary) {\n'
+        '    g_cloudLayer2Weight += depthWeight;\n'
+        '  }'
+    )
+    return source
+
+
+def build_cloud_horizon_shaders(numos, slangc, out, reflection, flags, spirvopt=None, spirvval=None):
+    overlay = out / 'cloud_horizon_source'
+    lib = overlay / 'numos' / 'lib'
+    lib.mkdir(parents=True, exist_ok=True)
+    raw = (numos / 'shaders/numos/lib/cloud_march_common.slangh').read_text(encoding='utf-8')
+    (lib / 'cloud_march_common.slangh').write_text(apply_cloud_horizon_fixes(raw), encoding='utf-8')
+
+    cloud_render_entry = overlay / 'cloud_render.comp.slang'
+    cloud_render_entry.write_bytes((numos / 'shaders/numos/passes/cloud_render.comp.slang').read_bytes())
+    cloud_dome_entry = overlay / 'cloud_secondary_lut.comp.slang'
+    cloud_dome_entry.write_bytes((numos / 'shaders/numos/passes/cloud_secondary_lut.comp.slang').read_bytes())
+
+    variants = [
+        ('cloud_render', cloud_render_entry, []),
+        ('cloud_render_fast', cloud_render_entry, ['-DCLOUD_SUN_BEER_MAP=1']),
+        ('cloud_render_march', cloud_render_entry, ['-DCLOUD_SCREEN_MARCH_ONLY=1']),
+        ('cloud_render_march_fast', cloud_render_entry, ['-DCLOUD_SCREEN_MARCH_ONLY=1', '-DCLOUD_SUN_BEER_MAP=1']),
+        ('cloud_render_march_full', cloud_render_entry, ['-DCLOUD_SCREEN_MARCH_ONLY=1', '-DCLOUD_FRESH_FULL_PRECISION=1']),
+        ('cloud_render_march_full_fast', cloud_render_entry, ['-DCLOUD_SCREEN_MARCH_ONLY=1', '-DCLOUD_FRESH_FULL_PRECISION=1', '-DCLOUD_SUN_BEER_MAP=1']),
+        ('cloud_render_fallback', cloud_render_entry, ['-DCLOUD_SCREEN_FALLBACK=1']),
+        ('cloud_render_fallback_fast', cloud_render_entry, ['-DCLOUD_SCREEN_FALLBACK=1', '-DCLOUD_SUN_BEER_MAP=1']),
+        ('cloud_secondary_lut', cloud_dome_entry, []),
+    ]
+    abi = lambda value: (value[0], value[1], [binding[:-1] for binding in value[2]])
+    for name, entry, defines in variants:
+        original = out / (name + '.comp.spv')
+        target = out / (name + '.comp.cloud.spv')
+        metadata = target.with_suffix('.meta')
+        if metadata.exists():
+            metadata.unlink()
+        subprocess.run([str(slangc), str(entry), '-I', str(overlay), '-I', str(numos / 'shaders'),
+                        *flags, *defines, '-o', str(target)], check=True)
+        payload = target.read_bytes()
+        if len(payload) % 4 or struct.unpack_from('<I', payload)[0] != 0x07230203:
+            raise ValueError(f'Invalid cloud horizon SPIR-V: {target}')
+        if abi(reflection.reflect(original)) != abi(reflection.reflect(target)) or \
+           specialization_constants(original) != specialization_constants(target):
+            raise ValueError(f'NUMOS cloud horizon shader ABI changed: {target}')
+        if spirvopt:
+            optimize_scene_shader(target, reflection, spirvopt, spirvval)
+            payload = target.read_bytes()
+        metadata.write_text(
+            f'{fnv1a(original.read_bytes()):016x} {fnv1a(payload):016x} {CLOUD_HORIZON_LAYOUT_VERSION}\n',
+            encoding='ascii')
+        print(f'Built cloud horizon fix: {target.name}', flush=True)
+
+
 def build_scene_shaders(numos, slangc, out, spirvopt=None, spirvval=None):
     if bool(spirvopt) != bool(spirvval):
         raise ValueError('Cloud shader optimization requires both spirv-opt and spirv-val')
@@ -196,6 +331,7 @@ def build_scene_shaders(numos, slangc, out, spirvopt=None, spirvval=None):
     lib = overlay / 'numos' / 'lib'
     lib.mkdir(parents=True, exist_ok=True)
     source = (numos / 'shaders/numos/lib/cloud_march_common.slangh').read_text(encoding='utf-8')
+    source = apply_cloud_horizon_fixes(source)
     source = replace_once(source, '// SPDX-License-Identifier: Apache-2.0\n',
         '// SPDX-License-Identifier: Apache-2.0\n' + SCENE_VISIBILITY + '\n')
     source = replace_once(source, '// density only, no light, with the march\'s own density field (cloudMarchDensity, the same span and',
@@ -305,6 +441,7 @@ def build_scene_shaders(numos, slangc, out, spirvopt=None, spirvval=None):
         target.with_suffix('.meta').write_text(
             f'{fnv1a(original.read_bytes()):016x} {fnv1a(payload):016x}\n', encoding='ascii')
         print(f'Built scene visibility: {target.name}')
+    build_cloud_horizon_shaders(numos, slangc, out, reflection, flags, spirvopt, spirvval)
 
 
 if __name__ == '__main__':

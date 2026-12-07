@@ -344,6 +344,28 @@ namespace dxvk {
       return false;
     }
 
+    bool parseNightSkyPreset(NumosNightSkyPreset& preset, const std::string& key, const std::string& text) {
+      if (key == "rtx.numos.nightSkyBrightness" || key == "nightSkyBrightness") {
+        float v = 0.0f;
+        if (parseFloats(text, &v, 1) && v >= 0.0f) {
+          preset.nightSkyBrightness = std::clamp(v, 0.0f, 0.05f);
+        } else {
+          Logger::warn("[NUMOS weather] Invalid night sky brightness value for " + key);
+        }
+        return true;
+      }
+      if (key == "rtx.numos.nightSkyColor" || key == "nightSkyColor") {
+        numos::Vector3 c;
+        if (parseVec3(text, c)) {
+          preset.nightSkyColor = dxvk::clamp(Vector3(c.x, c.y, c.z), Vector3(0.0f), Vector3(1.0f));
+        } else {
+          Logger::warn("[NUMOS weather] Invalid night sky color value for " + key);
+        }
+        return true;
+      }
+      return false;
+    }
+
     bool readPresetFile(const fs::path& path, NumosWeather::Preset& p) {
       std::ifstream f(path, std::ios::binary);
       if (!f) {
@@ -380,7 +402,8 @@ namespace dxvk {
           }
           const bool precipitationKey = parsePrecipitationPreset(p.precipitation, key, value);
           if (parseWetnessPreset(p.wetness, key, value) || precipitationKey ||
-              parseVolumetricPreset(p.volumetric, key, value)) {
+              parseVolumetricPreset(p.volumetric, key, value) ||
+              parseNightSkyPreset(p.nightSky, key, value)) {
             continue;
           }
           if (key == "weather.bindings") {
@@ -630,7 +653,7 @@ namespace dxvk {
   NumosWeather::Preset::Preset(const Preset& o)
     : name(o.name), bindings(o.bindings), transitionSeconds(o.transitionSeconds), enabled(o.enabled),
       values(std::make_unique<numos::Settings>(*o.values)), set(o.set), relative(o.relative), wetness(o.wetness),
-      precipitation(o.precipitation), volumetric(o.volumetric), water(o.water), dirty(o.dirty),
+      precipitation(o.precipitation), volumetric(o.volumetric), water(o.water), nightSky(o.nightSky), dirty(o.dirty),
       numosBuiltIn(o.numosBuiltIn) { }
   NumosWeather::Preset& NumosWeather::Preset::operator=(const Preset& o) {
     if (this != &o) {
@@ -645,6 +668,7 @@ namespace dxvk {
       precipitation = o.precipitation;
       volumetric = o.volumetric;
       water = o.water;
+      nightSky = o.nightSky;
       dirty = o.dirty;
       numosBuiltIn = o.numosBuiltIn;
     }
@@ -670,6 +694,8 @@ namespace dxvk {
     PrecipitationState precipitationFrom, precipitationCurrent;
     VolumetricWeatherState volumetricFrom, volumetricCurrent;
     WaterWeatherState waterFrom, waterCurrent;
+    NumosNightSkyState nightSkyFrom, nightSkyCurrent;
+    NumosNightSkyState nightSkyTuneBaseline, nightSkyTuneStart;
     float elapsed = 0.0f;
     float duration = 0.0f;
     float lastGameBlendFactor = -1.0f;
@@ -892,6 +918,13 @@ namespace dxvk {
         text << "rtx.wetness." << kWetnessParameters[i].name << " = "
              << (p.wetness.relative[i] ? "x" : "") << *p.wetness.values[i] << "\n";
       }
+    }
+    if (p.nightSky.nightSkyColor.has_value()) {
+      const Vector3 c = *p.nightSky.nightSkyColor;
+      text << "rtx.numos.nightSkyColor = " << c.x << ", " << c.y << ", " << c.z << "\n";
+    }
+    if (p.nightSky.nightSkyBrightness.has_value()) {
+      text << "rtx.numos.nightSkyBrightness = " << *p.nightSky.nightSkyBrightness << "\n";
     }
     std::error_code ec;
     fs::create_directories(directory(), ec);
@@ -1134,6 +1167,8 @@ namespace dxvk {
     preset->water = m_state->waterCurrent;
     preset->precipitation.store(m_state->precipitationCurrent);
     preset->volumetric.store(m_state->volumetricCurrent);
+    const NumosNightSkyState nightSkyBase = NumosNightSkyState::fromOptions();
+    preset->nightSky.store(m_state->nightSkyCurrent, &nightSkyBase);
     preset->dirty = true;
     return *preset;
   }
@@ -1145,9 +1180,13 @@ namespace dxvk {
     State& s = *m_state;
     s.tuneBaseline = NumosSettings::resolved();
     s.tuneStart = s.current;
+    s.nightSkyTuneBaseline = NumosNightSkyState::fromOptions();
+    s.nightSkyTuneStart = s.hasCurrent ? s.nightSkyCurrent : s.nightSkyTuneBaseline;
     {
       RtxOptionLayerTarget target(RtxOptionEditTarget::User);
       NumosSettings::write(s.tuneStart);
+      NumosNightAppearance::nightSkyColorObject().setDeferred(s.nightSkyTuneStart.nightSkyColor);
+      NumosNightAppearance::nightSkyBrightnessObject().setDeferred(s.nightSkyTuneStart.nightSkyBrightness);
     }
     m_tuning = true;
     m_tuningPreset = presetName;
@@ -1184,11 +1223,14 @@ namespace dxvk {
       stored->water = s.waterCurrent;
       stored->precipitation.store(s.precipitationCurrent);
       stored->volumetric.store(s.volumetricCurrent);
+      stored->nightSky.store(NumosNightSkyState::fromOptions(), &s.nightSkyTuneStart);
       stored->dirty = true;
     }
     {
       RtxOptionLayerTarget target(RtxOptionEditTarget::User);
       NumosSettings::write(s.tuneBaseline);
+      NumosNightAppearance::nightSkyColorObject().setDeferred(s.nightSkyTuneBaseline.nightSkyColor);
+      NumosNightAppearance::nightSkyBrightnessObject().setDeferred(s.nightSkyTuneBaseline.nightSkyBrightness);
     }
     m_tuning = false;
     m_tuningPreset.clear();
@@ -1427,6 +1469,14 @@ namespace dxvk {
       }
       return args;
     };
+    const NumosNightSkyState nightSkyBase = NumosNightSkyState::fromOptions();
+    const auto nightSkyFor = [&](const Preset* selected) {
+      NumosNightSkyState state = nightSkyBase;
+      if (selected != nullptr) {
+        selected->nightSky.apply(state);
+      }
+      return state;
+    };
 
     const std::string legacyFile = legacyPresetFile();
     if (legacyFile != s.lastLegacyFile) {
@@ -1439,6 +1489,7 @@ namespace dxvk {
     // While tuning, the sliders are the look: no preset, no blend.
     if (m_tuning) {
       s.wetnessCurrent = wetnessBase;
+      s.nightSkyCurrent = nightSkyBase;
       if (!s.hasCurrent || !controlVolumetricFog()) { s.volumetricCurrent = volumetricBase; }
       // Keep ocean weather fixed while tuning the sky look.
       s.current = base;
@@ -1504,6 +1555,7 @@ namespace dxvk {
       s.waterCurrent = WaterWeatherState::blend(waterFor(outgoingPreset), waterFor(gamePreset), blendFactor);
       s.precipitationCurrent = PrecipitationPreset::blend(precipitationFor(outgoingPreset), precipitationFor(gamePreset), blendFactor);
       s.volumetricCurrent = VolumetricWeatherPreset::blend(volumetricFor(outgoingPreset), volumetricFor(gamePreset), blendFactor);
+      s.nightSkyCurrent = NumosNightSkyPreset::blend(nightSkyFor(outgoingPreset), nightSkyFor(gamePreset), blendFactor);
       s.hasCurrent = true;
       s.elapsed = s.duration = 0.0f;
       s.snap = false;
@@ -1520,12 +1572,14 @@ namespace dxvk {
     const WaterWeatherState waterGoal = waterFor(target);
     const auto precipitationGoal = precipitationFor(target);
     const auto volumetricGoal = volumetricFor(target);
+    const auto nightSkyGoal = nightSkyFor(target);
     const bool resetTransition = !s.hasCurrent || targetName != m_targetName || s.snap;
     if (resetTransition) {
       s.wetnessFrom = s.hasCurrent ? s.wetnessCurrent : wetnessGoal;
       s.waterFrom = s.hasCurrent ? s.waterCurrent : waterGoal;
       s.precipitationFrom = s.hasCurrent ? s.precipitationCurrent : precipitationGoal;
       s.volumetricFrom = s.hasCurrent ? s.volumetricCurrent : volumetricGoal;
+      s.nightSkyFrom = s.hasCurrent ? s.nightSkyCurrent : nightSkyGoal;
       s.from = s.hasCurrent ? s.current : goal;
       s.duration = !s.hasCurrent || s.snap ? 0.0f
                  : (target && target->transitionSeconds >= 0.0f ? target->transitionSeconds : transitionSeconds());
@@ -1542,6 +1596,7 @@ namespace dxvk {
     s.waterCurrent = WaterWeatherState::blend(s.waterFrom, waterGoal, smoothstep01(t));
     s.precipitationCurrent = PrecipitationPreset::blend(s.precipitationFrom, precipitationGoal, smoothstep01(t));
     s.volumetricCurrent = VolumetricWeatherPreset::blend(s.volumetricFrom, volumetricGoal, smoothstep01(t));
+    s.nightSkyCurrent = NumosNightSkyPreset::blend(s.nightSkyFrom, nightSkyGoal, smoothstep01(t));
     if (t >= 1.0f) {
       s.current = goal;  // settled: live edits to the preset or the settings show at once
     } else {
@@ -1561,6 +1616,10 @@ namespace dxvk {
 
   WaterWeatherState NumosWeather::waterState() const {
     return m_state->hasCurrent ? m_state->waterCurrent : WaterWeatherState{};
+  }
+
+  NumosNightSkyState NumosWeather::nightSkyState() const {
+    return m_state->hasCurrent ? m_state->nightSkyCurrent : NumosNightSkyState::fromOptions();
   }
 
   void NumosWeather::fillWetnessArgs(WetnessArgs& args) const {

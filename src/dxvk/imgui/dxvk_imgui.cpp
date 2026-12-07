@@ -3525,7 +3525,7 @@ namespace dxvk {
           RemixGui::RtxOptionUxWrapper wrapper(&syncWithStreetLamps);
           const bool changed = RemixGui::Checkbox("Randomize Lighting", &randomizeWindows);
           if (ImGui::IsItemHovered()) {
-            RemixGui::SetTooltipUnformatted("Randomize regular windows and UV grid tiles by game time. When disabled, they switch together at the night hours. Weather only affects street lamps.");
+            RemixGui::SetTooltipUnformatted("Randomize regular windows and UV grid tiles by game time. When disabled, they switch together at the night hours. Street lamps also follow only the configured night hours.");
           }
           if (changed) {
             RemixGui::CheckRtxOptionPopups(&syncWithStreetLamps);

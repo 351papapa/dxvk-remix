@@ -44,6 +44,8 @@
 #include <rtx_shaders/composite_alpha_blend.h>
 #include <cmath>
 #include "rtx_texture_manager.h"
+#include "rtx_numos_night.h"
+#include "rtx_numos_weather.h"
 
 namespace dxvk {
 
@@ -600,6 +602,14 @@ namespace dxvk {
     compositeArgs.domeLightArgs = domeLightArgs;
     compositeArgs.domeLightArgs.radiance = compositeArgs.domeLightArgs.radiance * PreExposure::get();
     compositeArgs.skyBrightness = RtxOptions::skyBrightness() * PreExposure::get();
+    compositeArgs.nightSkyBackground = Vector3(0.0f);
+    compositeArgs.padNightSky = 0.0f;
+    if (fullNumosSky) {
+      const auto nightSky = ctx->getCommonObjects()->metaNumosWeather().nightSkyState();
+      if (nightSky.nightSkyBrightness > 0.0f) {
+        compositeArgs.nightSkyBackground = nightSky.nightSkyColor * (nightSky.nightSkyBrightness * PreExposure::get());
+      }
+    }
     const bool sparseRenderingEnabled = rtOutput.m_raytraceArgs.sparseRenderingArgs.mode != SparseRenderingMode::Off;
 
     Rc<DxvkBuffer> cb = getCompositeConstantsBuffer();

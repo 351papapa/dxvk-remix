@@ -592,8 +592,11 @@ namespace dxvk {
 
       ImGui::SameLine();
       if (entry.external) {
+        auto& enabledStatesOpt = RtxExternalEffects::effectEnabledStatesObject();
+        RemixGui::RtxOptionUxWrapper wrapper(&enabledStatesOpt);
         bool enabled = externalInfo.enabled;
         if (RemixGui::CheckboxNoLabel("##enabled", &enabled)) {
+          RemixGui::CheckRtxOptionPopups(&enabledStatesOpt);
           externalEffects.setEffectEnabled(entry.externalId, enabled);
         }
         if (!externalInfo.ready && ImGui::IsItemHovered()) {

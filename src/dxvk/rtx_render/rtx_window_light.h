@@ -175,7 +175,7 @@ private:
       m_wasWrappedNight = wrappedNight;
       m_wasAfterMidnight = afterMidnight;
 
-      args.streetLampOn = night || m_badWeather;
+      args.streetLampOn = night;
       if (synchronizeWindows) {
         args.litRatio = night ? 1.0f : 0.0f;
       }

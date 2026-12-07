@@ -6,7 +6,7 @@ ConstantBuffer<RaytraceArgs> cb;
 
 struct VertexOutput {
   float4 screenPosition : SV_Position;
-  float viewZ : TEXCOORD0;
+  float3 viewPos : TEXCOORD0;
   float opacity : TEXCOORD1;
 };
 
@@ -20,7 +20,7 @@ VertexOutput main(float4 positionOpacity : POSITION) {
 
   VertexOutput output;
   output.screenPosition = clipPosition;
-  output.viewZ = viewPosition.z;
+  output.viewPos = viewPosition.xyz;
   output.opacity = positionOpacity.w;
   return output;
 }

@@ -310,12 +310,14 @@ namespace dxvk {
     RTX_OPTION_ARGS("rtx.postfx.external", std::string, effectEnabledStates, std::string(""),
                     "The enabled state of external effects, as ';'-separated 'effectId=1' or 'effectId=0' entries. "
                     "The dev menu writes it. A change, for example from a config file or the Remix API, applies at runtime.",
+                    args.flags = RtxOptionFlags::UserSetting,
                     args.onChangeCallback = &effectEnabledStatesOnChange);
     static void effectParameterValuesOnChange(DxvkDevice* device);
     RTX_OPTION_ARGS("rtx.postfx.external", std::string, effectParameterValues, std::string(""),
                     "The parameter values of external effects, as ';'-separated 'effectId/parameterId=value' entries, with "
                     "space-separated values for vector parameters. The dev menu writes it. A change, for example from a "
                     "config file or the Remix API, applies at runtime. Values are clamped to the parameter's bounds.",
+                    args.flags = RtxOptionFlags::UserSetting,
                     args.onChangeCallback = &effectParameterValuesOnChange);
   };
 

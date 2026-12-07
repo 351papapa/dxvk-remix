@@ -128,6 +128,12 @@ namespace dxvk {
       std::swap(m_renderTargetView, Other->m_renderTargetView);
     }
 
+    inline void ClearViews() {
+      m_sampleView       = {};
+      m_renderTargetView = {};
+      m_depthStencilView = nullptr;
+    }
+
     // NV-DXVK start
     // The method is here because the external D3D9 API must NOT be used
     // on internal objects since there's a risk of messing up public refcount,

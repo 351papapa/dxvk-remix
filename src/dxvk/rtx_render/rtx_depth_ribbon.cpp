@@ -15,6 +15,7 @@
 #include "../dxvk_scoped_annotation.h"
 #include "rtx_context.h"
 #include "rtx_depth_ribbon.h"
+#include "rtx_numos.h"
 #include "rtx_scene_manager.h"
 #include "rtx_shader_manager.h"
 #include "rtx/pass/common_binding_indices.h"
@@ -83,6 +84,8 @@ namespace dxvk {
 
       BEGIN_PARAMETER()
         TEXTURE2D(DEPTH_RIBBON_LINEAR_VIEW_Z)
+        TEXTURE2D(DEPTH_RIBBON_CLOUD_RENDER)
+        TEXTURE2D(DEPTH_RIBBON_CLOUD_DEPTH)
       END_PARAMETER()
 
       INTERFACE_INPUT_SLOTS(2);
@@ -218,6 +221,9 @@ namespace dxvk {
     ctx.bindIndexBuffer(DxvkBufferSlice(m_indexBuffer), VK_INDEX_TYPE_UINT32);
     ctx.bindResourceBuffer(BINDING_CONSTANTS, DxvkBufferSlice(ctx.getResourceManager().getConstantsBuffer()));
     ctx.bindResourceView(DEPTH_RIBBON_LINEAR_VIEW_Z, output.m_primaryLinearViewZ.view, nullptr);
+    float invWorldUnitsPerKm = 0.0f;
+    const bool cloudsValid = ctx.getCommonObjects()->metaNumos().bindDepthRibbonCloudViews(
+      ctx, DEPTH_RIBBON_CLOUD_RENDER, DEPTH_RIBBON_CLOUD_DEPTH, invWorldUnitsPerKm);
 
     ctx.bindShader(VK_SHADER_STAGE_VERTEX_BIT, DepthRibbonVertexShader::getShader());
     ctx.bindShader(VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, nullptr);
@@ -227,8 +233,14 @@ namespace dxvk {
 
     float jitter[2];
     ctx.getSceneManager().getCamera().getJittering(jitter);
-    const DepthRibbonArgs args = { { 1.0f / float(extent.width), 1.0f / float(extent.height) },
-      { jitter[0], jitter[1] }, output.m_raytraceArgs.primaryDirectMissLinearViewZ };
+    const DepthRibbonArgs args = {
+      { 1.0f / float(extent.width), 1.0f / float(extent.height) },
+      { jitter[0], jitter[1] },
+      output.m_raytraceArgs.primaryDirectMissLinearViewZ,
+      invWorldUnitsPerKm,
+      cloudsValid ? 1u : 0u,
+      0u
+    };
     ctx.setPushConstantBank(DxvkPushConstantBank::RTX);
     ctx.pushConstants(0, sizeof(args), &args);
     ctx.drawIndexed(static_cast<uint32_t>(m_indices.size()), 1, 0, 0, 0);

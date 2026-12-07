@@ -28,6 +28,7 @@
 #include <algorithm>
 
 namespace dxvk {
+  void publishVcNativePoolCapability();
 
 // NV-DXVK start: external API
   D3D9InterfaceEx::D3D9InterfaceEx(bool bExtended, bool WithExternalSwapchain, bool WithDrawCallConversion, bool WithRemixAPI)
@@ -39,6 +40,7 @@ namespace dxvk {
     , m_withExternalSwapchain { WithExternalSwapchain }
     , m_withDrawCallConversion { WithDrawCallConversion }
     , m_withRemixAPI { WithRemixAPI } {
+    publishVcNativePoolCapability();
 // NV-DXVK end
     // D3D9 doesn't enumerate adapters like physical adapters...
     // only as connected displays.

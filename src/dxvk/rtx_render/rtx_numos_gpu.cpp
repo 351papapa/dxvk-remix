@@ -564,6 +564,25 @@ namespace dxvk {
     }
     if (!m_hazeWords[pass].empty()) {
       words = std::move(m_hazeWords[pass]);
+    } else {
+      const numos::PassId id = numos::PassId(pass);
+      const bool isCloudHorizonPass =
+        id == numos::PassId::cloud_render ||
+        id == numos::PassId::cloud_render_fast ||
+        id == numos::PassId::cloud_render_march ||
+        id == numos::PassId::cloud_render_march_fast ||
+        id == numos::PassId::cloud_render_march_full ||
+        id == numos::PassId::cloud_render_march_full_fast ||
+        id == numos::PassId::cloud_render_fallback ||
+        id == numos::PassId::cloud_render_fallback_fast ||
+        id == numos::PassId::cloud_secondary_lut;
+      if (isCloudHorizonPass) {
+        auto cloudWords = loadSidecarSpirv(info, m_spirvDirectory, ".cloud.spv", 1);
+        if (!cloudWords.empty()) {
+          words = std::move(cloudWords);
+          Logger::info(str::format("NUMOS: cloud horizon fix ready for ", info.name));
+        }
+      }
     }
     std::vector<DxvkResourceSlot> slots;
     slots.reserve(info.bindingCount);

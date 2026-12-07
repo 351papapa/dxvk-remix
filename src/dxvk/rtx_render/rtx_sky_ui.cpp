@@ -78,6 +78,8 @@ namespace dxvk {
     } else {
       RemixGui::Checkbox("Numos clouds and haze", &NumosRasterizedSky::cloudsInRasterizedSkyObject());
       RemixGui::SetTooltipToLastWidgetOnHover("Adds Numos clouds and distance haze from the active weather to the original game sky.");
+      RemixGui::Checkbox("Sunrise / sunset color gradient", &NumosRasterizedSky::rasterizedSkySunsetGradientObject());
+      RemixGui::SetTooltipToLastWidgetOnHover("Applies the extra sunrise and sunset horizon color gradient over the original game sky, reflections, clouds, and haze.");
     }
     if (ImGui::BeginTabBar("SkyPages", ImGuiTabBarFlags_FittingPolicyScroll)) {
       if (skyProvider) {

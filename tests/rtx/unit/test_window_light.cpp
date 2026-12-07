@@ -23,7 +23,7 @@ namespace dxvk {
     clock.update(args, {12.0f, 6u, false}, 1.0f, 19.0f, 5.0f, 42u);
     require(args.litRatio == 0 && !args.streetLampOn, "Daytime emission remained on");
     clock.update(args, {std::nullopt, std::nullopt, true}, 1.0f, 19.0f, 5.0f, 42u);
-    require(args.litRatio == 0 && args.streetLampOn, "Bad weather did not independently enable lamps");
+    require(args.litRatio == 0 && !args.streetLampOn, "Bad weather should not enable daytime lamps");
     clock.update(args, {19.0f, 6u, false}, 1.0f, 19.0f, 5.0f, 42u);
     require(args.nightSeed != seed && args.litRatio == 1, "New night reused previous pattern");
     clock.update(args, {std::numeric_limits<float>::quiet_NaN(), {}, {}}, .4f, 5.0f, 5.0f, 0);
@@ -39,8 +39,8 @@ namespace dxvk {
       const uint32_t daytimeSeed = args.nightSeed;
       require(args.litRatio == 0 && !args.streetLampOn, "Clear daytime lighting is incorrect");
       clock.update(args, {{}, {}, true}, .3f, 19.0f, 5.0f, 42u, synchronize);
-      require(args.litRatio == 0 && args.streetLampOn && args.nightSeed == daytimeSeed,
-              "Rain did not turn on only the street lamps during the day");
+      require(args.litRatio == 0 && !args.streetLampOn && args.nightSeed == daytimeSeed,
+              "Rain should not turn on street lamps during the day");
 
       clock.update(args, {23.0f, 5u, true}, .3f, 19.0f, 5.0f, 42u, synchronize);
       const float nightRatio = synchronize ? 1.0f : .18f;
@@ -54,7 +54,7 @@ namespace dxvk {
     clock.update(args, {4.99f, 6u, true}, .3f, 19.0f, 5.0f, 42u, true);
     require(args.litRatio == 1 && args.streetLampOn, "Synchronized windows faded before dawn");
     clock.update(args, {5.0f, 6u, true}, .3f, 19.0f, 5.0f, 42u, true);
-    require(args.litRatio == 0 && args.streetLampOn, "Synchronized windows stayed lit at dawn in rain");
+    require(args.litRatio == 0 && !args.streetLampOn, "Street lamps stayed lit at dawn in rain");
     clock.update(args, {{}, {}, false}, .3f, 19.0f, 5.0f, 42u, true);
     require(args.litRatio == 0 && !args.streetLampOn, "Lamps stayed on after daytime weather cleared");
   }

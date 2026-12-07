@@ -95,6 +95,7 @@
 
 #include "rtx_matrix_helpers.h"
 #include "rtx_fork_fsr_framegen.h"
+#include "rtx_numos_rasterized_sky.h"
 #include "rtx_numos_settings.h"
 #include "../util/util_fastops.h"
 
@@ -2179,7 +2180,7 @@ namespace dxvk {
 
     constants.skyMode = static_cast<uint32_t>(RtxOptions::skyMode());
     vc_skybox_sunset::Band sunsetBand;
-    if (RtxOptions::skyMode() == SkyMode::SkyboxRasterization) {
+    if (RtxOptions::skyMode() == SkyMode::SkyboxRasterization && NumosRasterizedSky::rasterizedSkySunsetGradient()) {
       std::string wire;
       if (fork_game_state::GameStateStore::get().tryGet(vc_skybox_sunset::kGameValue, wire))
         sunsetBand = vc_skybox_sunset::decode(wire);

@@ -151,6 +151,10 @@ struct CompositeArgs {
   // Direction and disk cosine, then Sunny and ExtraSunny weights, disk feather cosine and dawn flag.
   vec4 sunHazeDirectionAndDisk;
   vec4 sunHazeWeatherAndPhase;
+
+  // Added coloured night sky background in Remix pre-exposed radiance units (0 = disabled).
+  vec3 nightSkyBackground;
+  float padNightSky;
 };
 
 #ifdef __cplusplus
@@ -159,5 +163,6 @@ static_assert(offsetof(CompositeArgs, cameraWaterSurfaceHeight) == offsetof(Comp
 static_assert(offsetof(CompositeArgs, denoiserToFrame) == offsetof(CompositeArgs, stochasticAlphaBlendAverageSearchMatches) + 12);
 static_assert(offsetof(CompositeArgs, sunHazeDirectionAndDisk) == offsetof(CompositeArgs, stochasticAlphaBlendAverageSearchMatches) + 16);
 static_assert(offsetof(CompositeArgs, sunHazeWeatherAndPhase) == offsetof(CompositeArgs, sunHazeDirectionAndDisk) + 16);
-static_assert(sizeof(CompositeArgs) == offsetof(CompositeArgs, sunHazeWeatherAndPhase) + 16);
+static_assert(offsetof(CompositeArgs, nightSkyBackground) == offsetof(CompositeArgs, sunHazeWeatherAndPhase) + 16);
+static_assert(sizeof(CompositeArgs) == offsetof(CompositeArgs, nightSkyBackground) + 16);
 #endif

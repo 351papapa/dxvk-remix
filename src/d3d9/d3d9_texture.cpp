@@ -1,8 +1,67 @@
 #include "d3d9_texture.h"
 
 #include "d3d9_util.h"
+#include "../util/util_env.h"
+
+#include <atomic>
+#include <cstring>
+#include <cwchar>
 
 namespace dxvk {
+  namespace env { DWORD getParentPID(); }
+
+  // GTA Vice City native texture pool ownership protocol.
+  // VC's RenderWare D3D texture pool hands an existing managed D3D texture object to a new
+  // raster and then rewrites its pixels. Remix keeps the image hash of the previous owner, so
+  // without ViceMips (which disables those pools) reused objects keep stale hashes and pick up
+  // the wrong replacement material. RemixCoreVC hooks the pool's reuse return and sends a
+  // marker rect through AddDirtyRect; the old identity is then cleared before the new owner's
+  // pixels are written. The capability is published as a named event so an older Core never
+  // sends the marker to a Runtime that does not understand it, and vice versa.
+  namespace {
+    struct VcNativePoolCapability {
+      HANDLE ready = nullptr;
+
+      VcNativePoolCapability() {
+        if (_stricmp(env::getExeName().c_str(), "gta-vc.exe") != 0)
+          return;
+
+        const bool bridge = env::isRemixBridgeActive();
+        const DWORD pid = bridge ? env::getParentPID() : GetCurrentProcessId();
+        if (!pid)
+          return;
+        const HANDLE process = bridge ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : GetCurrentProcess();
+        if (!process)
+          return;
+        FILETIME creation{}, exit{}, kernel{}, user{};
+        const bool identified = GetProcessTimes(process, &creation, &exit, &kernel, &user) != FALSE;
+        if (bridge)
+          CloseHandle(process);
+        if (!identified)
+          return;
+
+        wchar_t name[96]{};
+        if (std::swprintf(name, 96, L"Local\\RemixVCTexturePoolV1_%lu_%08lx%08lx",
+              pid, creation.dwHighDateTime, creation.dwLowDateTime) >= 0)
+          ready = CreateEventW(nullptr, TRUE, TRUE, name);
+      }
+
+      ~VcNativePoolCapability() {
+        if (ready)
+          CloseHandle(ready);
+      }
+    };
+
+    bool vcNativePoolAvailable() {
+      static const VcNativePoolCapability capability;
+      return capability.ready != nullptr;
+    }
+  }
+
+  void publishVcNativePoolCapability() {
+    if (vcNativePoolAvailable())
+      Logger::info("VC native texture pool ownership protocol available");
+  }
 
   // Direct3DTexture9
 
@@ -87,6 +146,41 @@ namespace dxvk {
 
 
   HRESULT STDMETHODCALLTYPE D3D9Texture2D::AddDirtyRect(CONST RECT* pDirtyRect) {
+    // VC native pool ownership marker. An empty, out-of-bounds rect cannot be a real dirty
+    // region. RemixCoreVC sends it only when the game pool assigns an existing D3D object to
+    // another raster, before that raster's mip-0 write.
+    if (pDirtyRect && pDirtyRect->left == -548430928 && pDirtyRect->right == -548430928
+        && pDirtyRect->top == -271247816 && pDirtyRect->bottom == -271247816) {
+      if (vcNativePoolAvailable()) {
+        auto lock = m_parent->LockDevice();
+        if (m_texture.IsManaged() && !m_texture.IsRenderTarget()) {
+          const auto image = m_texture.GetImage();
+          const XXH64_hash_t oldHash = image != nullptr ? image->getHash() : kEmptyHash;
+          const bool detached = m_texture.ResetForPoolReuse(m_lod);
+          if (detached) {
+            const uint32_t subresources = m_texture.CountSubresources();
+            for (uint32_t i = 0; i < subresources; i++) {
+              GetSubresource(i)->ClearViews();
+            }
+            if (this->GetPrivateRefCount() > 0) {
+              this->m_parent->MarkTextureBindingDirty(this);
+            }
+          } else if (oldHash != kEmptyHash) {
+            m_texture.ClearHash();
+          }
+
+          if (oldHash != kEmptyHash) {
+            static std::atomic_uint witnesses{0};
+            if (witnesses.fetch_add(1, std::memory_order_relaxed) < 16)
+              Logger::info(str::format(
+                detached ? "VC native texture pool reset (detach): " : "VC native texture pool reset (clear): ",
+                oldHash, " (", m_texture.Desc()->Width, "x", m_texture.Desc()->Height, ")"));
+          }
+        }
+        return D3D_OK;
+      }
+    }
+
     if (pDirtyRect) {
       D3DBOX box = { UINT(pDirtyRect->left), UINT(pDirtyRect->top), UINT(pDirtyRect->right), UINT(pDirtyRect->bottom), 0, 1 };
       m_texture.AddDirtyBox(&box, 0);

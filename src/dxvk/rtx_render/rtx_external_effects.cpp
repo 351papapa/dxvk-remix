@@ -2681,6 +2681,7 @@ namespace dxvk {
     }
 
     if (changed) {
+      RemixGui::CheckRtxOptionPopups(&effectParameterValuesObject());
       persistParameterValues();
     }
   }

@@ -24,6 +24,7 @@
 #include "rtx_numos.h"
 #include "rtx_numos_gpu.h"
 #include "rtx_numos_haze_lights.h"
+#include "rtx_numos_night.h"
 #include "rtx_numos_settings.h"
 #include "rtx_numos_weather.h"
 #include "rtx_precipitation.h"
@@ -696,6 +697,32 @@ namespace dxvk {
         setting("starScintillation", "Twinkle", 0.01f, 0.0f, 4.0f, "%.2f");
         ImGui::TreePop();
       }
+      {
+        const NumosNightSkyState shownNightSky = ctx->getCommonObjects()->metaNumosWeather().nightSkyState();
+        const bool colorOverridden = g_weatherPreset != nullptr && g_weatherPreset->nightSky.nightSkyColor.has_value();
+        const bool brightOverridden = g_weatherPreset != nullptr && g_weatherPreset->nightSky.nightSkyBrightness.has_value();
+        if (colorOverridden) {
+          ImGui::BeginDisabled(true);
+          float c[3] = { shownNightSky.nightSkyColor.x, shownNightSky.nightSkyColor.y, shownNightSky.nightSkyColor.z };
+          ImGui::ColorEdit3("Night Sky Color###rtx.numos.nightSkyColor", c, ImGuiColorEditFlags_Float);
+          ImGui::EndDisabled();
+          RemixGui::SetTooltipToLastWidgetOnHover("Linear RGB colour of the added night sky background.");
+          weatherTag();
+        } else {
+          RemixGui::ColorEdit3("Night Sky Color###rtx.numos.nightSkyColor", &NumosNightAppearance::nightSkyColorObject(), ImGuiColorEditFlags_Float);
+        }
+        if (brightOverridden) {
+          ImGui::BeginDisabled(true);
+          float b = shownNightSky.nightSkyBrightness;
+          ImGui::DragFloat("Night Sky Brightness###rtx.numos.nightSkyBrightness", &b, 0.0005f, 0.0f, 0.05f, "%.4f", kClamp);
+          ImGui::EndDisabled();
+          RemixGui::SetTooltipToLastWidgetOnHover("Strength of the coloured night sky background. Fades in as the Sun descends below the horizon.");
+          weatherTag();
+        } else {
+          RemixGui::DragFloat("Night Sky Brightness###rtx.numos.nightSkyBrightness", &NumosNightAppearance::nightSkyBrightnessObject(),
+                              0.0005f, 0.0f, 0.05f, "%.4f", kClamp);
+        }
+      }
       if (ImGui::TreeNode("Moon")) {
         setting("realMoonEnabled", "Earth's Moon");
         setting("realMoonAngularDiameter", "Moon Size", 0.01f, 0.05f, 20.0f, "%.3f deg");
@@ -987,6 +1014,30 @@ namespace dxvk {
                 "Brightens or dims only the moon you see in the sky, not its light, so a blown-out moon can be tamed "
                 "without darkening the night.",
                 0.05f, -8.0f, 8.0f, "%+.1f");
+    {
+      const NumosNightSkyState shownNightSky = ctx->getCommonObjects()->metaNumosWeather().nightSkyState();
+      const bool colorOverridden = g_weatherPreset != nullptr && g_weatherPreset->nightSky.nightSkyColor.has_value();
+      const bool brightOverridden = g_weatherPreset != nullptr && g_weatherPreset->nightSky.nightSkyBrightness.has_value();
+      if (colorOverridden) {
+        ImGui::BeginDisabled(true);
+        float c[3] = { shownNightSky.nightSkyColor.x, shownNightSky.nightSkyColor.y, shownNightSky.nightSkyColor.z };
+        ImGui::ColorEdit3("Night Sky Color###rtx.numos.nightSkyColor.user", c, ImGuiColorEditFlags_Float);
+        ImGui::EndDisabled();
+        weatherTag();
+      } else {
+        RemixGui::ColorEdit3("Night Sky Color###rtx.numos.nightSkyColor.user", &NumosNightAppearance::nightSkyColorObject(), ImGuiColorEditFlags_Float);
+      }
+      if (brightOverridden) {
+        ImGui::BeginDisabled(true);
+        float b = shownNightSky.nightSkyBrightness;
+        ImGui::DragFloat("Night Sky Brightness###rtx.numos.nightSkyBrightness.user", &b, 0.0005f, 0.0f, 0.05f, "%.4f", kClamp);
+        ImGui::EndDisabled();
+        weatherTag();
+      } else {
+        RemixGui::DragFloat("Night Sky Brightness###rtx.numos.nightSkyBrightness.user", &NumosNightAppearance::nightSkyBrightnessObject(),
+                            0.0005f, 0.0f, 0.05f, "%.4f", kClamp);
+      }
+    }
   }
 
   void showNumosUserClouds(DxvkContext* ctx) {
@@ -1243,6 +1294,12 @@ namespace dxvk {
           { "fogBaseHeightMeters", "Base height", RowKind::Number, 1.0f, -10000.0f, 10000.0f, "%.0f m", 0, 0, true },
           { "fogHeightFalloffMeters", "Height falloff", RowKind::Number, 1.0f, 1.0f, 10000.0f, "%.0f m", 0, 0 },
           { "fogAlbedo", "Albedo", RowKind::Number, 0.01f, 0.0f, 1.0f, "%.2f", 0, 0 },
+        } },
+        { "Night", {
+          { "starGainStops", "Star brightness", RowKind::Number, 0.05f, -16.0f, 16.0f, "%+.2f stops", 0, 0 },
+          { "nightGainStops", "Night gain", RowKind::Number, 0.05f, 0.0f, 16.0f, "%.2f stops", 0, 0 },
+          { "moonlightGainStops", "Moonlight gain", RowKind::Number, 0.05f, -16.0f, 16.0f, "%+.2f stops", 0, 0 },
+          { "moonDiscGainStops", "Moon disc gain", RowKind::Number, 0.05f, -16.0f, 16.0f, "%+.2f stops", 0, 0 },
         } },
       };
       return sections;
@@ -2091,6 +2148,57 @@ namespace dxvk {
           }
           ImGui::PopID();
         }
+      }
+      if (ImGui::CollapsingHeader("Night sky")) {
+        const NumosNightSkyState defaults = NumosNightSkyState::fromOptions();
+        ImGui::TextWrapped("Override star brightness and the added night sky background colour per weather preset. Unset fields inherit the Night tab settings.");
+        ImGui::PushID("NightSkyWeather");
+        if (const numos::SettingInfo* starInfo = numos::findSetting("rtx.atmosphere.starGainStops")) {
+          const size_t starIdx = settingIndex(*starInfo);
+          bool starEnabled = p.set[starIdx];
+          if (ImGui::Checkbox("Star brightness", &starEnabled)) {
+            if (starEnabled) {
+              weather.addKey(p, starIdx);
+            } else {
+              weather.removeKey(p, starIdx);
+            }
+          }
+          if (starEnabled) {
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(140.0f);
+            float v = p.relative[starIdx]
+              ? presetField<float>(*p.values, *starInfo) * presetField<float>(weather.lastBase(), *starInfo)
+              : presetField<float>(*p.values, *starInfo);
+            if (ImGui::DragFloat("##starGainStops", &v, 0.05f, -16.0f, 16.0f, "%+.2f stops", kClamp)) {
+              presetField<float>(*p.values, *starInfo) = v;
+              p.relative[starIdx] = false;
+              p.dirty = true;
+            }
+          }
+        }
+        bool colorEnabled = p.nightSky.nightSkyColor.has_value();
+        if (ImGui::Checkbox("Night sky color", &colorEnabled)) {
+          p.nightSky.nightSkyColor = colorEnabled ? std::optional<Vector3>(defaults.nightSkyColor) : std::nullopt;
+          p.dirty = true;
+        }
+        if (colorEnabled) {
+          if (ImGui::ColorEdit3("##nightSkyColor", p.nightSky.nightSkyColor->data, ImGuiColorEditFlags_Float)) {
+            p.dirty = true;
+          }
+        }
+        bool brightEnabled = p.nightSky.nightSkyBrightness.has_value();
+        if (ImGui::Checkbox("Night sky brightness", &brightEnabled)) {
+          p.nightSky.nightSkyBrightness = brightEnabled ? std::optional<float>(defaults.nightSkyBrightness) : std::nullopt;
+          p.dirty = true;
+        }
+        if (brightEnabled) {
+          ImGui::SameLine();
+          ImGui::SetNextItemWidth(140.0f);
+          if (ImGui::DragFloat("##nightSkyBrightness", &*p.nightSky.nightSkyBrightness, 0.0005f, 0.0f, 0.05f, "%.4f", kClamp)) {
+            p.dirty = true;
+          }
+        }
+        ImGui::PopID();
       }
 
       presetSettings(weather, p, window, labelWidth);

@@ -716,4 +716,81 @@ namespace dxvk {
     }
   }
 
+  bool D3D9CommonTexture::ResetForPoolReuse(UINT Lod) {
+    if (m_type != D3DRTYPE_TEXTURE
+     || !IsManaged()
+     || IsRenderTarget()
+     || IsDepthStencil()
+     || IsNull()
+     || m_mapMode != D3D9_COMMON_TEXTURE_MAP_MODE_BACKED
+     || m_image == nullptr
+     || IsAnySubresourceLocked()) {
+      return false;
+    }
+
+    const uint32_t subresources = CountSubresources();
+    bool hasBackingBuffers = false;
+    for (uint32_t i = 0; i < subresources; i++) {
+      if (m_buffers[i] != nullptr) {
+        hasBackingBuffers = true;
+        break;
+      }
+    }
+
+    const XXH64_hash_t oldHash = m_image->getHash();
+    const XXH64_hash_t oldDescriptorHash = m_image->getDescriptorHash();
+    if (oldHash == kEmptyHash && oldDescriptorHash == kEmptyHash && !hasBackingBuffers) {
+      return true;
+    }
+
+    // Allocate the replacement image first so existing state remains intact on failure.
+    // Leaving the previous DxvkImage and its hash immutable ensures retained Remix assets,
+    // texture-table lookups, ImGUI thumbnails, and in-flight CS work never observe their
+    // VkImageView pixels or identity hash mutating underneath them when VC reuses a pool slot.
+    Rc<DxvkImage> newImage;
+    try {
+      newImage = CreatePrimaryImage(m_type, false, nullptr);
+    } catch (const DxvkError&) {
+      return false;
+    }
+
+    if (oldHash != kEmptyHash) {
+      ImGUI::ReleaseTexture(oldHash);
+    }
+    if (oldDescriptorHash != kEmptyHash) {
+      ImGUI::ReleaseTexture(oldDescriptorHash);
+    }
+
+    m_device->MarkTextureMipsUnDirty(this);
+    m_device->MarkTextureUploaded(this);
+
+    m_image        = std::move(newImage);
+    m_resolveImage = nullptr;
+
+    for (uint32_t i = 0; i < subresources; i++) {
+      m_buffers[i]      = nullptr;
+      m_mappedSlices[i] = {};
+      m_seqs[i]         = 0;
+    }
+
+    m_readOnly.clearAll();
+    m_wasWrittenByGPU.clearAll();
+    m_needsUpload.clearAll();
+    m_uploadUsingStaging.clearAll();
+    m_needsMipGen       = false;
+    m_hazardous         = false;
+    m_systemmemModified = false;
+
+    for (uint32_t i = 0; i < m_dirtyBoxes.size(); i++) {
+      AddDirtyBox(nullptr, i);
+    }
+    for (uint32_t i = 0; i < subresources; i++) {
+      SetNeedsUpload(i, true);
+    }
+
+    CreateSampleView(Lod);
+    remixResourceId = translator::nextStamp();
+    return true;
+  }
+
 }

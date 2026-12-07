@@ -966,6 +966,22 @@ void applySkyDisks(bool primaryMiss, bool performedPSR, vec3 directionWorld, vec
   {
     return;
   }
+  if (!cb.skyCameraInMedium && any(cb.nightSkyBackground > vec3(0.0f)))
+  {
+    const float nightFade = smoothstep(0.0871557f, 0.207912f, -skyArgs.sunDirection.y);
+    if (nightFade > 0.0f)
+    {
+      const vec3 viewDirYUp = normalize(worldToAtmosphereYUp(directionWorld, skyArgs.isZUp != 0u, skyArgs.flipUpAxis != 0u));
+      vec3 viewTransmittance;
+      if (skyAboveHorizon(viewDirYUp, skyArgs, viewTransmittance))
+      {
+        float aboveMoon;
+        const vec3 disks = evalSkyDisksYUp(viewDirYUp, skyArgs, viewTransmittance, aboveMoon);
+        radianceOutput += (disks / cb.skyRadianceScale + cb.nightSkyBackground * (nightFade * aboveMoon) * viewTransmittance) * radianceThroughput;
+      }
+      return;
+    }
+  }
   radianceOutput += numosSkyDisks(directionWorld, skyArgs, skyArgs.isZUp != 0u) * radianceThroughput / cb.skyRadianceScale;
 #endif
 }
@@ -1040,7 +1056,7 @@ void applyCloudComposite(
   if (performedPSR && psrSurfaceDistance > 0.0f) {
     const vec2 depthKm = SkyCloudDepth.Load(int3(pixelCoordinate, 0)).xy;
     const float entryKm = depthKm.x;
-    const float meanKm = depthKm.y;
+    const float meanKm = depthKm.y > 0.0f ? depthKm.y : entryKm;
     const vec4 cloudSample = SkyCloudRender.Load(int3(pixelCoordinate, 0));
     const vec4 cloud = vec4(cloudSample.rgb, 1.0f - cloudSample.a);
     const float visibility = numosCloudDepthVisibility(

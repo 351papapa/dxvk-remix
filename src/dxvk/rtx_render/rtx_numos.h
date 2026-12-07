@@ -82,6 +82,10 @@ namespace dxvk {
     // The composite's NUMOS inputs (composite_binding_indices.h) and its CompositeArgs sky fields.
     void bindCompositeResources(RtxContext& ctx, uint32_t& skyProviderActive, float& skyWorldUnitsPerKm,
                                 float& skyRadianceScale, uint32_t& skyHostSkyOverride, uint32_t& skyCloudsValid);
+    // Binds this frame's cloud render and depth textures for post-composite overlays (e.g. DepthRibbon).
+    // Returns true when cloud occlusion data is valid; binds null fallback views otherwise.
+    bool bindDepthRibbonCloudViews(RtxContext& ctx, uint32_t cloudRenderSlot, uint32_t cloudDepthSlot,
+                                   float& invWorldUnitsPerKm) const;
 
     // Snapshot of the Game Moon 0 target drawn by the latest composite.
     void updateGameMoonAimTarget(bool gameSkyRasterized, bool numosSkyDisks, bool domeOverride);

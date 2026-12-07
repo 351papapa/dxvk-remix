@@ -1155,4 +1155,19 @@ namespace dxvk {
     ctx.bindResourceView(COMPOSITE_SKY_NIGHT_SKY_MOON_INPUT, view(o ? o->nightSkyMoon : 0), nullptr);
   }
 
+  bool RtxNumos::bindDepthRibbonCloudViews(RtxContext& ctx, uint32_t cloudRenderSlot, uint32_t cloudDepthSlot,
+                                           float& invWorldUnitsPerKm) const {
+    const numos::FrameOutputs* o = outputs();
+    NumosGpu& gpu = m_impl->gpu;
+    const Rc<DxvkImageView> cloudRender = o ? gpu.view(o->cloudRender) : Rc<DxvkImageView>();
+    const Rc<DxvkImageView> cloudDepth = o ? gpu.view(o->cloudDepth) : Rc<DxvkImageView>();
+    const bool valid = !m_hostSkyOverride && m_postDepthDone && o != nullptr &&
+                       o->args.cloudRenderRTEnable != 0u && o->args.worldUnitsPerKm > 0.0f &&
+                       cloudRender != nullptr && cloudDepth != nullptr;
+    ctx.bindResourceView(cloudRenderSlot, valid ? cloudRender : Rc<DxvkImageView>(), nullptr);
+    ctx.bindResourceView(cloudDepthSlot, valid ? cloudDepth : Rc<DxvkImageView>(), nullptr);
+    invWorldUnitsPerKm = valid ? (1.0f / o->args.worldUnitsPerKm) : 0.0f;
+    return valid;
+  }
+
 }
