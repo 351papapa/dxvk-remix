@@ -114,6 +114,8 @@ namespace fork_hooks {
         mgr.m_externalLights.erase(found);
       }
       mgr.m_externalActiveLightList.erase(handle);
+      mgr.m_externalLightReplacements.erase(handle);
+      mgr.m_externalLightAppliedGobo.erase(handle);
     };
     auto eraseDome = [&mgr](remixapi_LightHandle handle) {
       mgr.m_externalDomeLights.erase(handle);
@@ -136,6 +138,7 @@ namespace fork_hooks {
       case Type::AddAnalytic: {
         eraseDome(handle);
         auto& incoming = mgr.m_pendingExternalAnalyticLights[mutation.payload];
+        mgr.m_externalLightAppliedGobo.erase(handle);
         mgr.applyExternalLightGobo(handle, incoming);
         auto found = mgr.m_externalLights.find(handle);
         if (found != mgr.m_externalLights.end()) {
@@ -146,18 +149,22 @@ namespace fork_hooks {
           light.setBufferIdx(bufferIndex);
           light.setStableIdentity(stableIdentity);
           light.setFrameLastTouched(mgr.device()->getCurrentFrameId());
+          mgr.markExternalLightChanged(handle, &light);
         } else {
           setExternalLightEmplace(mgr, handle, incoming);
+          mgr.markExternalLightChanged(handle);
         }
         break;
       }
       case Type::AddDome:
         eraseAnalytic(handle);
+        mgr.m_externalLightReplacements.erase(handle);
         mgr.m_externalDomeLights.insert_or_assign(handle, mgr.m_pendingExternalDomeLights[mutation.payload]);
         break;
       case Type::Remove:
         eraseAnalytic(handle);
         eraseDome(handle);
+        mgr.forgetExternalLight(handle);
         mgr.m_persistentExternalLights.erase(handle);
         break;
       case Type::Activate:

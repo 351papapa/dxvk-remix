@@ -196,6 +196,12 @@ struct ExternalDrawState {
   uint64_t retainedHandle = 0;
   bool forceFullUpdate = false;
 
+  // The texture stage state that the current submesh's material set for its vertex color use
+  // (remixapi_MaterialInfoMappingEXT). The next submesh resets it before its own material applies.
+  bool colorStageFromMaterial = false;
+  bool alphaStageFromMaterial = false;
+  bool bakedLightingBeforeMaterial = true;
+
   // Draw-instance identity for ReplacementInstance lookup. Excludes per-frame camera matrices
   // (worldToView / viewToProjection / objectToView) filled in submitExternalDraw after hashing.
   XXH64_hash_t computeExternalDrawIdentityHash() const;
@@ -727,6 +733,9 @@ private:
   // Returns at once when the placements, the base transform and the cap are unchanged.
   void processPlacementLights(const SceneDraw& input, const ReplacementBucket& replacements, ReplacementInstance& replacementInstance);
   void processReplacementGraphs(Rc<DxvkContext> ctx, const SceneDraw* input, const ReplacementBucket* pReplacements, ReplacementInstance* replacementInstance);
+  // Keeps one graph instance per global graph (OmniGraph prims under /RootNode/logic of the loaded mods) while
+  // rtx.graph.enableGlobalGraphs is on, and removes the instances of graphs that are gone.
+  void syncGlobalGraphs(Rc<DxvkContext> ctx);
 
   // Preserve path: minimal work to keep replacement meshes, lights, and graphs alive (buffer cache, textures, light touch, bbox).
   // Returns `input` (the draw state to keep reading from).
@@ -770,6 +779,14 @@ private:
   std::atomic<bool> m_rayPortalMaterialCreated { false };  // See hasCreatedRayPortalMaterial()
   LightManager m_lightManager;
   GraphManager m_graphManager;
+  // The instances syncGlobalGraphs keeps, and what it last synced against.
+  struct GlobalGraphInstance {
+    std::shared_ptr<RtGraphState> graphState;
+    uint64_t instanceId;
+  };
+  std::vector<GlobalGraphInstance> m_globalGraphInstances;
+  uint64_t m_globalGraphGeneration = ~0ull;
+  bool m_globalGraphsEnabled = false;
   RayPortalManager m_rayPortalManager;
   BindlessResourceManager m_bindlessResourceManager;
   std::unique_ptr<OpacityMicromapManager> m_opacityMicromapManager;

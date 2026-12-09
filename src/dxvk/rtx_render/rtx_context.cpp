@@ -1046,6 +1046,7 @@ namespace dxvk {
           m_perfCpu.transientBuiltAssets = transient.builtAssets;
           m_perfCpu.transientBuiltBlocked = transient.builtBlocked;
           m_perfCpu.lightSlotsUploaded = getSceneManager().getLightManager().getLightSlotsUploaded();
+          m_perfCpu.apiLightsReplaced = getSceneManager().getLightManager().getExternalLightsReplaced();
         }
         m_perfLog.onFrame(*this, m_perfCpu);
       }
@@ -1513,7 +1514,7 @@ namespace dxvk {
       why = str::format("the Remix render thread (CPU) holds the frame rate: ", f1(csCpuMs), " ms of CPU per frame");
     } else {
       why = str::format("the GPU waits for frames (busy ", uint32_t(gpuBusy * 100.0),
-                        "%): the game thread or the bridge holds the frame rate, see [Perf] in remix-comp.log and [PerfBridge] in bridge32.log");
+                        "%): the game thread or the bridge holds the frame rate, see [Perf] in remix-dxvk.log and [PerfBridge] in bridge32.log");
     }
     if (nativeDlss) {
       why += ". DLSS renders at the full output size, so a driver DLSS override is likely";
@@ -1645,7 +1646,7 @@ namespace dxvk {
       "[PerfSummary] ", when, ": ", session.windows.size(), " windows of ", uint32_t(kPerfWindowSeconds),
       " s of ray traced frames, median ", f1(sortedAt(fps, 0.5)), " fps, worst window ", f1(fps.front()),
       " fps | most often held by ", kPerfVerdictNames[top], " (", shares, ") | slowest windows: ", worst,
-      " (the [Session] status lines in remix-comp.log at those times name the place)"));
+      " (the [Session] status lines in remix-dxvk.log at those times name the place)"));
   }
 
   void RtxContext::setScreenOverlayData(Rc<DxvkBuffer> stagingBuffer, uint32_t width, uint32_t height, VkFormat format, float opacity) {
@@ -1798,16 +1799,9 @@ namespace dxvk {
     constants.coreMaterialTable = getSceneManager().getCoreMaterialTableIndex();
     constants.coreMaterialExtTable = getSceneManager().getCoreMaterialExtTableIndex();
     constants.legacySurfaceTable = getSceneManager().getLegacySurfaceTableIndex();
-    // rtx.alphaBake.softwareOmm consumers. The table is passed only while a consumer is on.
+    // Software micromap consumers (rtx_software_omm.h). The table is passed only while a consumer is on.
     {
-      const uint32_t softOmmFlags = (RtxOptions::softwareOmmVisibility() ? SOFT_OMM_FLAG_VISIBILITY : 0u) |
-                                    (RtxOptions::softwareOmmCounters() ? SOFT_OMM_FLAG_COUNTERS : 0u) |
-                                    (RtxOptions::softwareOmmResolveSkip() ? SOFT_OMM_FLAG_RESOLVE_SKIP : 0u) |
-                                    // The indirect resolve loops skip only on top of the master switch.
-                                    (RtxOptions::softwareOmmResolveSkip() && RtxOptions::softwareOmmResolveSkipIndirect()
-                                       ? SOFT_OMM_FLAG_RESOLVE_SKIP_INDIRECT : 0u) |
-                                    // rtx.alphaBake.softwareOmmTraversal: one bit per ray query resolve pass.
-                                    ((RtxOptions::softwareOmmTraversal() << SOFT_OMM_FLAG_TRAVERSAL_SHIFT) & SOFT_OMM_FLAG_TRAVERSAL_MASK);
+      const uint32_t softOmmFlags = dxvk::softOmmFlags(RtxOptions::getSoftwareOmmSettings());
       constants.surfaceSoftOmmTable = softOmmFlags != 0 ? getSceneManager().getSoftwareOmmTableIndex() : UINT32_MAX;
       constants.softOmmFlags = constants.surfaceSoftOmmTable != UINT32_MAX ? softOmmFlags : 0u;
     }
@@ -2190,9 +2184,10 @@ namespace dxvk {
     const float reflectionSign = vcSkyboxGradientReflectionEnabled() ? 1.0f : -1.0f;
     constants.vcSkyboxSunsetBlend = Vector4(sunsetBand.sunny, sunsetBand.extraSunny, sunsetBand.diskEdgeCos,
       std::copysign(sunsetBand.dawn ? 1.0f : 0.0f, reflectionSign));
-    // Sky light on particle materials flagged OPAQUE_SURFACE_MATERIAL_FLAG_SKY_LIT_PARTICLE, at full
-    // strength. Nothing creates such materials at present.
-    constants.particleSkyAmbientScale = getCommonObjects()->metaNumosWeather().precipitationState().precipitationSkyLight;
+    // Sky light on particle materials flagged OPAQUE_SURFACE_MATERIAL_FLAG_SKY_LIT_PARTICLE.
+    constants.particleSkyAmbientScale =
+      getCommonObjects()->metaNumosWeather().precipitationState().precipitationSkyLight *
+      RtxParticleSystemManager::skyAmbientScale();
     const bool rescaleParticleCache = RtxGlobalVolumetrics::rescaleSkyLitFroxelGain();
     const float particleCacheGain = RtxGlobalVolumetrics::particleSkyLitFroxelGain();
     constants.particleFroxelConsumerScale = particleFroxelScale(constants.volumeArgs.volumetricConsumerGain, particleCacheGain, rescaleParticleCache);

@@ -587,10 +587,10 @@ namespace dxvk {
 
     // Preset Settings
 
+    sectionHeader("Preset Settings");
+
     if (dlssSupported) {
       const DlssPreset prevDlssPreset = RtxOptions::dlssPreset();
-
-      sectionHeader("Preset Settings");
 
       dlssPresetCombo.getKey(&RtxOptions::dlssPresetObject());
 
@@ -601,6 +601,8 @@ namespace dxvk {
 
       RtxOptions::updateUpscalerFromDlssPreset();
     }
+
+    RemixGui::Checkbox("Path Tracing: Performance", &PtPerformance::enableObject());
 
     // Note: Disable all settings in this section beyond the preset when a non-Custom DLSS preset is in use,
     // but only when DLSS is actually supported.
@@ -799,8 +801,6 @@ namespace dxvk {
     sectionHeader("Preset Settings");
 
     graphicsPresetCombo.getKey(&RtxOptions::graphicsPresetObject());
-
-    RemixGui::Checkbox("Path Tracing: Performance", &PtPerformance::enableObject());
 
     // Map settings to indirect particle level
     int indirectLightParticlesLevel = 0;

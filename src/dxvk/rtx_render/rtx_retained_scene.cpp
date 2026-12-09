@@ -165,7 +165,8 @@ namespace dxvk {
     }
 
     // The draw order of an object's decal part: the object's order, then one more per decal part before it
-    // (8 bits on the GPU, so it wraps).
+    // (8 bits on the GPU, so it wraps). The frontend reserves that many orders for the object
+    // (InstanceFeedback::decalParts), so the parts do not share an order with the next decal object.
     uint32_t decalPartOrder(uint8_t objectOrder, uint32_t decalPart) {
       return (uint32_t(objectOrder) + decalPart) & 0xFFu;
     }
@@ -715,6 +716,11 @@ namespace dxvk {
     m_buildingNow = false;
     if (entry.lane == Lane::Direct) {
       result.kind = frontend::InstanceFeedback::Kind::Accepted;
+      if (result.replaced) {
+        for (const Submesh& sub : entry.subs) {
+          result.decalParts += sub.instance != nullptr && sub.instance->surface.alphaState.isDecal ? 1 : 0;
+        }
+      }
       adoptExpansion(ctx, entry, std::move(expansion), result);
     } else {
       result.kind = frontend::InstanceFeedback::Kind::Rejected;
@@ -1474,6 +1480,11 @@ namespace dxvk {
       if (instance == nullptr) {
         continue;
       }
+      if (instance == existing) {
+        ++m_instancesRebuilt;
+      } else {
+        ++m_instancesMade;
+      }
       if (jumped) {
         instance->teleport(instance->surface.objectToWorld, instance->surface.objectToWorld);
       }
@@ -2021,7 +2032,7 @@ namespace dxvk {
     const AssetResolver& resolver = m_scene.m_pReplacer->assetResolver();
     const uint64_t mesh = reinterpret_cast<uint64_t>(entry.desc.mesh);
     const AssetResolver::AssetKey* meshKey = resolver.meshKey(mesh);
-    if (meshKey != nullptr ? AssetResolver::touches(*meshKey, changes.dirtyMeshHashes) : changes.dirtyMeshHashes.count(mesh) != 0) {
+    if (AssetResolver::touches(meshKey, mesh, changes.dirtyMeshHashes)) {
       return true;
     }
     if (changes.dirtyMatHashes.empty()) {
@@ -2037,7 +2048,7 @@ namespace dxvk {
         continue;
       }
       const AssetResolver::AssetKey* key = resolver.materialKey(material->getHash());
-      if (key != nullptr ? AssetResolver::touches(*key, changes.dirtyMatHashes) : changes.dirtyMatHashes.count(material->getHash()) != 0) {
+      if (AssetResolver::touches(key, material->getHash(), changes.dirtyMatHashes)) {
         return true;
       }
     }
@@ -2565,7 +2576,8 @@ namespace dxvk {
     }
     Logger::info(str::format("[SceneRetained] frame ", frame, ": ", m_directCount, " direct, ", m_legacyCount,
                              " legacy (", text, ") | direct instances ", directInstances, ": not on the preserve path ",
-                             notPreserved, ", not static ", notStatic, ", BLAS-dirty ", blasDirty));
+                             notPreserved, ", not static ", notStatic, ", BLAS-dirty ", blasDirty, " | instances made ",
+                             m_instancesMade, ", rebuilt in place ", m_instancesRebuilt));
   }
 
   // ---- runtime events -------------------------------------------------------------------------------------------

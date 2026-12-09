@@ -928,6 +928,7 @@ namespace dxvk {
     // ensures it always operates on fully valid instances with live backing data.
     // RtxOptions will still be pending, so any changes to them will apply next frame.
     if (raytracedThisFrame) {
+      syncGlobalGraphs(ctx);
       m_graphManager.update(ctx);
     }
 
@@ -1912,6 +1913,67 @@ namespace dxvk {
     }
   }
 
+  void SceneManager::syncGlobalGraphs(Rc<DxvkContext> ctx) {
+    const auto& liveInstances = m_graphManager.getGraphInstances();
+    // An instance can vanish without this function: a graph manager clear, a scene clear, or Reset Instance.
+    bool lostInstance = false;
+    for (const GlobalGraphInstance& global : m_globalGraphInstances) {
+      if (liveInstances.find(global.instanceId) == liveInstances.end()) {
+        lostInstance = true;
+        break;
+      }
+    }
+    const bool enabled = GraphManager::enable() && GraphManager::enableGlobalGraphs();
+    const uint64_t generation = AssetReplacements::globalGraphGeneration();
+    if (!lostInstance && enabled == m_globalGraphsEnabled && generation == m_globalGraphGeneration) {
+      return;
+    }
+    ScopedCpuProfileZone();
+    m_globalGraphsEnabled = enabled;
+    m_globalGraphGeneration = generation;
+
+    std::vector<AssetReplacements::GlobalGraph> wanted;
+    if (enabled) {
+      m_pReplacer->getGlobalGraphs(wanted);
+    }
+    const auto isWanted = [&wanted](const std::shared_ptr<RtGraphState>& graphState) {
+      for (const AssetReplacements::GlobalGraph& graph : wanted) {
+        if (graph.graphState == graphState) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    std::vector<GlobalGraphInstance> kept;
+    for (GlobalGraphInstance& global : m_globalGraphInstances) {
+      if (liveInstances.find(global.instanceId) == liveInstances.end()) {
+        continue;
+      }
+      if (isWanted(global.graphState)) {
+        kept.push_back(std::move(global));
+      } else {
+        m_graphManager.removeInstance(global.instanceId);
+      }
+    }
+    for (const AssetReplacements::GlobalGraph& graph : wanted) {
+      bool running = false;
+      for (const GlobalGraphInstance& global : kept) {
+        if (global.graphState == graph.graphState) {
+          running = true;
+          break;
+        }
+      }
+      if (running) {
+        continue;
+      }
+      if (GraphInstance* instance = m_graphManager.addInstance(ctx, graph.graphState)) {
+        kept.push_back({ graph.graphState, instance->getId() });
+      }
+    }
+    m_globalGraphInstances = std::move(kept);
+  }
+
   void SceneManager::updateBufferCache(BlasEntry* pBlas) {
     ScopedCpuProfileZone();
 
@@ -2787,6 +2849,14 @@ namespace dxvk {
       // And the albedo tint toggle (rtx.hostImport.enableMaterialAlbedoTint).
       const uint32_t albedoTintToggle = RtxOptions::HostImport::enableMaterialAlbedoTint() ? 1u : 0u;
       preCreationHash = XXH64(&albedoTintToggle, sizeof(albedoTintToggle), preCreationHash);
+      // And the dielectric specular toggle (rtx.hostImport.enableMaterialDielectricSpecular).
+      const uint32_t dielectricSpecularToggle = RtxOptions::HostImport::enableMaterialDielectricSpecular() ? 1u : 0u;
+      preCreationHash = XXH64(&dielectricSpecularToggle, sizeof(dielectricSpecularToggle), preCreationHash);
+      const uint32_t dielectricDirectOnlyToggle = RtxOptions::HostImport::enableDielectricSpecularDirectOnly() ? 1u : 0u;
+      preCreationHash = XXH64(&dielectricDirectOnlyToggle, sizeof(dielectricDirectOnlyToggle), preCreationHash);
+      // And the specular occlusion toggle (rtx.specularOcclusion.enable), which decides whether the entry carries it.
+      const uint32_t specularOcclusionToggle = SpecularOcclusionOptions::enable() ? 1u : 0u;
+      preCreationHash = XXH64(&specularOcclusionToggle, sizeof(specularOcclusionToggle), preCreationHash);
       // And for rtx.subsurface.transmittanceFollowsAlbedo.
       const uint32_t transmittanceFollowsAlbedoToggle = RtxOptions::SubsurfaceScattering::transmittanceFollowsAlbedo() ? 1u : 0u;
       preCreationHash = XXH64(&transmittanceFollowsAlbedoToggle, sizeof(transmittanceFollowsAlbedoToggle), preCreationHash);
@@ -2823,7 +2893,16 @@ namespace dxvk {
       patch->pending.emplace(extension);
       return patch->slot;
     }
-    const uint32_t slot = m_surfaceMaterialExtensionCache.track(extension);
+    // An entry with a BSDF entry keeps it at its index + 1.
+    const RtSubsurfaceMaterial& entry = extension.getSubsurfaceMaterial();
+    uint32_t slot;
+    if (entry.hasBsdfEntry()) {
+      RtSurfaceMaterial successor { entry.bsdfEntry() };
+      successor.setLiveKey(liveKey);
+      slot = m_surfaceMaterialExtensionCache.trackWithSuccessor(extension, successor);
+    } else {
+      slot = m_surfaceMaterialExtensionCache.track(extension);
+    }
     if (patch != nullptr) {
       patch->slot = slot;
     }
@@ -2932,6 +3011,21 @@ namespace dxvk {
       const bool hasAlbedoTint = RtxOptions::HostImport::enableMaterialAlbedoTint()
         && albedoOpacityTextureIndex != kSurfaceMaterialInvalidTextureIndex
         && (albedoTint.x != 1.f || albedoTint.y != 1.f || albedoTint.z != 1.f);
+
+      // Per-material dielectric F0 (remixapi_MaterialInfoDielectricSpecularEXT), carried by the extension's BSDF entry.
+      const Vector3 dielectricSpecular = opaqueMaterialData.getDielectricSpecular();
+      const bool hasDielectricSpecular = RtxOptions::HostImport::enableMaterialDielectricSpecular()
+        && (dielectricSpecular.x > 0.f || dielectricSpecular.y > 0.f || dielectricSpecular.z > 0.f);
+      const bool dielectricSpecularDirectOnly = hasDielectricSpecular
+        && RtxOptions::HostImport::enableDielectricSpecularDirectOnly()
+        && opaqueMaterialData.getDielectricSpecularDirectOnly();
+
+      // Per-material specular occlusion (remixapi_MaterialInfoSpecularOcclusionEXT or the USD inputs), also carried by the
+      // BSDF entry. It is written only while rtx.specularOcclusion.enable is on and the material occludes anything.
+      const float specularOcclusionConstant = opaqueMaterialData.getSpecularOcclusionConstant();
+      const float specularOcclusionStrength = opaqueMaterialData.getSpecularOcclusionStrength();
+      const bool hasSpecularOcclusion = SpecularOcclusionOptions::enable()
+        && specularOcclusionConstant < 1.f && specularOcclusionStrength > 0.f;
 
       // The layers (remixapi_MaterialInfoOpaqueDetailLayersEXT, remixapi_MaterialInfoOpaqueDetailLayerWeightsEXT,
       // remixapi_MaterialInfoOpaqueClearCoatEXT), carried by the surface material extension entry.
@@ -3060,7 +3154,7 @@ namespace dxvk {
           }
         }
 
-        const auto subsurfaceMaterial = RtSubsurfaceMaterial{
+        auto subsurfaceMaterial = RtSubsurfaceMaterial{
           subsurfaceTransmittanceTextureIndex,
           subsurfaceThicknessTextureIndex,
           subsurfaceSingleScatteringAlbedoTextureIndex,
@@ -3076,10 +3170,16 @@ namespace dxvk {
           transmittanceFlags,
           materialLayers,
         };
+        if (hasDielectricSpecular) {
+          subsurfaceMaterial.setDielectricSpecular(dielectricSpecular, dielectricSpecularDirectOnly);
+        }
+        if (hasSpecularOcclusion) {
+          subsurfaceMaterial.setSpecularOcclusion(specularOcclusionConstant, specularOcclusionStrength);
+        }
         subsurfaceMaterialIndex = trackSurfaceExtension(subsurfaceMaterial, build.liveKey, extensionPatch);
-      } else if (hasAlbedoTint || materialLayers.isSet()) {
-        // An extension entry that carries only the albedo tint or the layers.
-        const auto tintOnlyMaterial = RtSubsurfaceMaterial{
+      } else if (hasAlbedoTint || materialLayers.isSet() || hasDielectricSpecular || hasSpecularOcclusion) {
+        // An extension entry that carries only the albedo tint, the layers or the BSDF entry's inputs.
+        auto tintOnlyMaterial = RtSubsurfaceMaterial{
           kSurfaceMaterialInvalidTextureIndex,
           kSurfaceMaterialInvalidTextureIndex,
           kSurfaceMaterialInvalidTextureIndex,
@@ -3092,6 +3192,12 @@ namespace dxvk {
           0,
           materialLayers,
         };
+        if (hasDielectricSpecular) {
+          tintOnlyMaterial.setDielectricSpecular(dielectricSpecular, dielectricSpecularDirectOnly);
+        }
+        if (hasSpecularOcclusion) {
+          tintOnlyMaterial.setSpecularOcclusion(specularOcclusionConstant, specularOcclusionStrength);
+        }
         subsurfaceMaterialIndex = trackSurfaceExtension(tintOnlyMaterial, build.liveKey, extensionPatch);
       }
 
@@ -3343,9 +3449,16 @@ namespace dxvk {
       // Two slots of one material can end up equal after an option changed, and only one slot can hold that content.
       // A slot without users gives way. Its old content stays correct for the inputs it was built from, and the
       // per-frame lookup, which may still name it, is cleared.
+      // A BSDF entry can only be written in place where the slot already has one after it.
       uint32_t other = 0;
+      const bool needsSuccessor = extension.pending.has_value() && extension.pending->getSubsurfaceMaterial().hasBsdfEntry();
+      const auto& extensions = m_surfaceMaterialExtensionCache.getObjectTable();
+      const bool hasSuccessor = extension.slot + 1 < extensions.size() &&
+        extensions[extension.slot + 1].getType() == RtSurfaceMaterialType::Subsurface &&
+        extensions[extension.slot + 1].getSubsurfaceMaterial().isBsdfEntry();
       const bool conflict = (m_surfaceMaterialCache.find(next, other) && other != live.slot) ||
-        (extension.pending.has_value() && m_surfaceMaterialExtensionCache.find(*extension.pending, other) && other != extension.slot);
+        (extension.pending.has_value() && m_surfaceMaterialExtensionCache.find(*extension.pending, other) && other != extension.slot) ||
+        (needsSuccessor && !hasSuccessor);
       if (conflict) {
         if (users != 0) {
           return false;
@@ -3366,6 +3479,11 @@ namespace dxvk {
       }
       if (extension.pending.has_value()) {
         m_surfaceMaterialExtensionCache.overwrite(extension.slot, *extension.pending);
+        if (needsSuccessor) {
+          RtSurfaceMaterial successor { extension.pending->getSubsurfaceMaterial().bsdfEntry() };
+          successor.setLiveKey(live.build.liveKey);
+          m_surfaceMaterialExtensionCache.overwriteSuccessor(extension.slot + 1, successor);
+        }
       }
       m_surfaceMaterialCache.overwrite(live.slot, next);
       if (refsChange) {
@@ -3937,7 +4055,9 @@ namespace dxvk {
         }
         m_pendingCutFrame = kNoKeptCut;
       }
-      if (m_cameraManager.isCameraCutThisFrame() && !didTeleport && !cameraReturned) {
+      if (anti_culling::armKeptCut(m_cameraManager.isCameraCutThisFrame(), RtCamera::enableFreeCamera(),
+                                   RtxOptions::AntiCulling::enableWithFreeCamera(), getCamera().isGameCameraCut(),
+                                   didTeleport, cameraReturned)) {
         m_pendingCutFrame = frameId;
         m_pendingCutFrom = getCamera().getPreviousPosition(false);
       }
@@ -4385,7 +4505,8 @@ namespace dxvk {
 
     // Check Anti-Culling Support:
     // When the game doesn't set up the View Matrix, we must disable Anti-Culling to prevent visual corruption.
-    m_isAntiCullingSupported = (getCamera().getViewToWorld() != Matrix4d());
+    // The game camera decides, because anti-culling tests against its frustum.
+    m_isAntiCullingSupported = (getCamera().getViewToWorld(false) != Matrix4d());
     prepPhase(8);
   }
 
@@ -5196,6 +5317,53 @@ namespace dxvk {
     });
   }
 
+  namespace {
+    // A material's vertex color use (remixapi_MaterialInfoMappingEXT) sets the stages of the instance's texture stage state
+    // that are the default, as a D3D9 stage that modulates the texture by the diffuse color does. The stages the previous
+    // submesh's material set are reset first, since submeshes have materials of their own.
+    void applyMaterialVertexColor(ExternalDrawState& state, uint32_t use) {
+      LegacyMaterialData& legacy = state.drawCall.modifyMaterialData();
+      if (state.colorStageFromMaterial || state.alphaStageFromMaterial) {
+        legacy.isVertexColorBakedLighting = state.bakedLightingBeforeMaterial;
+      }
+      if (state.colorStageFromMaterial) {
+        legacy.textureColorArg2Source = RtTextureArgSource::None;
+        state.colorStageFromMaterial = false;
+      }
+      if (state.alphaStageFromMaterial) {
+        legacy.textureAlphaArg2Source = RtTextureArgSource::None;
+        legacy.textureAlphaOperation = DxvkRtTextureOperation::SelectArg1;
+        state.alphaStageFromMaterial = false;
+      }
+
+      if (use == REMIXAPI_VERTEX_COLOR_IGNORE) {
+        return;
+      }
+      const bool colorDefault = legacy.textureColorArg1Source == RtTextureArgSource::Texture &&
+                                legacy.textureColorArg2Source == RtTextureArgSource::None &&
+                                legacy.textureColorOperation == DxvkRtTextureOperation::Modulate;
+      const bool alphaDefault = legacy.textureAlphaArg1Source == RtTextureArgSource::Texture &&
+                                legacy.textureAlphaArg2Source == RtTextureArgSource::None &&
+                                legacy.textureAlphaOperation == DxvkRtTextureOperation::SelectArg1;
+      const bool color = use == REMIXAPI_VERTEX_COLOR_MULTIPLY_ALBEDO || use == REMIXAPI_VERTEX_COLOR_MULTIPLY_RGB;
+      const bool alpha = use == REMIXAPI_VERTEX_COLOR_MULTIPLY_ALBEDO || use == REMIXAPI_VERTEX_COLOR_ALPHA_ONLY;
+      if (color && colorDefault) {
+        legacy.textureColorArg2Source = RtTextureArgSource::VertexColor0;
+        state.colorStageFromMaterial = true;
+      }
+      if (alpha && alphaDefault) {
+        legacy.textureAlphaArg2Source = RtTextureArgSource::VertexColor0;
+        legacy.textureAlphaOperation = DxvkRtTextureOperation::Modulate;
+        state.alphaStageFromMaterial = true;
+      }
+      // The vertex color is the material's color, not baked lighting, so the shader does not normalize it.
+      if (state.colorStageFromMaterial || state.alphaStageFromMaterial) {
+        state.bakedLightingBeforeMaterial = legacy.isVertexColorBakedLighting;
+        legacy.isVertexColorBakedLighting = false;
+      }
+    }
+  }
+
   const MaterialData& SceneManager::prepareExternalSubmeshDrawCall(ExternalDrawState& state,
                                                                    const std::shared_ptr<const std::vector<RasterGeometry>>& submeshesRef,
                                                                    size_t index,
@@ -5240,6 +5408,16 @@ namespace dxvk {
       state.drawCall.testCategoryFlags(InstanceCategories::AnimatedWater) && !state.drawCall.isOceanWater()
       && material != nullptr && material->getType() == MaterialDataType::Translucent
       && hasSingleExternalMaterial(state, submeshes);
+
+    // The vertex color use of the API material that resolveExternalDrawMaterial found.
+    uint32_t vertexColorUse = REMIXAPI_VERTEX_COLOR_IGNORE;
+    if (material != nullptr && state.resolvedMaterial == nullptr) {
+      const bool overridden = state.materialOverride != nullptr &&
+                              m_pReplacer->accessExternalMaterial(state.materialOverride) != nullptr;
+      vertexColorUse = m_pReplacer->externalMaterialVertexColor(overridden ? state.materialOverride
+                                                                           : submeshes[index].externalMaterial);
+    }
+    applyMaterialVertexColor(state, vertexColorUse);
 
     fork_hooks::externalDrawObjectPicking(*m_device, state.drawCall, textureHash, *this);
 

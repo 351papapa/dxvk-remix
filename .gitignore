@@ -77,3 +77,6 @@ tests/rtx/unit/*
 # Pulled from RemixProjGroup/dxvk-remix-dlss-bundle releases per scripts/dlss-pins.json.
 /dlss_override/
 /scripts/build.local.ps1
+
+# MkDocs site output (mkdocs build)
+/site/

@@ -2195,7 +2195,8 @@ namespace dxvk {
       RemixGui::DragInt("Pipeline Cache Max Size (MB)", &DxvkPipelineCache::maxSizeMBObject(), 16.f, 64, 65536);
       RemixGui::SetTooltipToLastWidgetOnHover(
         "rtx.pipelineCache.maxSizeMB. A cache larger than this is not saved, and the old file is removed so the next run\n"
-        "starts a fresh one. Applies at the next save (when shader compiles settle, and at shutdown).");
+        "starts a fresh one. Applies at the next save: when shader compiles that changed the cache settle, or at\n"
+        "shutdown if the cache changed since the last save.");
 
       ImGui::Indent();
       showDeveloperSection(ctx);
@@ -2268,6 +2269,21 @@ namespace dxvk {
         ImGui::SetTooltip(
           "Many graphs set `enable`, `blendStrength`, and `blendThreshold` every frame.\n"
           "Pausing the graph execution will allow controlling these values without interference.");
+      }
+
+      RemixGui::Checkbox("Run Global Graphs", &GraphManager::enableGlobalGraphsObject());
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+          "Runs the global graphs of the loaded mods (OmniGraph prims under /RootNode/logic) once each,\n"
+          "instead of once per replaced mesh or light. The graph instance list shows them as 'Global: ...'.");
+      }
+
+      RemixGui::Checkbox("Allow Graph Option Writes", &GraphManager::enableOptionWritesObject());
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+          "Lets the Rtx Option Write components of Remix Logic graphs write RTX options.\n"
+          "Their values appear in the 'Remix Logic/Option Writes' layers and are never saved.\n"
+          "Turning this off removes the values they wrote.");
       }
 
         // Pre-compute lowercased filter once for efficiency
@@ -3206,10 +3222,6 @@ namespace dxvk {
       showModConflicts(replacer->getModConflictReport());
       ImGui::Unindent();
     }
-
-    RemixGui::Separator();
-    RemixGui::Checkbox("Highlight Legacy Materials (flash red)", &RtxOptions::useHighlightLegacyModeObject());
-
   }
 
   namespace {
@@ -4543,8 +4555,11 @@ namespace dxvk {
     ImGui::BeginDisabled(sccrShellOn);
     RemixGui::Checkbox("World-Unit Depth", &RtxOptions::Displacement::enableWorldUnitDepthObject());
     ImGui::EndDisabled();
+    // Only world-unit depth and shell tracing read these two.
+    ImGui::BeginDisabled(!RtxOptions::Displacement::enableWorldUnitDepth() && !sccrShellOn);
     RemixGui::DragFloat("Reference World Units per UV", &RtxOptions::Displacement::referenceWorldUnitsPerUvObject(), 1.0f, 1.0f, 100000.0f, "%.1f", sliderFlags);
     RemixGui::DragFloat("Max World Depth Scale", &RtxOptions::Displacement::maxWorldUnitDepthScaleObject(), 0.05f, 1.0f, 16.0f, "%.2f", sliderFlags);
+    ImGui::EndDisabled();
     ImGui::BeginDisabled(sccrShellOn);
     RemixGui::DragFloat("Zero Plane (-1 = as authored)", &RtxOptions::Displacement::zeroPlaneObject(), 0.01f, -1.0f, 1.0f, "%.2f", sliderFlags);
     ImGui::EndDisabled();
@@ -4839,106 +4854,6 @@ namespace dxvk {
       auto& rayReconstruction = common->metaRayReconstruction();
       ImGui::Indent();
 
-      RemixGui::Checkbox("Path Tracing: Performance", &PtPerformance::enableObject());
-      ImGui::Indent();
-      ImGui::BeginDisabled(!PtPerformance::active());
-      ImGui::TextSeparator("Sampling");
-      // Sparse rendering applies while DLSS Ray Reconstruction is on.
-      RemixGui::DragFloat("Sparse Sampling Rate##ptPerformance", &PtPerformance::samplingRateObject(), 0.005f, 1.0f / 16.0f, 1.0f, "%.3f");
-      RemixGui::DragFloat("Sparse Resolution Scaling Exponent##ptPerformance", &PtPerformance::samplingRateResolutionExponentObject(), 0.01f, 0.0f, 1.0f, "%.2f");
-
-      ImGui::TextSeparator("First Hit");
-      ptPerformanceFirstHitCombo.getKey(&PtPerformance::firstHitObject());
-      if (PtPerformance::active() && PtPerformance::firstHit() == PtPerformanceFirstHit::Auto) {
-        const RtxRasterFirstHit& rasterFirstHit = common->metaRasterFirstHit();
-        auto msText = [](float ms) {
-          std::array<char, 32> text = {};
-          if (ms < 0.0f) {
-            std::snprintf(text.data(), text.size(), "-");
-          } else {
-            std::snprintf(text.data(), text.size(), "%.2f ms", ms);
-          }
-          return text;
-        };
-        ImGui::Text("Auto: %s%s", PtPerformance::firstHitRaster() ? "Raster" : "Trace", rasterFirstHit.autoMeasuring() ? " (measuring)" : "");
-        ImGui::Text("Raster %s, Trace %s", msText(rasterFirstHit.autoRasterMs()).data(), msText(rasterFirstHit.autoTraceMs()).data());
-      }
-      ImGui::BeginDisabled(PtPerformance::firstHit() == PtPerformanceFirstHit::Trace);
-      RemixGui::Checkbox("Raster Alpha Test", &PtPerformance::rasterAlphaTestObject());
-      RemixGui::Checkbox("Raster Blended Surfaces as Cutouts", &PtPerformance::rasterBlendedAsCutoutObject());
-      RemixGui::Checkbox("Raster Occlusion Culling", &PtPerformance::rasterOcclusionCullingObject());
-      RemixGui::DragInt("Raster Log Interval (frames)", &PtPerformance::rasterLogIntervalFramesObject(), 1.0f, 0, 3600);
-      ImGui::EndDisabled();
-
-      ImGui::TextSeparator("Indirect");
-      RemixGui::DragInt("Indirect Bounces##ptPerformance", &PtPerformance::indirectBouncesObject(), 0.05f, 1, 2);
-      RemixGui::Checkbox("Extra Bounce on Cache Miss", &PtPerformance::cacheMissExtraBounceObject());
-      if (PtPerformance::active()) {
-        const char* missingFeature = RtxSharc::missingFeature(m_device);
-        if (RtxOptions::resolvedIntegrateIndirectMode() == IntegrateIndirectMode::Sharc) {
-          ImGui::TextUnformatted("Indirect light: SHARC radiance cache");
-        } else if (missingFeature != nullptr) {
-          ImGui::TextWrapped("Indirect light: preset mode, the device lacks %s", missingFeature);
-        } else {
-          ImGui::TextUnformatted("Indirect light: preset mode");
-        }
-      }
-      RemixGui::Checkbox("Indirect Rays Treat Alpha-Tested as Opaque", &PtPerformance::indirectAlphaAsOpaqueObject());
-      {
-        const bool nvidiaGpu = m_device->adapter()->deviceProperties().vendorID == static_cast<uint32_t>(DxvkGpuVendor::Nvidia);
-        ImGui::BeginDisabled(PtPerformance::indirectAlphaAsOpaque() || nvidiaGpu);
-        RemixGui::DragFloat("Indirect Alpha-Tested Opaque Beyond (m)", &PtPerformance::indirectAlphaOpaqueDistanceObject(), 0.1f, 0.0f, 100000.0f, "%.1f");
-        ImGui::EndDisabled();
-      }
-      RemixGui::Checkbox("Indirect Simple Shading", &PtPerformance::indirectSimpleShadingObject());
-      ImGui::BeginDisabled(!PtPerformance::indirectSimpleShading());
-      RemixGui::DragFloat("Indirect Mip Bias", &PtPerformance::secondaryMipBiasObject(), 0.1f, 0.0f, 6.0f, "%.1f");
-      ImGui::EndDisabled();
-      RemixGui::DragFloat("Indirect Ray Max Distance (m)", &PtPerformance::indirectRayMaxDistanceObject(), 1.0f, 0.0f, 100000.0f, "%.0f");
-
-      ImGui::TextSeparator("Direct");
-      RemixGui::DragFloat("Local Shadow Cull Ratio##ptPerformance", &PtPerformance::localShadowCullRatioObject(), 0.001f, 0.0f, 1.0f, "%.3f");
-      RemixGui::DragInt("Light BVH Candidates##ptPerformance", &PtPerformance::lightCandidatesObject(), 0.05f, 1, 32);
-      RemixGui::Checkbox("Reduced Direct Lighting", &PtPerformance::reducedDirectLightObject());
-
-      ImGui::TextSeparator("Volumetrics and Denoising");
-      RemixGui::Checkbox("Reduced Volumetrics", &PtPerformance::reducedVolumetricsObject());
-      RemixGui::Checkbox("Combined Denoiser", &PtPerformance::combinedDenoiserObject());
-      RemixGui::Checkbox("Reduced Denoiser", &PtPerformance::reducedDenoiserObject());
-
-      ImGui::TextSeparator("Cache");
-      RemixGui::Checkbox("Adaptive Cache Update Interval", &PtPerformance::cacheUpdateAdaptiveObject());
-      ImGui::BeginDisabled(!PtPerformance::cacheUpdateAdaptive());
-      RemixGui::DragFloat("Relax Above Resolvable Hit Ratio", &PtPerformance::cacheUpdateRelaxHitRatioObject(), 0.005f, 0.5f, 1.0f, "%.3f");
-      ImGui::EndDisabled();
-      ImGui::BeginDisabled(PtPerformance::cacheUpdateAdaptive());
-      RemixGui::DragInt("Cache Update Interval (frames)##ptPerformance", &PtPerformance::cacheUpdateIntervalObject(), 0.05f, 1, 4);
-      ImGui::EndDisabled();
-      if (PtPerformance::active()) {
-        const RtxSharc& sharc = common->metaSharc();
-        const float hitRatio = sharc.getPtPerformanceResolvableHitRatio();
-        if (hitRatio < 0.0f) {
-          ImGui::Text("Cache update interval %u, resolvable hit ratio -", sharc.getUpdateInterval());
-        } else {
-          ImGui::Text("Cache update interval %u, resolvable hit ratio %.3f", sharc.getUpdateInterval(), hitRatio);
-        }
-        RemixGui::SetTooltipToLastWidgetOnHover("The adaptive interval compares this ratio with the setting above: cache hits over the first "
-                                                "indirect hits, without the rejected, too close and footprint misses, which no update can fix.");
-        // Shares of the first indirect hits, from the recent read back frames.
-        const auto& rc = common->metaPathtracerIntegrateIndirect().getRecentPtPerformanceCounters();
-        const double queries = rc[PT_PERFORMANCE_COUNTER_CACHE_QUERIES];
-        if (queries > 0.0) {
-          ImGui::Text("Cache hit ratio over all first hits %.3f", rc[PT_PERFORMANCE_COUNTER_CACHE_HITS] / queries);
-          ImGui::Text("Misses: rejected %.3f, too close %.3f, footprint %.3f", rc[PT_PERFORMANCE_COUNTER_MISS_REJECTED] / queries,
-                      rc[PT_PERFORMANCE_COUNTER_MISS_TOO_CLOSE] / queries, rc[PT_PERFORMANCE_COUNTER_MISS_FOOTPRINT] / queries);
-          ImGui::Text("Misses: no entry %.3f, unfilled %.3f; sky %.3f", rc[PT_PERFORMANCE_COUNTER_MISS_NO_ENTRY] / queries,
-                      rc[PT_PERFORMANCE_COUNTER_MISS_UNFILLED] / queries,
-                      rc[PT_PERFORMANCE_COUNTER_SKY] / (queries + rc[PT_PERFORMANCE_COUNTER_SKY]));
-        }
-      }
-      ImGui::EndDisabled();
-      ImGui::Unindent();
-
       if (RtxOptions::showRaytracingOption()) {
         RemixGui::Checkbox("Raytracing Enabled", &RtxOptions::enableRaytracingObject());
 
@@ -5015,6 +4930,115 @@ namespace dxvk {
       fork_hooks::showSharedSharpnessSlider();
 
       RemixGui::Separator();
+      RemixGui::Checkbox("Path Tracing: Performance", &PtPerformance::enableObject());
+      if (RemixGui::CollapsingHeader("Path Tracing: Performance Settings##ptPerformanceSection", collapsingHeaderClosedFlags)) {
+        ImGui::Indent();
+        ImGui::BeginDisabled(!PtPerformance::active());
+        ImGui::TextSeparator("Sampling");
+        // Sparse rendering applies while DLSS Ray Reconstruction is on.
+        RemixGui::DragFloat("Sparse Sampling Rate##ptPerformance", &PtPerformance::samplingRateObject(), 0.005f, 1.0f / 16.0f, 1.0f, "%.3f");
+        RemixGui::DragFloat("Sparse Resolution Scaling Exponent##ptPerformance", &PtPerformance::samplingRateResolutionExponentObject(), 0.01f, 0.0f, 1.0f, "%.2f");
+
+        ImGui::TextSeparator("First Hit");
+        ptPerformanceFirstHitCombo.getKey(&PtPerformance::firstHitObject());
+        if (PtPerformance::active() && PtPerformance::firstHit() == PtPerformanceFirstHit::Auto) {
+          const RtxRasterFirstHit& rasterFirstHit = common->metaRasterFirstHit();
+          auto msText = [](float ms) {
+            std::array<char, 32> text = {};
+            if (ms < 0.0f) {
+              std::snprintf(text.data(), text.size(), "-");
+            } else {
+              std::snprintf(text.data(), text.size(), "%.2f ms", ms);
+            }
+            return text;
+          };
+          ImGui::Text("Auto: %s%s", PtPerformance::firstHitRaster() ? "Raster" : "Trace", rasterFirstHit.autoMeasuring() ? " (measuring)" : "");
+          ImGui::Text("Raster %s, Trace %s", msText(rasterFirstHit.autoRasterMs()).data(), msText(rasterFirstHit.autoTraceMs()).data());
+        }
+        ImGui::BeginDisabled(PtPerformance::firstHit() == PtPerformanceFirstHit::Trace);
+        RemixGui::Checkbox("Raster Alpha Test", &PtPerformance::rasterAlphaTestObject());
+        RemixGui::Checkbox("Raster Blended Surfaces as Cutouts", &PtPerformance::rasterBlendedAsCutoutObject());
+        RemixGui::Checkbox("Raster Occlusion Culling", &PtPerformance::rasterOcclusionCullingObject());
+        RemixGui::DragInt("Raster Log Interval (frames)", &PtPerformance::rasterLogIntervalFramesObject(), 1.0f, 0, 3600);
+        ImGui::EndDisabled();
+
+        ImGui::TextSeparator("Indirect");
+        RemixGui::DragInt("Indirect Bounces##ptPerformance", &PtPerformance::indirectBouncesObject(), 0.05f, 1, 2);
+        RemixGui::Checkbox("Extra Bounce on Cache Miss", &PtPerformance::cacheMissExtraBounceObject());
+        if (PtPerformance::active()) {
+          const char* missingFeature = RtxSharc::missingFeature(m_device);
+          if (RtxOptions::resolvedIntegrateIndirectMode() == IntegrateIndirectMode::Sharc) {
+            ImGui::TextUnformatted("Indirect light: SHARC radiance cache");
+          } else if (missingFeature != nullptr) {
+            ImGui::TextWrapped("Indirect light: preset mode, the device lacks %s", missingFeature);
+          } else {
+            ImGui::TextUnformatted("Indirect light: preset mode");
+          }
+        }
+        RemixGui::Checkbox("Indirect Rays Treat Alpha-Tested as Opaque", &PtPerformance::indirectAlphaAsOpaqueObject());
+        {
+          const bool nvidiaGpu = m_device->adapter()->deviceProperties().vendorID == static_cast<uint32_t>(DxvkGpuVendor::Nvidia);
+          ImGui::BeginDisabled(PtPerformance::indirectAlphaAsOpaque() || nvidiaGpu);
+          RemixGui::DragFloat("Indirect Alpha-Tested Opaque Beyond (m)", &PtPerformance::indirectAlphaOpaqueDistanceObject(), 0.1f, 0.0f, 100000.0f, "%.1f");
+          ImGui::EndDisabled();
+        }
+        RemixGui::Checkbox("Indirect Simple Shading", &PtPerformance::indirectSimpleShadingObject());
+        ImGui::BeginDisabled(!PtPerformance::indirectSimpleShading());
+        RemixGui::DragFloat("Indirect Mip Bias", &PtPerformance::secondaryMipBiasObject(), 0.1f, 0.0f, 6.0f, "%.1f");
+        ImGui::EndDisabled();
+        RemixGui::DragFloat("Indirect Ray Max Distance (m)", &PtPerformance::indirectRayMaxDistanceObject(), 1.0f, 0.0f, 100000.0f, "%.0f");
+
+        ImGui::TextSeparator("Direct");
+        RemixGui::DragFloat("Local Shadow Cull Ratio##ptPerformance", &PtPerformance::localShadowCullRatioObject(), 0.001f, 0.0f, 1.0f, "%.3f");
+        RemixGui::DragInt("Light BVH Candidates##ptPerformance", &PtPerformance::lightCandidatesObject(), 0.05f, 1, 32);
+        RemixGui::Checkbox("Reduced Direct Lighting", &PtPerformance::reducedDirectLightObject());
+
+        ImGui::TextSeparator("Volumetrics and Denoising");
+        RemixGui::Checkbox("Reduced Volumetrics", &PtPerformance::reducedVolumetricsObject());
+        RemixGui::Checkbox("Combined Denoiser", &PtPerformance::combinedDenoiserObject());
+        RemixGui::Checkbox("Reduced Denoiser", &PtPerformance::reducedDenoiserObject());
+        RemixGui::DragFloat("Denoiser History (ms, 0 = default)##ptPerformance", &PtPerformance::denoiserHistoryMsObject(), 5.0f, 0.0f, 1000.0f, "%.0f");
+        ImGui::BeginDisabled(PtPerformance::denoiserHistoryMs() <= 0.0f);
+        RemixGui::DragInt("Denoiser Min History Frames##ptPerformance", &PtPerformance::denoiserMinHistoryFramesObject(), 0.1f, 2, 32);
+        ImGui::EndDisabled();
+        RemixGui::DragFloat("Denoiser Fast History Clamp (sigma, 0 = default)##ptPerformance", &PtPerformance::denoiserFastHistoryClampSigmaObject(), 0.05f, 0.0f, 4.0f, "%.2f");
+        RemixGui::Checkbox("Denoiser Skips Anti-Firefly##ptPerformance", &PtPerformance::denoiserSkipAntiFireflyObject());
+
+        ImGui::TextSeparator("Cache");
+        RemixGui::Checkbox("Adaptive Cache Update Interval", &PtPerformance::cacheUpdateAdaptiveObject());
+        ImGui::BeginDisabled(!PtPerformance::cacheUpdateAdaptive());
+        RemixGui::DragFloat("Relax Above Resolvable Hit Ratio", &PtPerformance::cacheUpdateRelaxHitRatioObject(), 0.005f, 0.5f, 1.0f, "%.3f");
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(PtPerformance::cacheUpdateAdaptive());
+        RemixGui::DragInt("Cache Update Interval (frames)##ptPerformance", &PtPerformance::cacheUpdateIntervalObject(), 0.05f, 1, 4);
+        ImGui::EndDisabled();
+        if (PtPerformance::active()) {
+          const RtxSharc& sharc = common->metaSharc();
+          const float hitRatio = sharc.getPtPerformanceResolvableHitRatio();
+          if (hitRatio < 0.0f) {
+            ImGui::Text("Cache update interval %u, resolvable hit ratio -", sharc.getUpdateInterval());
+          } else {
+            ImGui::Text("Cache update interval %u, resolvable hit ratio %.3f", sharc.getUpdateInterval(), hitRatio);
+          }
+          RemixGui::SetTooltipToLastWidgetOnHover("The adaptive interval compares this ratio with the setting above: cache hits over the first "
+                                                  "indirect hits, without the rejected, too close and footprint misses, which no update can fix.");
+          // Shares of the first indirect hits, from the recent read back frames.
+          const auto& rc = common->metaPathtracerIntegrateIndirect().getRecentPtPerformanceCounters();
+          const double queries = rc[PT_PERFORMANCE_COUNTER_CACHE_QUERIES];
+          if (queries > 0.0) {
+            ImGui::Text("Cache hit ratio over all first hits %.3f", rc[PT_PERFORMANCE_COUNTER_CACHE_HITS] / queries);
+            ImGui::Text("Misses: rejected %.3f, too close %.3f, footprint %.3f", rc[PT_PERFORMANCE_COUNTER_MISS_REJECTED] / queries,
+                        rc[PT_PERFORMANCE_COUNTER_MISS_TOO_CLOSE] / queries, rc[PT_PERFORMANCE_COUNTER_MISS_FOOTPRINT] / queries);
+            ImGui::Text("Misses: no entry %.3f, unfilled %.3f; sky %.3f", rc[PT_PERFORMANCE_COUNTER_MISS_NO_ENTRY] / queries,
+                        rc[PT_PERFORMANCE_COUNTER_MISS_UNFILLED] / queries,
+                        rc[PT_PERFORMANCE_COUNTER_SKY] / (queries + rc[PT_PERFORMANCE_COUNTER_SKY]));
+          }
+        }
+        ImGui::EndDisabled();
+        ImGui::Unindent();
+      }
+
+      RemixGui::Separator();
 
       RemixGui::Checkbox("Allow Full Screen Exclusive?", &RtxOptions::allowFSEObject());
       RemixGui::Checkbox("Show DXVK HUD (Alt+H)", &RtxOptions::showDxvkHudObject());
@@ -5047,7 +5071,6 @@ namespace dxvk {
 
       RemixGui::Checkbox("RNG: seed with frame index", &RtxOptions::rngSeedWithFrameIndexObject());
       RemixGui::Checkbox("Advance time", &RtxOptions::advanceTimeObject());
-
       if (RemixGui::CollapsingHeader("Resolver", collapsingHeaderClosedFlags)) {
         ImGui::Indent();
 
@@ -5149,12 +5172,22 @@ namespace dxvk {
         ImGui::Unindent();
       }
 
-      if (RtxOptions::getIsOpacityMicromapSupported() && 
-          RemixGui::CollapsingHeader("Opacity Micromap", collapsingHeaderClosedFlags)) {
+      // Shown without VK_EXT_opacity_micromap too, where software micromaps can stand in.
+      if (RemixGui::CollapsingHeader("Opacity Micromap", collapsingHeaderClosedFlags)) {
         ImGui::Indent();
 
         RemixGui::Checkbox("Enable Opacity Micromap", &RtxOptions::OpacityMicromap::enableObject());
-        
+        RemixGui::Checkbox("Software Micromaps Without the Extension", &RtxOptions::softwareOmmAutoObject());
+        RemixGui::SetTooltipToLastWidgetOnHover(
+          "rtx.alphaBake.softwareOmmAuto. On GPUs without VK_EXT_opacity_micromap, bakes the micromaps into shader-readable\n"
+          "stores and turns on the software micromaps in visibility rays and the primary / PSR resolve loops.\n"
+          "Does nothing on GPUs with the extension. More software micromap options are under Opacity Micromap Diagnostics.");
+        if (!RtxOptions::getIsOpacityMicromapSupported()) {
+          ImGui::TextWrapped(RtxOptions::getEnableSoftwareOmm()
+            ? "VK_EXT_opacity_micromap is unavailable. Software micromaps are in use."
+            : "VK_EXT_opacity_micromap is unavailable. No micromaps are in use.");
+        }
+
         if (common->getOpacityMicromapManager()) {
           common->getOpacityMicromapManager()->showImguiSettings();
         }
@@ -5517,7 +5550,28 @@ namespace dxvk {
       RemixGui::DragInt("Max Imported Texture Dimension (0 = host cap only)", &RtxOptions::HostImport::maxCopiedTextureDimensionObject(), 16.f, 0, 16384);
       ImGui::TextWrapped("This applies to textures imported after the change.");
       RemixGui::Checkbox("Device-Local Static Meshes, No Second Copy (new meshes)", &RtxOptions::HostImport::deviceLocalStaticMeshesObject());
-      RemixGui::Checkbox("Grazing Reflection Follows Material F0", &OpaqueMaterialOptions::grazingFollowsBaseReflectivityObject());
+      if (SpecularOcclusionOptions::enable()) {
+        // Specular occlusion forces the grazing rule on (OpaqueMaterialOptions::fillShaderParams): show it so.
+        bool forcedOn = true;
+        ImGui::BeginDisabled();
+        ImGui::Checkbox("Grazing Reflection Follows Material F0", &forcedOn);
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+          ImGui::SetTooltip("On while Specular Occlusion is on: the occluded F0 also lowers the grazing reflection.\n"
+                            "rtx.opaqueMaterial.grazingFollowsBaseReflectivity applies again when Specular Occlusion is off.");
+        }
+      } else {
+        RemixGui::Checkbox("Grazing Reflection Follows Material F0", &OpaqueMaterialOptions::grazingFollowsBaseReflectivityObject());
+      }
+      RemixGui::Checkbox("Material Dielectric Specular", &RtxOptions::HostImport::enableMaterialDielectricSpecularObject());
+      RemixGui::Checkbox("Material Dielectric Specular: Highlights Only Where Declared", &RtxOptions::HostImport::enableDielectricSpecularDirectOnlyObject());
+      RemixGui::Checkbox("Specular Occlusion", &SpecularOcclusionOptions::enableObject());
+      if (SpecularOcclusionOptions::enable()) {
+        ImGui::Indent();
+        RemixGui::SliderFloat("Specular Occlusion Strength", &SpecularOcclusionOptions::strengthObject(), 0.0f, 1.0f, "%.2f");
+        RemixGui::Combo("Specular Occlusion Estimator", &SpecularOcclusionOptions::estimatorObject(), "Cone-Cone\0Lagarde\0");
+        ImGui::Unindent();
+      }
       ImGui::Unindent();
     }
 
@@ -5808,7 +5862,8 @@ namespace dxvk {
 
       ImGui::Indent();
 
-      if (RtCamera::enableFreeCamera()) {
+      RemixGui::Checkbox("Keep Anti-Culling With Free Camera", &RtxOptions::AntiCulling::enableWithFreeCameraObject());
+      if (RtCamera::enableFreeCamera() && !RtxOptions::AntiCulling::enableWithFreeCamera()) {
         ImGui::TextUnformatted("Off while the free camera is on.");
       } else if (ctx->getCommonObjects()->getSceneManager().isAntiCullingSupported()) {
         RemixGui::Checkbox("Anti-Culling Objects", &RtxOptions::AntiCulling::Object::enableObject());

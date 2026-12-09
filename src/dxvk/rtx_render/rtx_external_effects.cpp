@@ -49,7 +49,7 @@ namespace dxvk {
     constexpr uint32_t kFocusStateBinding = 15;
     constexpr uint32_t kProjectedDepthBinding = 16;
     // Binding 17 is kept free so that a new scene binding never moves the parameter buffer.
-    constexpr uint32_t kReservedBinding = 17;
+    constexpr uint32_t kDistortionVolumesBinding = 17;
     constexpr uint32_t kParameterDataBinding = 18;
     // A declared texture with index i is a sampled image at kUserTextureReadBinding + i
     // and a storage image at kUserTextureWriteBinding + i.
@@ -81,6 +81,7 @@ namespace dxvk {
       ExternalEffectInputExposure = 1 << 9,
       ExternalEffectInputFocusState = 1 << 10,
       ExternalEffectInputProjectedDepth = 1 << 11,
+      ExternalEffectInputDistortionVolumes = 1 << 12,
     };
 
     constexpr uint32_t kCameraMediumWater = 1u << 0;
@@ -157,12 +158,27 @@ namespace dxvk {
       // Normalized game-authored post-effect coefficients, not scene radiance.
       float gamePostFxTint[3];
       uint32_t gamePostFxTintValid;
+      // The number of volumes in the distortion volume buffer (binding 17).
+      uint32_t distortionVolumeCount;
+      // Keeps the std140 uniform block a multiple of 16 bytes while preserving existing VC offsets.
+      uint32_t distortionVolumePad[3];
     };
+
+    // One entry of the distortion volume buffer: the sphere's center relative to the camera in world axes and units,
+    // its radius, and its strength.
+    struct ExternalEffectDistortionVolume {
+      float position[3];
+      float radius;
+      float strength;
+      float padding[3];
+    };
+    static_assert(sizeof(ExternalEffectDistortionVolume) == 32);
 
     static_assert(offsetof(ExternalEffectFrameData, cameraMediumFlags) == 1356);
     static_assert(offsetof(ExternalEffectFrameData, gamePostFxTint) == 1360);
     static_assert(offsetof(ExternalEffectFrameData, gamePostFxTintValid) == 1372);
-    static_assert(sizeof(ExternalEffectFrameData) == 1376);
+    static_assert(offsetof(ExternalEffectFrameData, distortionVolumeCount) == 1376);
+    static_assert(sizeof(ExternalEffectFrameData) == 1392);
     // std140 rounds the block to a multiple of 16 and scalar layout does not,
     // so the frame layout keeps the struct a multiple of 16.
     static_assert(sizeof(ExternalEffectFrameData) % 16 == 0);
@@ -532,6 +548,7 @@ namespace dxvk {
       { kSceneLinearSamplerBinding, VK_DESCRIPTOR_TYPE_SAMPLER },
       { kFocusStateBinding, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_IMAGE_VIEW_TYPE_1D, VK_ACCESS_SHADER_READ_BIT },
       { kProjectedDepthBinding, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_IMAGE_VIEW_TYPE_2D },
+      { kDistortionVolumesBinding, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_IMAGE_VIEW_TYPE_MAX_ENUM, VK_ACCESS_SHADER_READ_BIT },
       { kParameterDataBinding, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER },
     };
 
@@ -596,11 +613,7 @@ namespace dxvk {
           continue;
         }
         if (binding < kUserTextureReadBinding) {
-          // Scene bindings are always present, except the reserved one, which gets no descriptor.
-          if (binding == kReservedBinding) {
-            error = "binding " + std::to_string(kReservedBinding) + " is reserved";
-            return false;
-          }
+          // Scene bindings are always present.
           continue;
         }
         if (binding < kUserTextureWriteBinding) {
@@ -2007,6 +2020,11 @@ namespace dxvk {
     return effect != nullptr && effect->enabled && isGameDriven(*effect);
   }
 
+  void RtxExternalEffects::setDistortionVolumes(std::vector<remixapi_DistortionVolume>&& volumes) {
+    std::lock_guard<std::mutex> lock(m_distortionMutex);
+    m_distortionVolumes = std::move(volumes);
+  }
+
   bool RtxExternalEffects::hasEffect(const std::string& id) const {
     return findEffect(id) != nullptr;
   }
@@ -2290,6 +2308,20 @@ namespace dxvk {
     frameData.gamePostFxTintValid = fork_game_state::GameStateStore::get().tryGet(
       "__postfx.tint_v1", gamePostFxTint) && parseGamePostFxTint(gamePostFxTint, frameData.gamePostFxTint);
 
+    std::array<ExternalEffectDistortionVolume, REMIXAPI_MAX_DISTORTION_VOLUMES> distortionVolumes = {};
+    {
+      std::lock_guard<std::mutex> lock(m_distortionMutex);
+      frameData.distortionVolumeCount = static_cast<uint32_t>(m_distortionVolumes.size());
+      for (size_t i = 0; i < m_distortionVolumes.size(); i++) {
+        const remixapi_DistortionVolume& v = m_distortionVolumes[i];
+        distortionVolumes[i] = { { v.position.x, v.position.y, v.position.z }, v.radius, v.strength, {} };
+      }
+    }
+    if (frameData.distortionVolumeCount != 0) {
+      availableInputs |= ExternalEffectInputDistortionVolumes;
+      frameData.availableInputs = availableInputs;
+    }
+
     ExternalEffectParameterData parameterData = {};
     parameterData.valueCount = effect->manifest.parameterValueCount;
     std::copy(effect->values.begin(), effect->values.end(), parameterData.values);
@@ -2316,6 +2348,19 @@ namespace dxvk {
     ctx->getCommandList()->trackResource<DxvkAccess::Read>(m_frameDataBuffer);
     ctx->writeToBuffer(m_parameterBuffer, 0, sizeof(parameterData), &parameterData);
     ctx->getCommandList()->trackResource<DxvkAccess::Read>(m_parameterBuffer);
+    if (m_distortionBuffer == nullptr || m_distortionBufferDevice != device) {
+      DxvkBufferCreateInfo info = {};
+      info.size = sizeof(distortionVolumes);
+      info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+      info.stages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+      info.access = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
+      m_distortionBuffer = device->createBuffer(
+        info, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+        DxvkMemoryStats::Category::RTXBuffer, "RemixFX Distortion Volumes");
+      m_distortionBufferDevice = device;
+    }
+    ctx->writeToBuffer(m_distortionBuffer, 0, sizeof(distortionVolumes), distortionVolumes.data());
+    ctx->getCommandList()->trackResource<DxvkAccess::Read>(m_distortionBuffer);
 
     ExternalEffectArgs args = {};
     args.imageSize[0] = extent.width;
@@ -2352,6 +2397,9 @@ namespace dxvk {
       kProjectedDepthBinding,
       rtOutput.m_primaryDepth.isValid() ? rtOutput.m_primaryDepth.view : nullptr,
       nullptr);
+    ctx->bindResourceBuffer(
+      kDistortionVolumesBinding,
+      DxvkBufferSlice(m_distortionBuffer, 0, m_distortionBuffer->info().size));
     ctx->bindResourceBuffer(
       kParameterDataBinding,
       DxvkBufferSlice(m_parameterBuffer, 0, m_parameterBuffer->info().size));
