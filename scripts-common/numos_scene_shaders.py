@@ -188,26 +188,53 @@ def optimize_scene_shader(target, reflection, spirvopt, spirvval):
     optimized.replace(target)
 
 
-CLOUD_HORIZON_LAYOUT_VERSION = 1
+CLOUD_HORIZON_LAYOUT_VERSION = 3
 
 CLOUD_DIRECT_AIR_TRANSMITTANCE = r'''
-// Remix Plus modification: direct 4-point Gauss-Legendre atmospheric transmittance along [0, tKm]
-// used whenever the fp16 Transmittance LUT ratio approaches subnormals/underflow (e.g. thick
-// storm Rayleigh scattering or grazing horizon rays), preventing hard channel stair-steps and
-// sudden cloud texture wipeout.
+// Remix Plus modification: when Distance Haze is active and hazeWorldScale < worldScale,
+// map the cloud's camera-to-sample distance into the same haze-km frame used by scene
+// geometry (numosWorldToAirKm) so clouds behind distant buildings never receive less
+// aerial perspective than the buildings in front of them.
+float cloudHazeDistanceScale(AtmosphereArgs args) {
+  if (args.apFroxelSizeX != 0u && args.apWorldUnitsPerKm > 0.0f &&
+      args.apWorldUnitsPerKm < args.worldUnitsPerKm) {
+    return args.worldUnitsPerKm / args.apWorldUnitsPerKm;
+  }
+  return 1.0f;
+}
+
+// Remix Plus modification: direct 8-point Gauss-Legendre atmospheric transmittance along [0, tKm]
+// in the physical sky frame (getPlanetCenter, independent of cloudVerticalOffsetWorldUnits) and
+// clamped to the top of the atmosphere, used whenever the fp16 Transmittance LUT ratio approaches
+// subnormals/underflow (e.g. thick storm/haze scattering, grazing horizon rays, or haze-scaled
+// descending paths), preventing hard channel stair-steps and sudden cloud texture wipeout.
 vec3 cloudDirectAirTransmittance(float tKm, CloudShadeContext ctx, AtmosphereArgs args) {
   if (!(tKm > 0.0f)) {
     return vec3(1.0f);
   }
-  static const float kGl4X[4] = { 0.0694318442f, 0.3300094782f, 0.6699905218f, 0.9305681558f };
-  static const float kGl4W[4] = { 0.1739274226f, 0.3260725774f, 0.3260725774f, 0.1739274226f };
-  const vec3 planetCenter = getCloudPlanetCenter(args);
+  const vec3 planetCenter = getPlanetCenter(args);
+  float tSeg = tKm;
+  float tAtm0, tAtm1;
+  if (intersectSphere(vec3(0.0f), ctx.viewDirYUp, planetCenter, args.atmosphereRadius, tAtm0, tAtm1)) {
+    tSeg = min(tSeg, max(tAtm1, 0.0f));
+  }
+  if (!(tSeg > 0.0f)) {
+    return vec3(1.0f);
+  }
+  static const float kGl8X[8] = {
+    0.0198550718f, 0.1016667613f, 0.2372337950f, 0.4082826788f,
+    0.5917173212f, 0.7627662050f, 0.8983332387f, 0.9801449282f
+  };
+  static const float kGl8W[8] = {
+    0.0506142681f, 0.1111905172f, 0.1568533229f, 0.1813418917f,
+    0.1813418917f, 0.1568533229f, 0.1111905172f, 0.0506142681f
+  };
   vec3 tau = vec3(0.0f);
   [unroll]
-  for (int i = 0; i < 4; ++i) {
-    const vec3 p = ctx.viewDirYUp * (tKm * kGl4X[i]) - planetCenter;
+  for (int i = 0; i < 8; ++i) {
+    const vec3 p = ctx.viewDirYUp * (tSeg * kGl8X[i]) - planetCenter;
     const float h = clamp(length(p) - args.planetRadius, 0.0f, args.atmosphereThickness);
-    tau += sampleAtmosphereMedium(h, args).extinction * (tKm * kGl4W[i]);
+    tau += sampleAtmosphereMedium(h, args).extinction * (tSeg * kGl8W[i]);
   }
   return exp(-max(tau, vec3(0.0f)));
 }
@@ -215,11 +242,88 @@ vec3 cloudDirectAirTransmittance(float tKm, CloudShadeContext ctx, AtmosphereArg
 
 
 def apply_cloud_horizon_fixes(source):
-    # 1) Avoid fp16 Transmittance LUT ratio underflow near the horizon under heavy scattering.
+    # 1) Keep cloud aerial perspective & air-shadow weighting in the physical sky frame
+    #    (getPlanetCenter / cameraAltitudeKm, matching SkyViewLut and apFar) and align with
+    #    hazeWorldScale when hazeWorldScale < worldScale, while avoiding fp16 LUT underflow
+    #    and heavy-haze 6-sample shadow aliasing across cloud depth gaps.
     source = replace_once(
         source,
-        'vec3 cloudAerialPerspective(float tKm, CloudShadeContext ctx, AtmosphereArgs args, out vec3 airT) {',
-        CLOUD_DIRECT_AIR_TRANSMITTANCE + '\nvec3 cloudAerialPerspective(float tKm, CloudShadeContext ctx, AtmosphereArgs args, out vec3 airT) {'
+        'vec3 cloudAirLightKeep(float tKm, CloudShadeContext ctx, AtmosphereArgs args) {',
+        CLOUD_DIRECT_AIR_TRANSMITTANCE + '\nvec3 cloudAirLightKeep(float tKm, CloudShadeContext ctx, AtmosphereArgs args) {'
+    )
+    source = replace_once(
+        source,
+        '  const vec3 planetCenterEye = getCloudPlanetCenter(args);\n'
+        '  const float jitter = g_cloudLightJitterSeed >= 0.0f ? g_cloudLightJitterSeed : 0.5f;\n'
+        '  const float dt = tKm / float(kCloudAirShadowSamples);\n'
+        '  vec3 viewT = vec3(1.0f);\n'
+        '  vec3 lightAll = vec3(0.0f);\n'
+        '  vec3 lightKept = vec3(0.0f);\n'
+        '  // Under a closed deck the air\'s multiply scattered light also comes through the deck.\n'
+        '  const float multiKeep = cloudDeckLightKeep(args).x;\n'
+        '  for (int i = 0; i < kCloudAirShadowSamples; ++i) {\n'
+        '    const vec3 posEye = ctx.viewDirYUp * (dt * (float(i) + jitter));\n'
+        '    const vec3 rel = posEye - planetCenterEye;\n'
+        '    const float r = length(rel);\n'
+        '    const float alt = clamp(r - args.planetRadius, 0.0f, args.atmosphereThickness);\n'
+        '    const float muSun = dot(rel / r, ctx.sunDirYUp);\n'
+        '    const AtmosphereMedium medium = sampleAtmosphereMedium(alt, args);\n'
+        '    const vec3 single = evalSunShadowing(posEye, ctx.sunDirYUp, AtmosphereTransmittanceLut,\n'
+        '                                         AtmosphereSkyViewSampler, args)\n'
+        '                      * (medium.rayleighScattering * phaseR + medium.mieScattering * phaseM);\n'
+        '    const vec3 multi = getAnalyticalMultiscattering(alt, muSun, args);\n'
+        '    const vec3 stepT = exp(-medium.extinction * dt);',
+        '  const vec3 planetCenterEye = getPlanetCenter(args);\n'
+        '  const float jitter = g_cloudLightJitterSeed >= 0.0f ? g_cloudLightJitterSeed : 0.5f;\n'
+        '  const float airScale = cloudHazeDistanceScale(args);\n'
+        '  float tAirSpan = tKm * airScale;\n'
+        '  float tAtm0, tAtm1;\n'
+        '  if (intersectSphere(vec3(0.0f), ctx.viewDirYUp, planetCenterEye, args.atmosphereRadius, tAtm0, tAtm1)) {\n'
+        '    tAirSpan = min(tAirSpan, max(tAtm1, 0.0f));\n'
+        '  }\n'
+        '  // Cap integration span to the optically active depth (tau <= 6) so heavy aerosol/haze\n'
+        '  // does not collapse all 6 samples into one point and jump across cloud depth gaps.\n'
+        '  const vec3 extEye = sampleAtmosphereMedium(max(args.cameraAltitudeKm, 0.0f), args).extinction;\n'
+        '  const float maxExtEye = max(max(extEye.x, extEye.y), extEye.z);\n'
+        '  if (maxExtEye > 1e-4f) {\n'
+        '    tAirSpan = min(tAirSpan, 6.0f / maxExtEye);\n'
+        '  }\n'
+        '  const float invN = 1.0f / float(kCloudAirShadowSamples);\n'
+        '  vec3 viewT = vec3(1.0f);\n'
+        '  vec3 lightAll = vec3(0.0f);\n'
+        '  vec3 lightKept = vec3(0.0f);\n'
+        '  // Under a closed deck the air\'s multiply scattered light also comes through the deck.\n'
+        '  const float multiKeep = cloudDeckLightKeep(args).x;\n'
+        '  for (int i = 0; i < kCloudAirShadowSamples; ++i) {\n'
+        '    const float u0 = float(i) * invN;\n'
+        '    const float u1 = float(i + 1) * invN;\n'
+        '    const float s0 = u0 * u0;\n'
+        '    const float s1 = u1 * u1;\n'
+        '    const float dtAir = tAirSpan * (s1 - s0);\n'
+        '    const float tAirSample = tAirSpan * (s0 + (s1 - s0) * jitter);\n'
+        '    const vec3 posAirEye = ctx.viewDirYUp * tAirSample;\n'
+        '    const vec3 posEye = posAirEye / airScale;\n'
+        '    const vec3 rel = posAirEye - planetCenterEye;\n'
+        '    const float r = length(rel);\n'
+        '    const float alt = clamp(r - args.planetRadius, 0.0f, args.atmosphereThickness);\n'
+        '    const float muSun = dot(rel / r, ctx.sunDirYUp);\n'
+        '    const AtmosphereMedium medium = sampleAtmosphereMedium(alt, args);\n'
+        '    const vec3 single = evalSunShadowing(posAirEye, ctx.sunDirYUp, AtmosphereTransmittanceLut,\n'
+        '                                         AtmosphereSkyViewSampler, args)\n'
+        '                      * (medium.rayleighScattering * phaseR + medium.mieScattering * phaseM);\n'
+        '    const vec3 multi = getAnalyticalMultiscattering(alt, muSun, args);\n'
+        '    const vec3 stepT = exp(-medium.extinction * dtAir);'
+    )
+    source = replace_once(
+        source,
+        '  const vec3 rel = ctx.viewDirYUp * tKm - getCloudPlanetCenter(args);',
+        '  const float tAirKm = tKm * cloudHazeDistanceScale(args);\n'
+        '  const vec3 rel = ctx.viewDirYUp * tAirKm - getPlanetCenter(args);'
+    )
+    source = replace_once(
+        source,
+        '    const float rEye = args.planetRadius + args.cameraWorldPosYUpKm.y;',
+        '    const float rEye = args.planetRadius + max(args.cameraAltitudeKm, 0.0f);'
     )
     source = replace_once(
         source,
@@ -232,23 +336,30 @@ def apply_cloud_horizon_fixes(source):
         '               vec3(1e-6f));\n'
         '  }\n'
         '  airT = saturate(airT);',
-        '  vec3 tNum;\n'
-        '  vec3 tDen;\n'
-        '  if (ctx.viewDirYUp.y < 0.0f && mu <= 0.0f) {\n'
-        '    tNum = sampleTransmittanceLut(AtmosphereTransmittanceLut, AtmosphereSkyViewSampler, alt, -mu, args);\n'
-        '    tDen = ctx.airTransmittanceEye;\n'
+        '  if (r < args.planetRadius) {\n'
+        '    airT = cloudDirectAirTransmittance(tAirKm, ctx, args);\n'
+        '  } else if (!ctx.airHitsGround && alt >= args.atmosphereThickness &&\n'
+        '             (ctx.viewDirYUp.y >= 0.0f || mu > 0.0f)) {\n'
+        '    airT = ctx.airTransmittanceAll;\n'
         '  } else {\n'
-        '    tNum = ctx.airTransmittanceAll;\n'
-        '    tDen = sampleTransmittanceLut(AtmosphereTransmittanceLut, AtmosphereSkyViewSampler, alt, mu, args);\n'
-        '  }\n'
-        '  const vec3 lutAirT = saturate(tNum / max(tDen, vec3(1e-6f)));\n'
-        '  const vec3 minT = min(tNum, tDen);\n'
-        '  if (any(minT < vec3(2e-3f))) {\n'
-        '    const vec3 directAirT = cloudDirectAirTransmittance(tKm, ctx, args);\n'
-        '    const vec3 lutWeight = smoothstep(vec3(2e-4f), vec3(2e-3f), minT);\n'
-        '    airT = lerp(directAirT, lutAirT, lutWeight);\n'
-        '  } else {\n'
-        '    airT = lutAirT;\n'
+        '    vec3 tNum;\n'
+        '    vec3 tDen;\n'
+        '    if (ctx.viewDirYUp.y < 0.0f && mu <= 0.0f) {\n'
+        '      tNum = sampleTransmittanceLut(AtmosphereTransmittanceLut, AtmosphereSkyViewSampler, alt, -mu, args);\n'
+        '      tDen = ctx.airTransmittanceEye;\n'
+        '    } else {\n'
+        '      tNum = ctx.airTransmittanceAll;\n'
+        '      tDen = sampleTransmittanceLut(AtmosphereTransmittanceLut, AtmosphereSkyViewSampler, alt, mu, args);\n'
+        '    }\n'
+        '    const vec3 lutAirT = saturate(tNum / max(tDen, vec3(1e-6f)));\n'
+        '    const vec3 minT = min(tNum, tDen);\n'
+        '    if (any(minT < vec3(2e-3f))) {\n'
+        '      const vec3 directAirT = cloudDirectAirTransmittance(tAirKm, ctx, args);\n'
+        '      const vec3 lutWeight = smoothstep(vec3(2e-4f), vec3(2e-3f), minT);\n'
+        '      airT = lerp(directAirT, lutAirT, lutWeight);\n'
+        '    } else {\n'
+        '      airT = lutAirT;\n'
+        '    }\n'
         '  }'
     )
     # 2) Keep meanCloudDepthKm weighted by view-ray cloud optical contribution (independent of airT)
@@ -276,17 +387,45 @@ def apply_cloud_horizon_fixes(source):
     return source
 
 
+def apply_cloud_cirrus_fixes(source):
+    # Align cirrus aerial perspective with hazeWorldScale when hazeWorldScale < worldScale.
+    source = replace_once(
+        source,
+        '  const vec3 toHit = hit + toEye;\n'
+        '  const float hitLength = length(toHit);\n'
+        '  const float hitMu = dot(viewDirYUp, toHit) / hitLength;\n'
+        '  const vec3 eyeUpward = sampleTransmittanceLut(transmittanceLut, lutSampler, max(eyeLength - args.planetRadius, 0.0f), eyeMu, args);\n'
+        '  const vec3 hitUpward = sampleTransmittanceLut(transmittanceLut, lutSampler, max(hitLength - args.planetRadius, 0.0f), hitMu, args);',
+        '  const float cirrusAirScale = (args.apFroxelSizeX != 0u && args.apWorldUnitsPerKm > 0.0f &&\n'
+        '                                args.apWorldUnitsPerKm < args.worldUnitsPerKm)\n'
+        '    ? (args.worldUnitsPerKm / args.apWorldUnitsPerKm) : 1.0f;\n'
+        '  const vec3 toHit = hit * cirrusAirScale + toEye;\n'
+        '  const float hitLength = length(toHit);\n'
+        '  const float hitMu = dot(viewDirYUp, toHit) / hitLength;\n'
+        '  const vec3 eyeUpward = sampleTransmittanceLut(transmittanceLut, lutSampler, max(eyeLength - args.planetRadius, 0.0f), eyeMu, args);\n'
+        '  const float hitAlt = max(hitLength - args.planetRadius, 0.0f);\n'
+        '  const vec3 hitUpward = hitAlt >= args.atmosphereThickness\n'
+        '    ? vec3(1.0f)\n'
+        '    : sampleTransmittanceLut(transmittanceLut, lutSampler, hitAlt, hitMu, args);'
+    )
+    return source
+
+
 def build_cloud_horizon_shaders(numos, slangc, out, reflection, flags, spirvopt=None, spirvval=None):
     overlay = out / 'cloud_horizon_source'
     lib = overlay / 'numos' / 'lib'
     lib.mkdir(parents=True, exist_ok=True)
     raw = (numos / 'shaders/numos/lib/cloud_march_common.slangh').read_text(encoding='utf-8')
     (lib / 'cloud_march_common.slangh').write_text(apply_cloud_horizon_fixes(raw), encoding='utf-8')
+    raw_cirrus = (numos / 'shaders/numos/lib/cloud_cirrus.slangh').read_text(encoding='utf-8')
+    (lib / 'cloud_cirrus.slangh').write_text(apply_cloud_cirrus_fixes(raw_cirrus), encoding='utf-8')
 
     cloud_render_entry = overlay / 'cloud_render.comp.slang'
     cloud_render_entry.write_bytes((numos / 'shaders/numos/passes/cloud_render.comp.slang').read_bytes())
     cloud_dome_entry = overlay / 'cloud_secondary_lut.comp.slang'
     cloud_dome_entry.write_bytes((numos / 'shaders/numos/passes/cloud_secondary_lut.comp.slang').read_bytes())
+    cloud_cirrus_entry = overlay / 'cloud_cirrus_composite.comp.slang'
+    cloud_cirrus_entry.write_bytes((numos / 'shaders/numos/passes/cloud_cirrus_composite.comp.slang').read_bytes())
 
     variants = [
         ('cloud_render', cloud_render_entry, []),
@@ -298,6 +437,7 @@ def build_cloud_horizon_shaders(numos, slangc, out, reflection, flags, spirvopt=
         ('cloud_render_fallback', cloud_render_entry, ['-DCLOUD_SCREEN_FALLBACK=1']),
         ('cloud_render_fallback_fast', cloud_render_entry, ['-DCLOUD_SCREEN_FALLBACK=1', '-DCLOUD_SUN_BEER_MAP=1']),
         ('cloud_secondary_lut', cloud_dome_entry, []),
+        ('cloud_cirrus_composite', cloud_cirrus_entry, []),
     ]
     abi = lambda value: (value[0], value[1], [binding[:-1] for binding in value[2]])
     for name, entry, defines in variants:

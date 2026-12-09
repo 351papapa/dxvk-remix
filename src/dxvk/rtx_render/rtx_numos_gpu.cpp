@@ -575,12 +575,13 @@ namespace dxvk {
         id == numos::PassId::cloud_render_march_full_fast ||
         id == numos::PassId::cloud_render_fallback ||
         id == numos::PassId::cloud_render_fallback_fast ||
-        id == numos::PassId::cloud_secondary_lut;
+        id == numos::PassId::cloud_secondary_lut ||
+        id == numos::PassId::cloud_cirrus_composite;
       if (isCloudHorizonPass) {
-        auto cloudWords = loadSidecarSpirv(info, m_spirvDirectory, ".cloud.spv", 1);
+        auto cloudWords = loadSidecarSpirv(info, m_spirvDirectory, ".cloud.spv", 3);
         if (!cloudWords.empty()) {
           words = std::move(cloudWords);
-          Logger::info(str::format("NUMOS: cloud horizon fix ready for ", info.name));
+          Logger::info(str::format("NUMOS: cloud horizon/haze fix ready for ", info.name));
         }
       }
     }

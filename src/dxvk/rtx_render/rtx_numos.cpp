@@ -120,7 +120,7 @@ namespace dxvk {
     // RemixCoreVC assigns these handle ranges to lens-matched fixtures.
     // Malibu's brighter room needs stronger scattering and a gentler distance taper.
     constexpr ExternalLightRange kVcClubSpotlightRanges[] = {
-      {4726, 0, 23, 26.0f, 56.0f},
+      {4726, 0, 42, 26.0f, 56.0f},
       {4711, 0, 14, 20.0f, 32.0f},
       {4711, 18, 26, 20.0f, 32.0f},
     };
@@ -646,7 +646,7 @@ namespace dxvk {
     const auto& lightManager = ctx.getSceneManager().getLightManager();
     const auto* lighthouse = m_impl->lighthouseBeamAvailable
       ? lightManager.findExternalLight(reinterpret_cast<remixapi_LightHandle>(kVcLighthouseLight)) : nullptr;
-    std::array<ClubSpotlight, 48> clubSpotlights;
+    std::array<ClubSpotlight, 80> clubSpotlights;
     auto clubSpotlightsEnd = clubSpotlights.begin();
     const auto lightOrder = std::less<const RtLight*>{};
     if (m_impl->lighthouseBeamAvailable) {

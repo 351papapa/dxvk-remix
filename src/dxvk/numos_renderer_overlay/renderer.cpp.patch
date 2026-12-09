@@ -5,7 +5,12 @@ base-sha256 464d5e7f29c374459a1e68cfc320c1ef3ea858d9d91be026b936b5959525a618
 +// Modified by Remix Plus for weather-transition cloud scheduling.
 @@ -116,0 +118 @@
 +    args.padCirrus2                 = 0.0f;  // Per-frame flag for additive near beams.
-@@ -1306,0 +1309 @@
+@@ -1257 +1259,3 @@
+-    args.apCameraAltitudeKm = args.cameraAltitudeKm * (args.worldUnitsPerKm / args.apWorldUnitsPerKm);
++    args.apCameraAltitudeKm = args.apWorldUnitsPerKm < args.worldUnitsPerKm
++      ? args.cameraAltitudeKm
++      : args.cameraAltitudeKm * (args.worldUnitsPerKm / args.apWorldUnitsPerKm);
+@@ -1306,0 +1311 @@
 +    args.padCirrus2 = localLightsActive && m_apHasBeforeHandoffBeams ? 1.0f : 0.0f;
 @@ -1709,0 +1713 @@
 +  bool cloudTopologyChanged = false;
