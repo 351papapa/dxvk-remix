@@ -107,6 +107,11 @@ namespace dxvk {
       VolumetricWeatherPreset volumetric;
       WaterWeatherState water;
       NumosNightSkyPreset nightSky;
+      // Lines written `v3.<key> = <value>`: applied over the preset only while rtx.atmosphere.hazeMode is not
+      // Legacy, so a preset can move its fog to the v3 haze (cloud layer 2 off, height or rolling fog on)
+      // without changing the legacy look.
+      std::unique_ptr<numos::Settings> v3Values;  // only the keys in `v3Set` mean anything
+      std::vector<bool> v3Set;           // indexed like numos::settingInfos()
       bool dirty = false;                // edited since the last load or save
       bool numosBuiltIn = false;         // the name of one of NUMOS's presets (it can be reset)
 

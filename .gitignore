@@ -69,6 +69,13 @@ tests/rtx/unit/*
 !tests/rtx/unit/test_local_coronas.cpp
 !tests/rtx/unit/test_water_medium.cpp
 !tests/rtx/unit/test_wetness_retention.cpp
+!tests/rtx/unit/test_dxso_ctab.cpp
+!tests/rtx/unit/test_shader_light.cpp
+!tests/rtx/unit/test_shader_math.cpp
+!tests/rtx/unit/test_shader_matrix.cpp
+!tests/rtx/unit/test_shader_modulation.cpp
+!tests/rtx/unit/test_shader_material.cpp
+!tests/rtx/unit/test_auto_camera.cpp
 
 # Per-contributor auto-deploy targets, dot-sourced by scripts/build.ps1
 /scripts/auto-deploy.local.ps1

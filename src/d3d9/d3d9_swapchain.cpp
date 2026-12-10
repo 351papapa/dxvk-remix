@@ -20,6 +20,7 @@
 * DEALINGS IN THE SOFTWARE.
 */
 #include "d3d9_swapchain.h"
+#include "d3d9_input_hooks.h"
 #include "../dxvk/dxvk_perf_counters.h"
 #include "d3d9_surface.h"
 #include "d3d9_monitor.h"
@@ -32,6 +33,7 @@
 #include "../util/util_sentry.h"
 #include "../util/util_string.h"
 #include "../dxvk/rtx_render/rtx_bridge_message_channel.h"
+#include "../dxvk/rtx_render/rtx_overlay_window.h"
 #include "../dxvk/dxvk_scoped_annotation.h"
 
 #include <algorithm>
@@ -160,6 +162,14 @@ namespace dxvk {
   }
   // NV-DXVK end
 
+  // Returns rtx.holdGameInputInNativeHosts as read at start, since the hooks and the overlay's raw input registration
+  // are set up once.
+  static bool holdsNativeGameInput() {
+    static const bool s_holds = !env::isRemixBridgeActive() && GameOverlay::holdGameInputInNativeHosts();
+    return s_holds;
+  }
+
+
   struct D3D9WindowData {
     bool unicode;
     bool filter;
@@ -233,6 +243,24 @@ namespace dxvk {
   }
 
 
+  // Unhooks every window still hooked for the swapchain. A swapchain that presented to more than one window, such as
+  // a game that moves from its launcher window to its game window, keeps the earlier windows hooked, and a message
+  // to one of them after the swapchain is gone would use the destroyed swapchain.
+  void ResetWindowProcsOf(const D3D9SwapChainEx* pSwapchain) {
+    std::lock_guard lock(g_windowProcMapMutex);
+
+    std::vector<HWND> windows;
+    for (const auto& [window, data] : g_windowProcMap) {
+      if (data.swapchain == pSwapchain) {
+        windows.push_back(window);
+      }
+    }
+    for (HWND window : windows) {
+      ResetWindowProc(window);
+    }
+  }
+
+
   void D3D9SwapChainEx::HookWindowProc(HWND window) {
     std::lock_guard lock(g_windowProcMapMutex);
 
@@ -247,6 +275,10 @@ namespace dxvk {
         window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(D3D9WindowProc)));
     windowData.swapchain = this;
     g_windowProcMap[window] = std::move(windowData);
+
+    if (holdsNativeGameInput() && !installInputHooks()) {
+      ONCE(Logger::warn("[Input] The cursor and key state functions could not be hooked. The game keeps its input while the Remix menu is open."));
+    }
 
     // NV-DXVK start: App Controlled FSE
     if (windowData.proc == nullptr) {
@@ -294,9 +326,9 @@ namespace dxvk {
     // Swapchain may be publicly dead, but is kept internally alive for some reason,
     // so it wasn't removed from g_windowProcMap. Attempting to reference windowData.swapchain
     // may result in referencing invalidated handles/values.
-    windowData.swapchain->AddRef();
-    const auto swapchainRefCnt = windowData.swapchain->Release();
-    const bool bSkipSwapchainActions = (swapchainRefCnt == 0);
+    // The count is read, not taken with AddRef and Release: the display mode change in the swapchain's constructor
+    // sends messages here before anything holds a reference, and that pair would destroy the swapchain.
+    const bool bSkipSwapchainActions = windowData.swapchain->GetPublicRefCount() == 0;
     if(bSkipSwapchainActions) {
       ONCE(Logger::warn("[D3D9WindowProc] Swapchain handle is invalid, some of its values may not be correct."));
     }
@@ -354,6 +386,20 @@ namespace dxvk {
           windowData.swapchain->ReleaseFullscreenExclusive();
         }
       }
+    }
+
+    // Without the bridge client, the game's keyboard and mouse messages are held here while the menu is open.
+    // The menu has read them above. Raw input still goes to DefWindowProc, which frees its data.
+    // Key and button releases reach the game, so a key held when the menu opened is not stuck down after it closes.
+    const bool releaseMessage = message == WM_KEYUP || message == WM_SYSKEYUP || message == WM_LBUTTONUP ||
+                                message == WM_RBUTTONUP || message == WM_MBUTTONUP || message == WM_XBUTTONUP;
+    const bool inputMessage = (message >= WM_KEYFIRST && message <= WM_KEYLAST) ||
+                              (message >= WM_MOUSEFIRST && message <= WM_MOUSELAST) || message == WM_INPUT;
+    if (windowData.proc && inputMessage && !releaseMessage && holdsNativeGameInput() && RtxOptions::blockInputToGameInUI() &&
+        RtxOptions::showUI() != UIType::None) {
+      return message == WM_INPUT
+        ? CallCharsetFunction(DefWindowProcW, DefWindowProcA, unicode, window, message, wParam, lParam)
+        : 0;
     }
 
     if (windowData.proc) {
@@ -461,8 +507,13 @@ namespace dxvk {
 
     DestroyBackBuffers();
 
-    ResetWindowProc(m_window);
+    ResetWindowProcsOf(this);
     RestoreDisplayMode(m_monitor);
+
+    // A Remix API host may shut the runtime down with the menu open, after which no present releases the input.
+    if (holdsNativeGameInput()) {
+      holdGameInput(false);
+    }
 
     m_device->waitForSubmission(&m_presentStatus);
 
@@ -563,6 +614,11 @@ namespace dxvk {
     const RGNDATA* pDirtyRegion,
           DWORD    dwFlags) {
     ScopedCpuProfileZone();
+
+    // A game that loads the runtime itself has no bridge client to hold its input while the menu is open.
+    if (holdsNativeGameInput()) {
+      holdGameInput(RtxOptions::blockInputToGameInUI() && RtxOptions::showUI() != UIType::None);
+    }
 
     // NV-DXVK start: Restart RTX capture on the new frame
     {

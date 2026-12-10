@@ -27,9 +27,10 @@ namespace dxvk {
     constexpr size_t kPlaceholderBufferBytes = 65536;
     // NUMOS binds its cloud lens at slot 30. Keep this in sync with numos_scene_shaders.py.
     constexpr uint32_t kCloudSceneTlasSlot = 32;
-    static_assert(sizeof(numos::AerialPerspectiveLight) == 64, "NUMOS haze light layout changed");
+    static_assert(sizeof(numos::AerialPerspectiveLight) == 80, "NUMOS haze light layout changed");
     static_assert(offsetof(numos::AerialPerspectiveLight, influenceRadius) == 12, "NUMOS haze reach offset changed");
     static_assert(offsetof(numos::AerialPerspectiveLight, coneAxis) == 32, "NUMOS haze shaping offset changed");
+    static_assert(offsetof(numos::AerialPerspectiveLight, padLight2) == 76, "NUMOS haze beam flag offset changed");
 
     std::vector<uint32_t> loadSidecarSpirv(const numos::PassInfo& info, const std::string& directory,
                                              const char* suffix, uint32_t layoutVersion = 0) {
@@ -410,7 +411,7 @@ namespace dxvk {
         std::memcpy(m_hazeUploadLights.data(), data, size);
         for (numos::AerialPerspectiveLight& light : m_hazeUploadLights) {
           // NUMOS uses a zero axis for unshaped lights, including its lightning flash.
-          if (light.padLight1 == 0.0f && (light.coneAxis.x != 0.0f || light.coneAxis.y != 0.0f || light.coneAxis.z != 0.0f)) {
+          if (light.padLight2 == 0.0f && (light.coneAxis.x != 0.0f || light.coneAxis.y != 0.0f || light.coneAxis.z != 0.0f)) {
             light.influenceRadius = NumosHazeLights::cappedReach(light.influenceRadius, m_hazeSpotlightReachWorld);
           }
         }

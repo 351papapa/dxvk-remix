@@ -1,12 +1,12 @@
-base-sha256 220753f977b8d85193a67c9e1d59b55ee5bb84c75a113c77c129df40b3c30f2e
+base-sha256 d13a6cc1525ccc4fd4dd6b2363dc268cbb97a8e557f7522057a3b1092e0093e2
 --- a/include/numos/renderer.h
 +++ b/include/numos/renderer.h
 @@ -1,0 +2 @@
 +// Modified by Remix Plus for weather-transition cloud scheduling.
-@@ -72,0 +74,3 @@
+@@ -78,0 +80,3 @@
 +  // Optional finite reach and minimum local in-scattering in inverse km.
 +  float   beamReach = 0.0f;
 +  float   beamScatteringFloor = 0.0f;
-@@ -287,0 +292,2 @@
+@@ -347,0 +352,2 @@
 +  // Set before beginFrame. A continuous blend can reuse nearby cloud bakes.
 +  void setWeatherBlending(bool blending);

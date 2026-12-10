@@ -26,6 +26,7 @@
 #include "rtx_composite.h"
 #include "rtx_water.h"
 #include "rtx_water_visibility.h"
+#include "rtx_numos.h"
 #include "rtx_numos_weather.h"
 #include "../../util/util_env.h"
 
@@ -677,10 +678,13 @@ namespace dxvk {
     return state;
   }
 
+  bool RtxGlobalVolumetrics::enabledThisFrame() {
+    return enable() && !RtxNumos::hazeReplacesVolumetrics();
+  }
+
   VolumeArgs RtxGlobalVolumetrics::getVolumeArgs(CameraManager const& cameraManager, FogState const& fogState, bool enablePortalVolumes, const VolumetricWeatherState& weather) const {
     const WaterSystem& waterSystem = m_device->getCommon()->metaWater();
     const WaterMediumState water = getWeatherCameraWaterMedium(waterSystem.cameraMedium(), m_device->getCommon()->metaNumosWeather());
-
     // Calculate the volumetric parameters from options and the fixed function fog state.
 
     // Note: Volumetric transmittance color option is in gamma space, so must be converted to linear for usage in the volumetric system.
@@ -808,7 +812,7 @@ namespace dxvk {
     volumeArgs.froxelMaxDistance = (water.active ? froxelMaxDistanceMeters() : weather.froxelMaxDistanceMeters) * RtxOptions::getMeterToWorldUnitScale();
     volumeArgs.froxelFireflyFilteringLuminanceThreshold = froxelFireflyFilteringLuminanceThreshold();
     volumeArgs.attenuationCoefficient = volumetricAttenuationCoefficient;
-    volumeArgs.enable = water.active || (enable() && canUsePhysicalFog);
+    volumeArgs.enable = water.active || (enabledThisFrame() && canUsePhysicalFog);
     volumeArgs.enableTranslucentShadows = volumeArgs.enable && (water.active || weather.enableTranslucentShadows);
     volumeArgs.attenuateSurfaceEmission = !emissionIgnoresFog();
     // The fog integral (RTXDI's integrateVolumetricNEE) adds multiScatteringEstimate to the cached radiance and scales the sum
@@ -1105,7 +1109,7 @@ namespace dxvk {
     // A change of size drops history, as a restart of the cache does.
     const FroxelConsumerCacheQuality quality = consumerCacheQuality();
     const bool waterActive = m_device->getCommon()->metaWater().cameraMedium().active;
-    const bool fullCache = enable() || waterActive || quality == FroxelConsumerCacheQuality::Full;
+    const bool fullCache = enabledThisFrame() || waterActive || quality == FroxelConsumerCacheQuality::Full;
     const FroxelConsumerCacheQuality reduction = fullCache ? FroxelConsumerCacheQuality::Off : quality;
     const bool cacheActive = fullCache || reduction != FroxelConsumerCacheQuality::Off;
     const bool volumetricsReduced = PtPerformance::active() && PtPerformance::reducedVolumetrics();

@@ -59,10 +59,31 @@ If the problem stays, report it with the log and a screenshot.
 
 Press **Alt+Delete** to show or hide it.
 
+## A 64-bit game reacts to the mouse and keys while the menu is open
+
+!!! info "On `dev`, not in a release yet"
+
+32-bit games run through the bridge, which keeps the menu's input from the game. A 64-bit game loads Remix in its
+own process, and some of them still read the mouse and keys. Turn on **Hold Game Input in Native Hosts (restart)** in
+the developer menu's **Developer Options** (`rtx.holdGameInputInNativeHosts = True` in `rtx.conf`) and restart the game. It needs
+`rtx.blockInputToGameInUI` on, which is the default (Alt+Backspace toggles it).
+
+This holds the cursor, the keys the game checks and the mouse and keyboard messages of the game window. A game that reads
+the mouse and keyboard through DirectInput still reacts while the menu is open.
+
 ## Alt-tab
 
 Alt-tab back into a fullscreen 32-bit game no longer shows a garbage frame, and a second game window no longer breaks
 the frame. If alt-tab still misbehaves in a game, report it with the logs.
+
+## A 32-bit game is blurry or the wrong size with display scaling
+
+!!! info "On `dev`, not in a release yet"
+
+With Windows display scaling above 100%, the bridge now makes the game DPI aware as soon as it loads, so the window
+and the image use the display's real pixels. If a game's own dialogs or launcher look wrong after this, set
+`client.enableDpiAwareness = False` in `.trex/bridge.conf` to leave DPI awareness to the game, as before. A game that
+loads `d3d9.dll` only after it has created its window is not changed.
 
 ## AMD and Intel GPUs
 

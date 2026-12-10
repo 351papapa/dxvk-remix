@@ -300,6 +300,9 @@ enum class FroxelConsumerCacheQuality : int {
     static VolumetricWeatherState baseWeatherState();
     VolumeArgs getVolumeArgs(CameraManager const& cameraManager, FogState const& fogState, bool enablePortalVolumes, const VolumetricWeatherState& weather) const;
 
+    // rtx.volumetrics.enable, unless NUMOS's haze replaces the volumetrics (RtxNumos::hazeReplacesVolumetrics).
+    static bool enabledThisFrame();
+
     void dispatch(class RtxContext* ctx, const Resources::RaytracingOutput& rtOutput, uint32_t numActiveFroxelVolumes);
 
     // Whether the froxel radiance cache is built this frame (latched in onFrameBegin).

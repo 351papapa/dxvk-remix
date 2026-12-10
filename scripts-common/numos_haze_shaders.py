@@ -25,8 +25,8 @@ from numos_scene_shaders import fnv1a, optimize_scene_shader, replace_once, spec
 
 
 SOURCE_HASHES = {
-    'lib/aerial_perspective_lights.slangh': '98fad3b204aad07daa4b61c5f1242db3ab69efb98a9a90e692c887c741d9efa3',
-    'passes/aerial_perspective_light_cull.comp.slang': 'da64aa71835d7b2eed0853fc0523485c69cbee3d37906d2fb6ed71b6f231036a',
+    'lib/aerial_perspective_lights.slangh': '72ec311b000fefccccf5db2e4a9bb8e62afe79a167f8479eb316a96d2e8ae21c',
+    'passes/aerial_perspective_light_cull.comp.slang': '8c70fcf9b5b8769908f1887684a6dabcda8671a8d0c06313fa9e10359cae7e1f',
     'passes/aerial_perspective_froxel_lighting.comp.slang': '0b5466468e39944f93a8b9bb40a2b88d30d43aa6aa213c3c67741a6b7a890d7f',
 }
 LAYOUT_VERSION = 1
@@ -114,7 +114,7 @@ def add_finite_spot_beam(source, clip_source):
         '    float b = min(endWorld, t0 + light.influenceRadius);')
     source = replace_once(source,
         '    if (!apHazeRayMayContribute(light, toLight, dirWorld, a, b)) {',
-        '    const bool narrowBeam = light.padLight1 > 0.0f;\n'
+        '    const bool narrowBeam = light.padLight2 > 0.0f;\n'
         '    const bool contributes = narrowBeam\n'
         '      ? apClipSpotBeam(light, toLight, dirWorld, t0, a, b)\n'
         '      : apHazeRayMayContribute(light, toLight, dirWorld, a, b);\n'
@@ -131,8 +131,8 @@ def add_finite_spot_beam(source, clip_source):
         '      if (narrowBeam) {\n'
         "        // Add just enough neutral scattering for this light's shaft. Camera transmittance below\n"
         '        // still uses the global medium, so this never changes scene fog or other lights.\n'
-        '        const float meanScattering = dot(m.atmosphere.scattering, vec3(1.0f / 3.0f)) + m.fogScattering;\n'
-        '        m.fogScattering += max(light.padLight1 - meanScattering, 0.0f);\n'
+        '        const float meanScattering = dot(m.atmosphere.scattering + m.fogScattering, vec3(1.0f / 3.0f));\n'
+        '        m.fogScattering += vec3(max(light.padLight2 - meanScattering, 0.0f));\n'
         '      }')
 
 
@@ -172,6 +172,7 @@ def generate_haze_overlay(numos, overlay):
         '    return;\n'
         '  }',
         '  const uint lightCount = args.apLocalLightCount;\n'
+        '  const bool v3 = args.apHazeMode != 0u;\n'
         '  const uint groupSize = apHazeGroupSize(lightCount);\n'
         '  uint groupWords[16];\n'
         '  [unroll]\n'
@@ -179,6 +180,10 @@ def generate_haze_overlay(numos, overlay):
         '    groupWords[word] = 0u;\n'
         '  }\n'
         '  if (lightCount == 0u) {\n'
+        '    if (v3) {\n'
+        '      aerialPerspectiveLightClusters[clusterOffset] = 0u;\n'
+        '      return;\n'
+        '    }\n'
         '    aerialPerspectiveLightClusters[clusterOffset] = kApHazeBitsetMarker;\n'
         '    [unroll]\n'
         '    for (uint word = 0u; word < 16u; ++word) {\n'
@@ -187,19 +192,60 @@ def generate_haze_overlay(numos, overlay):
         '    return;\n'
         '  }')
     cull = replace_once(cull,
-        '    // The CPU sorts the list by importance, so stopping at the cap keeps the brightest lights.\n'
-        '    const uint tileCap = clamp(args.apLocalLightTileMaxCount, 1u, AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_TILE);\n'
+        '    const bool v3 = args.apHazeMode != 0u;\n'
+        '    const uint tileCap = v3 ? min(args.hazeGlowTileCap, AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_TILE)\n'
+        '                            : clamp(args.apLocalLightTileMaxCount, 1u, AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_TILE);\n'
         '    uint count = 0u;\n'
-        '    for (uint lightIndex = 0u; lightIndex < lightCount && count < tileCap; ++lightIndex) {',
+        '    for (uint lightIndex = 0u; lightIndex < lightCount && count < tileCap; ++lightIndex) {\n'
+        '      const AerialPerspectiveLight light = aerialPerspectiveLights[lightIndex];\n'
+        '      const vec3 rel = light.position - args.cameraPosition;\n'
+        '      const float reach = v3 ? min(hazeGlowReach(light, length(rel), args), light.influenceRadius) : light.influenceRadius;\n'
+        '      bool outside = false;\n'
+        '      [unroll]\n'
+        '      for (uint k = 0u; k < 4u; ++k) {\n'
+        '        outside = outside || dot(rel, planes[k]) < -reach;\n'
+        '      }\n'
+        '      if (!outside) {\n'
+        '        aerialPerspectiveLightClusters[clusterOffset + 1u + count] = lightIndex;\n'
+        '        ++count;\n'
+        '      }\n'
+        '    }\n'
+        '    aerialPerspectiveLightClusters[clusterOffset] = count;',
+        '    if (v3) {\n'
+        '      const uint tileCap = min(args.hazeGlowTileCap, AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_TILE);\n'
+        '      uint count = 0u;\n'
+        '      for (uint lightIndex = 0u; lightIndex < lightCount && count < tileCap; ++lightIndex) {\n'
+        '        const AerialPerspectiveLight light = aerialPerspectiveLights[lightIndex];\n'
+        '        const vec3 rel = light.position - args.cameraPosition;\n'
+        '        const float reach = min(hazeGlowReach(light, length(rel), args), light.influenceRadius);\n'
+        '        bool outside = false;\n'
+        '        [unroll]\n'
+        '        for (uint k = 0u; k < 4u; ++k) {\n'
+        '          outside = outside || dot(rel, planes[k]) < -reach;\n'
+        '        }\n'
+        '        if (!outside) {\n'
+        '          aerialPerspectiveLightClusters[clusterOffset + 1u + count] = lightIndex;\n'
+        '          ++count;\n'
+        '        }\n'
+        '      }\n'
+        '      aerialPerspectiveLightClusters[clusterOffset] = count;\n'
+        '      return;\n'
+        '    }\n'
         '    uint count = 0u;\n'
-        '    for (uint lightIndex = 0u; lightIndex < lightCount; ++lightIndex) {')
-    cull = replace_once(cull, 'outside = outside || dot(rel, planes[k]) < -light.influenceRadius;',
-                         'outside = outside || apHazeOutsidePlane(light, rel, planes[k]);')
-    cull = replace_once(cull,
-        '        aerialPerspectiveLightClusters[clusterOffset + 1u + count] = lightIndex;',
+        '    for (uint lightIndex = 0u; lightIndex < lightCount; ++lightIndex) {\n'
+        '      const AerialPerspectiveLight light = aerialPerspectiveLights[lightIndex];\n'
+        '      const vec3 rel = light.position - args.cameraPosition;\n'
+        '      bool outside = false;\n'
+        '      [unroll]\n'
+        '      for (uint k = 0u; k < 4u; ++k) {\n'
+        '        outside = outside || apHazeOutsidePlane(light, rel, planes[k]);\n'
+        '      }\n'
+        '      if (!outside) {\n'
         '        const uint group = lightIndex / groupSize;\n'
-        '        groupWords[group >> 5u] |= 1u << (group & 31u);')
-    cull = replace_once(cull, '    aerialPerspectiveLightClusters[clusterOffset] = count;',
+        '        groupWords[group >> 5u] |= 1u << (group & 31u);\n'
+        '        ++count;\n'
+        '      }\n'
+        '    }\n'
         '    [unroll]\n'
         '    for (uint word = 0u; word < 16u; ++word) {\n'
         '      aerialPerspectiveLightClusters[clusterOffset + 1u + word] = groupWords[word];\n'
@@ -227,13 +273,25 @@ def generate_haze_overlay(numos, overlay):
         '    aerialPerspectiveLightClusters[clusterOffset + 1u + written] = lightIndex;\n\n'
         '    // The CPU sorts the list by importance, so stopping at the cap keeps the brightest lights.\n'
         '    ++written;\n'
-        '    if (written >= AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_CLUSTER) {\n'
+        '    if (written >= min(max(args.apLightClusterCap, 1u), AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_CLUSTER)) {\n'
         '      break;\n'
         '    }',
-        '    const uint group = lightIndex / groupSize;\n'
-        '    groupWords[group >> 5u] |= 1u << (group & 31u);\n'
-        '    ++written;')
+        '    if (v3) {\n'
+        '      aerialPerspectiveLightClusters[clusterOffset + 1u + written] = lightIndex;\n'
+        '      ++written;\n'
+        '      if (written >= min(max(args.apLightClusterCap, 1u), AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_CLUSTER)) {\n'
+        '        break;\n'
+        '      }\n'
+        '    } else {\n'
+        '      const uint group = lightIndex / groupSize;\n'
+        '      groupWords[group >> 5u] |= 1u << (group & 31u);\n'
+        '      ++written;\n'
+        '    }')
     cull = replace_once(cull, '  aerialPerspectiveLightClusters[clusterOffset] = written;',
+        '  if (v3) {\n'
+        '    aerialPerspectiveLightClusters[clusterOffset] = written;\n'
+        '    return;\n'
+        '  }\n'
         '  [unroll]\n'
         '  for (uint word = 0u; word < 16u; ++word) {\n'
         '    aerialPerspectiveLightClusters[clusterOffset + 1u + word] = groupWords[word];\n'

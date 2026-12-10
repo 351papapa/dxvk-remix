@@ -29,13 +29,14 @@ namespace dxvk {
   namespace {
     constexpr uint32_t kFrameLimit = 300;
     constexpr uint32_t kLightLimit = 4096;
-    constexpr uint32_t kColumnWords = 17;
+    constexpr uint32_t kColumnWords = AERIAL_PERSPECTIVE_LIGHT_TILE_STRIDE;
     constexpr uint32_t kColumnMarker = 0x80000000u;
     constexpr uint32_t kSlotCount = 4;
     constexpr uint32_t kReadDelayFrames = 8;
     constexpr size_t kLightOffset = (sizeof(numos::AtmosphereArgs) + 15) & ~size_t(15);
-    static_assert(sizeof(numos::AerialPerspectiveLight) == 64, "NUMOS AP light layout changed");
-    static_assert(AERIAL_PERSPECTIVE_LIGHT_CLUSTER_STRIDE == kColumnWords, "NUMOS AP column layout changed");
+    static_assert(sizeof(numos::AerialPerspectiveLight) == 80, "NUMOS AP light layout changed");
+    static_assert(AERIAL_PERSPECTIVE_LIGHT_CLUSTER_STRIDE == 33, "NUMOS AP cluster layout changed");
+    static_assert(AERIAL_PERSPECTIVE_LIGHT_TILE_STRIDE == kColumnWords, "NUMOS AP column layout changed");
 
     // Recycled timestamp queries can still report the old result before the init
     // command buffer resets them. Resource retirement additionally proves that the
@@ -132,8 +133,8 @@ namespace dxvk {
       out.grouped = (words[0] & kColumnMarker) != 0;
       out.candidateCount = words[0] & ~kColumnMarker;
       if (!out.grouped) {
-        out.valid = out.candidateCount <= 16;
-        for (uint32_t i = 0; i < std::min(out.candidateCount, 16u); ++i) {
+        out.valid = out.candidateCount <= AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_TILE;
+        for (uint32_t i = 0; i < std::min(out.candidateCount, AERIAL_PERSPECTIVE_MAX_LIGHTS_PER_TILE); ++i) {
           if (words[i + 1] < lightCount) {
             out.indices.push_back(words[i + 1]);
           } else {
@@ -566,8 +567,9 @@ namespace dxvk {
       const auto x = screenTile(p.normalizedTiles[t][0], args.apFroxelSizeX, args.apLocalLightTilesX);
       const auto y = screenTile(p.normalizedTiles[t][1], args.apFroxelSizeY, args.apLocalLightTilesY);
       slot.tiles[t] = { x, y };
-      sourceOffsets[t] = (size_t(args.apLocalLightTilesX) * args.apLocalLightTilesY * args.apFroxelSlices +
-                          size_t(y) * args.apLocalLightTilesX + x) * kColumnWords * sizeof(uint32_t);
+      sourceOffsets[t] = (size_t(args.apLocalLightTilesX) * args.apLocalLightTilesY * args.apFroxelSlices *
+                            AERIAL_PERSPECTIVE_LIGHT_CLUSTER_STRIDE +
+                          (size_t(y) * args.apLocalLightTilesX + x) * AERIAL_PERSPECTIVE_LIGHT_TILE_STRIDE) * sizeof(uint32_t);
       if (!fits(*clustersBinding, clustersBuffer, sourceOffsets[t], kColumnWords * sizeof(uint32_t))) {
         p.drop("columnRange");
         return;

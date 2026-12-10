@@ -54,6 +54,44 @@ tests += exe
 exe = executable('test_draw_capture', files('test_draw_capture.cpp'), win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_draw_capture', exe, env: test_env, args: [join_paths(meson.current_build_dir(), 'draw_capture_test_output')])
 tests += exe
+
+exe = executable('test_auto_camera', files('test_auto_camera.cpp', '../../../src/d3d9/d3d9_shader_matrix.cpp'),
+  include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_auto_camera', exe, env: test_env)
+tests += exe
+
+exe = executable('test_shader_matrix', files('test_shader_matrix.cpp', '../../../src/d3d9/d3d9_shader_matrix.cpp'),
+  include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_shader_matrix', exe, env: test_env)
+tests += exe
+
+exe = executable('test_shader_material', files('test_shader_material.cpp', '../../../src/d3d9/d3d9_shader_material.cpp'),
+  include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_shader_material', exe, env: test_env)
+tests += exe
+
+exe = executable('test_shader_light', files('test_shader_light.cpp', '../../../src/d3d9/d3d9_shader_light.cpp'),
+  include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_shader_light', exe, env: test_env)
+tests += exe
+
+exe = executable('test_shader_modulation', files('test_shader_modulation.cpp', '../../../src/dxso/dxso_analysis.cpp', '../../../src/dxso/dxso_tables.cpp', '../../../src/dxso/dxso_decoder.cpp', '../../../src/dxso/dxso_code.cpp', '../../../src/dxso/dxso_ctab.cpp', '../../../src/dxso/dxso_reader.cpp'),
+  include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_shader_modulation', exe, env: test_env)
+tests += exe
+
+exe = executable('test_shader_math', files('test_shader_math.cpp',
+  '../../../src/dxso/dxso_shader_math.cpp', '../../../src/dxso/dxso_analysis.cpp', '../../../src/dxso/dxso_tables.cpp',
+  '../../../src/dxso/dxso_decoder.cpp', '../../../src/dxso/dxso_code.cpp', '../../../src/dxso/dxso_ctab.cpp', '../../../src/dxso/dxso_reader.cpp'),
+  include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_shader_math', exe, env: test_env, args: [join_paths(global_src_root_norm, 'tools', 'shader_lab', 'shaders', 'scene_ps.hlsl'),
+  join_paths(global_src_root_norm, 'tools', 'shader_lab', 'shaders', 'scene_vs.hlsl')])
+tests += exe
+
+exe = executable('test_dxso_ctab', files('test_dxso_ctab.cpp', '../../../src/dxso/dxso_ctab.cpp', '../../../src/dxso/dxso_reader.cpp'),
+  include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_dxso_ctab', exe, env: test_env)
+tests += exe
 exe = executable('test_external_effect_manifest', files('test_external_effect_manifest.cpp'), include_directories : test_include_path, dependencies : [ test_unit_deps, d3d9_dep ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 # The sample effects are handed in so they are parsed as part of the test: they
 # are the worked documentation for the format, and one that stopped loading
@@ -304,6 +342,41 @@ tests += exe
 exe = executable('test_specular_occlusion', files('test_specular_occlusion.cpp'),
   include_directories : test_include_path, dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_specular_occlusion', exe, env: test_env)
+tests += exe
+
+exe = executable('test_bsdf_energy', files('test_bsdf_energy.cpp'),
+  include_directories : test_include_path, dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_bsdf_energy', exe, env: test_env)
+tests += exe
+
+exe = executable('test_bsdf_material_params', files('test_bsdf_material_params.cpp'),
+  include_directories : [ test_include_path, remix_api_include_path ], dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_bsdf_material_params', exe, env: test_env)
+tests += exe
+
+exe = executable('test_bsdf_coat', files('test_bsdf_coat.cpp'),
+  include_directories : [ test_include_path, remix_api_include_path ], dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_bsdf_coat', exe, env: test_env)
+tests += exe
+
+exe = executable('test_bsdf_split_psr', files('test_bsdf_split_psr.cpp'),
+  include_directories : [ test_include_path, remix_api_include_path ], dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_bsdf_split_psr', exe, env: test_env)
+tests += exe
+
+exe = executable('test_bsdf_fuzz', files('test_bsdf_fuzz.cpp'),
+  include_directories : [ test_include_path, remix_api_include_path ], dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_bsdf_fuzz', exe, env: test_env)
+tests += exe
+
+exe = executable('test_bsdf_thin_film', files('test_bsdf_thin_film.cpp'),
+  include_directories : test_include_path, dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_bsdf_thin_film', exe, env: test_env)
+tests += exe
+
+exe = executable('test_bsdf_f82', files('test_bsdf_f82.cpp'),
+  include_directories : [ test_include_path, remix_api_include_path ], dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_bsdf_f82', exe, env: test_env)
 tests += exe
 
 exe = executable('test_light_data_merge', files('test_light_data_merge.cpp'),

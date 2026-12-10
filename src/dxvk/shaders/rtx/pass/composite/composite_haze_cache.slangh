@@ -60,7 +60,7 @@ float3 compositeBeforeHandoffBeams(StructuredBuffer<AerialPerspectiveLight> ligh
   while (apHazeNextLight(clusters, lightIterator, lightIndex)) {
     const AerialPerspectiveLight light = lights[lightIndex];
     // The host packer reserves +/-2 for opted-in lights without changing the original window test.
-    const float extraScattering = light.padLight1 - nativeScattering;
+    const float extraScattering = light.padLight2 - nativeScattering;
     if (abs(light.falloffWindow) <= 1.0f || !(extraScattering > 0.0f)) {
       continue;
     }
