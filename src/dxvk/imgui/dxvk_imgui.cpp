@@ -3613,9 +3613,15 @@ namespace dxvk {
         RemixGui::SliderFloat("Night start hour", &WindowLightOptions::startHourObject(), 0.0f, 24.0f);
         RemixGui::SliderFloat("Night end hour", &WindowLightOptions::endHourObject(), 0.0f, 24.0f);
         RemixGui::Checkbox("Enable street lamps", &WindowLightOptions::streetLampsEnabledObject());
-        drawNameRules("Window texture names", WindowLightOptions::textureNamesObject(), m_windowTextureEditor);
-        drawNameRules("Street lamp texture names", WindowLightOptions::streetLampTextureNamesObject(), m_streetLampTextureEditor);
-        drawNameRules("UV grid texture names", WindowLightOptions::uvGridTextureNamesObject(), m_uvGridTextureEditor);
+        auto& windowTextureNames = WindowLightOptions::textureNamesObject();
+        auto& streetLampTextureNames = WindowLightOptions::streetLampTextureNamesObject();
+        auto& uvGridTextureNames = WindowLightOptions::uvGridTextureNamesObject();
+        drawNameRules("Window texture names", windowTextureNames, m_windowTextureEditor,
+          { &streetLampTextureNames, &uvGridTextureNames });
+        drawNameRules("Street lamp texture names", streetLampTextureNames, m_streetLampTextureEditor,
+          { &windowTextureNames, &uvGridTextureNames });
+        drawNameRules("UV grid texture names", uvGridTextureNames, m_uvGridTextureEditor,
+          { &windowTextureNames, &streetLampTextureNames });
         ImGui::Unindent();
       }
 
@@ -4676,7 +4682,10 @@ namespace dxvk {
     ImGui::Unindent();
   }
 
-  void ImGUI::drawNameRules(const char* label, RtxOption<std::string>& option, NameRuleEditor& editor) {
+  void ImGUI::drawNameRules(const char* label,
+                            RtxOption<std::string>& option,
+                            NameRuleEditor& editor,
+                            std::initializer_list<RtxOption<std::string>*> exclusivePeers) {
     constexpr char payloadType[] = "WindowLightNameRule";
     struct NameRuleDrag {
       RtxOption<std::string>* source;
@@ -4684,59 +4693,37 @@ namespace dxvk {
       size_t index;
     };
 
-    const auto parse = [](const std::string& text) {
-      std::vector<std::string> entries;
-      size_t begin = 0;
-      while (begin < text.size()) {
-        const size_t end = text.find_first_of(";\r\n", begin);
-        const auto entry = text.substr(begin, end == std::string::npos ? end : end - begin);
-        const size_t first = entry.find_first_not_of(" \t");
-        if (first != std::string::npos) {
-          entries.push_back(entry.substr(first, entry.find_last_not_of(" \t") - first + 1));
-        }
-        if (end == std::string::npos) {
-          break;
-        }
-        begin = end + 1;
-      }
-      return entries;
-    };
-    const auto ruleKey = [](std::string entry) {
-      for (char& c : entry) {
-        if (c >= 'A' && c <= 'Z') {
-          c += 'a' - 'A';
-        }
-      }
-      return entry;
-    };
-    const auto serialize = [&](const std::vector<std::string>& entries) {
-      std::string serialized;
-      std::unordered_set<std::string> seen;
-      for (const auto& entry : entries) {
-        if (!seen.insert(ruleKey(entry)).second) {
-          continue;
-        }
-        if (!serialized.empty()) {
-          serialized += ';';
-        }
-        serialized += entry;
-      }
-      // The config reader treats a blank value as absent. A separator by itself keeps the list empty on reload.
-      if (serialized.empty()) {
-        serialized = ";";
-      }
-      return serialized;
-    };
     const auto commit = [&](const std::vector<std::string>& entries) {
       RemixGui::CheckRtxOptionPopups(&option);
-      option.setDeferred(serialize(entries));
+      option.setDeferred(WindowLightRules::serializeNameRules(entries));
+    };
+    const auto removeFromPeers = [&](const std::vector<std::string>& claimedEntries,
+                                     const RtxOption<std::string>* skipPeer = nullptr) {
+      if (claimedEntries.empty()) {
+        return;
+      }
+      for (RtxOption<std::string>* peer : exclusivePeers) {
+        if (!peer || peer == &option || peer == skipPeer) {
+          continue;
+        }
+        std::string peerValue;
+        {
+          const std::lock_guard<std::mutex> lock(RtxOptionImpl::getUpdateMutex());
+          peerValue = peer->getValueNoLock();
+        }
+        std::string updatedPeerValue;
+        if (WindowLightRules::removeNameRules(peerValue, claimedEntries, updatedPeerValue)) {
+          RemixGui::CheckRtxOptionPopups(peer);
+          peer->setDeferred(updatedPeerValue);
+        }
+      }
     };
     std::string currentValue;
     {
       const std::lock_guard<std::mutex> lock(RtxOptionImpl::getUpdateMutex());
       currentValue = option.getValueNoLock();
     }
-    auto entries = parse(currentValue);
+    auto entries = WindowLightRules::parseNameRules(currentValue);
     ImGui::PushID(label);
     ImGui::BeginGroup();
     {
@@ -4746,10 +4733,11 @@ namespace dxvk {
     ImGui::SetNextItemWidth(-1.0f);
     if (ImGui::InputTextWithHint("##add", "Type a name fragment, then press Enter", editor.m_input.data(),
         editor.m_input.size(), ImGuiInputTextFlags_EnterReturnsTrue)) {
-      const auto added = parse(editor.m_input.data());
+      const auto added = WindowLightRules::parseNameRules(editor.m_input.data());
       if (!added.empty()) {
         entries.insert(entries.end(), added.begin(), added.end());
         commit(entries);
+        removeFromPeers(added);
         editor.m_input.fill(0);
         ImGui::ClearActiveID();
         ImGui::SetKeyboardFocusHere(-1);
@@ -4803,6 +4791,8 @@ namespace dxvk {
       ImGui::PopID();
     }
     ImGui::EndGroup();
+    std::vector<std::string> movedEntries;
+    const RtxOption<std::string>* movedSource = nullptr;
     if (ImGui::BeginDragDropTarget()) {
       const ImGuiPayload* activePayload = ImGui::GetDragDropPayload();
       if (activePayload && activePayload->IsDataType(payloadType) &&
@@ -4833,28 +4823,33 @@ namespace dxvk {
           if (!canMove) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_NotAllowed);
           } else if (ImGui::AcceptDragDropPayload(payloadType)) {
-            auto sourceEntries = parse(m_draggedNameRules);
+            auto sourceEntries = WindowLightRules::parseNameRules(m_draggedNameRules);
             if (drag.index < sourceEntries.size()) {
               const std::string entry = sourceEntries[drag.index];
-              const std::string key = ruleKey(entry);
+              const std::string key = WindowLightRules::nameRuleKey(entry);
               sourceEntries.erase(std::remove_if(sourceEntries.begin(), sourceEntries.end(), [&](const std::string& rule) {
-                return ruleKey(rule) == key;
+                return WindowLightRules::nameRuleKey(rule) == key;
               }), sourceEntries.end());
               entries.push_back(entry);
-              const std::string destinationValue = serialize(entries);
+              const std::string destinationValue = WindowLightRules::serializeNameRules(entries);
               Config movedRules;
-              movedRules.setOption(drag.source->getFullName(), serialize(sourceEntries));
+              movedRules.setOption(drag.source->getFullName(), WindowLightRules::serializeNameRules(sourceEntries));
               if (destinationValue != currentValue) {
                 movedRules.setOption(option.getFullName(), destinationValue);
                 option.readOption(movedRules, targetLayer);
               }
               drag.source->readOption(movedRules, targetLayer);
               targetLayer->onLayerValueChanged();
+              movedEntries.push_back(entry);
+              movedSource = drag.source;
             }
           }
         }
       }
       ImGui::EndDragDropTarget();
+    }
+    if (!movedEntries.empty()) {
+      removeFromPeers(movedEntries, movedSource);
     }
     if (openEditor) {
       ImGui::OpenPopup("Edit name rule");
@@ -4870,7 +4865,7 @@ namespace dxvk {
           editor.m_focusEdit = false;
         }
         const bool enter = ImGui::InputText("##edit", editor.m_edit.data(), editor.m_edit.size(), ImGuiInputTextFlags_EnterReturnsTrue);
-        const auto edited = parse(editor.m_edit.data());
+        const auto edited = WindowLightRules::parseNameRules(editor.m_edit.data());
         const bool valid = edited.size() == 1;
         if (!valid) {
           ImGui::TextDisabled("Enter one non-empty name fragment.");
@@ -4881,6 +4876,7 @@ namespace dxvk {
         if (valid && (save || enter)) {
           entries[editor.m_selected] = edited.front();
           commit(entries);
+          removeFromPeers(edited);
           ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();

@@ -121,6 +121,38 @@ namespace dxvk {
             "Original and replacement names must agree on lamp precedence");
     require(WindowLightTextureRules::combine(Lighting::None, Lighting::Islands) == Lighting::Islands,
             "An unmatched name hid another name's classification");
+
+    // Mutual-exclusion rule list helpers used by the Window Lighting ImGui lists.
+    {
+      const auto parsed = WindowLightRules::parseNameRules("  Glass ; WINDOW\r\n; ; \tTile ");
+      require(parsed == std::vector<std::string>({"Glass", "WINDOW", "Tile"}),
+              "parseNameRules did not trim and preserve casing");
+      require(WindowLightRules::serializeNameRules({"Glass", "glass", "Tile", ""}) == "Glass;Tile",
+              "serializeNameRules did not deduplicate case-insensitively");
+      require(WindowLightRules::serializeNameRules({}) == ";",
+              "Empty rule list must serialize to ';' sentinel");
+
+      std::string updated;
+      // No overlap: peer list must remain untouched.
+      require(!WindowLightRules::removeNameRules("Glass;Window", {"Lamp"}, updated),
+              "Unmatched rule spuriously modified peer list");
+
+      // Case-insensitive removal when adding a single rule to another list.
+      require(WindowLightRules::removeNameRules("Glass;Window;Lamp", {"WINDOW"}, updated) && updated == "Glass;Lamp",
+              "Case-insensitive rule removal from peer list failed");
+
+      // Multi-entry semicolon input removing matches across sibling lists.
+      require(WindowLightRules::removeNameRules("Alpha;Beta;Gamma;beta", {"BETA", "gamma"}, updated) && updated == "Alpha",
+              "Multi-rule removal from peer list failed");
+
+      // Removing the final entry in a peer list must emit the ';' empty sentinel.
+      require(WindowLightRules::removeNameRules("OnlyRule", {"onlyrule"}, updated) && updated == ";",
+              "Removing the last rule from a peer list must serialize to ';'");
+
+      // Already empty sentinel peer list must not report a change.
+      require(!WindowLightRules::removeNameRules(";", {"Glass"}, updated),
+              "Empty sentinel peer list spuriously reported a change");
+    }
   }
   void testPacking() {
     RtSurface surface;

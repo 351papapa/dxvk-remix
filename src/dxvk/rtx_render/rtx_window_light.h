@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 #include "rtx/pass/window_light_args.h"
@@ -15,6 +16,79 @@
 namespace dxvk {
 class WindowLightRules {
 public:
+  static std::vector<std::string> parseNameRules(const std::string& text) {
+    std::vector<std::string> entries;
+    size_t begin = 0;
+    while (begin < text.size()) {
+      const size_t end = text.find_first_of(";\r\n", begin);
+      const auto entry = text.substr(begin, end == std::string::npos ? end : end - begin);
+      const size_t first = entry.find_first_not_of(" \t");
+      if (first != std::string::npos) {
+        entries.push_back(entry.substr(first, entry.find_last_not_of(" \t") - first + 1));
+      }
+      if (end == std::string::npos) {
+        break;
+      }
+      begin = end + 1;
+    }
+    return entries;
+  }
+
+  static std::string nameRuleKey(std::string entry) {
+    return lower(std::move(entry));
+  }
+
+  static std::string serializeNameRules(const std::vector<std::string>& entries) {
+    std::string serialized;
+    std::unordered_set<std::string> seen;
+    for (const auto& entry : entries) {
+      if (entry.empty() || !seen.insert(nameRuleKey(entry)).second) {
+        continue;
+      }
+      if (!serialized.empty()) {
+        serialized += ';';
+      }
+      serialized += entry;
+    }
+    // The config reader treats a blank value as absent. A separator by itself keeps the list empty on reload.
+    if (serialized.empty()) {
+      serialized = ";";
+    }
+    return serialized;
+  }
+
+  // Removes any case-insensitive matches of `rulesToRemove` from `existingText`.
+  // Returns true and writes the re-serialized list to `outSerialized` only if at least one rule was removed.
+  static bool removeNameRules(const std::string& existingText,
+                              const std::vector<std::string>& rulesToRemove,
+                              std::string& outSerialized) {
+    if (rulesToRemove.empty()) {
+      return false;
+    }
+    std::unordered_set<std::string> removeKeys;
+    for (const auto& rule : rulesToRemove) {
+      std::string key = nameRuleKey(rule);
+      if (!key.empty()) {
+        removeKeys.insert(std::move(key));
+      }
+    }
+    if (removeKeys.empty()) {
+      return false;
+    }
+
+    auto entries = parseNameRules(existingText);
+    const size_t before = entries.size();
+    entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const std::string& entry) {
+      return removeKeys.find(nameRuleKey(entry)) != removeKeys.end();
+    }), entries.end());
+    if (entries.size() == before) {
+      return false;
+    }
+
+    outSerialized = serializeNameRules(entries);
+    return true;
+  }
+
   bool configure(const std::string& textureNames) {
     if (m_text == textureNames) {
       return false;

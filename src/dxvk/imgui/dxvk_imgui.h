@@ -26,6 +26,7 @@
 
 #include <array>
 #include <chrono>
+#include <initializer_list>
 #include <iterator>
 #include <vector>
 #define WIN32_LEAN_AND_MEAN
@@ -154,7 +155,10 @@ namespace dxvk {
     NameRuleEditor m_streetLampTextureEditor;
     NameRuleEditor m_uvGridTextureEditor;
     std::string m_draggedNameRules;
-    void drawNameRules(const char* label, RtxOption<std::string>& option, NameRuleEditor& editor);
+    void drawNameRules(const char* label,
+                       RtxOption<std::string>& option,
+                       NameRuleEditor& editor,
+                       std::initializer_list<RtxOption<std::string>*> exclusivePeers = {});
 
     DxvkDevice*           m_device;
     
