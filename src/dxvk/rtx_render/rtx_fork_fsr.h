@@ -131,6 +131,8 @@ namespace dxvk {
 
     ~DxvkFSR();
 
+    void onDestroy() override;
+
     VkExtent3D getInputSize(const VkExtent3D& targetExtent) const;
     
     void dispatch(
@@ -168,22 +170,22 @@ namespace dxvk {
     float getUpscaleFactor(FSRPreset preset) const;
     float calcUpscaleFactor() const;
     void createFSRContext(const VkExtent3D& targetExtent, const FfxDepthConvention& depthConvention);
-    void destroyFSRContext();
+    void destroyFSRContext(bool waitForIdle = true);
     
     // Member variables
     UpscalerFallback m_upscalerFallback;
     bool m_initialized;
     ffx::Context m_upscalingContext;
     VkExtent3D m_targetExtent;
-    FSRPreset m_currentPreset;
+    FSRPreset m_currentPreset = FSRPreset::Invalid;
 
     // Resolution tracking
-    FSRPreset m_preset;
-    FSRPreset m_actualPreset;
+    FSRPreset m_preset = FSRPreset::Invalid;
+    FSRPreset m_actualPreset = FSRPreset::Invalid;
     VkExtent2D m_inputSize;
     VkExtent2D m_fsrOutputSize;
-    bool m_recreate;
-    float m_lastResolutionScale;
+    bool m_recreate = false;
+    float m_lastResolutionScale = -1.0f;
     
     // The depth convention the context was created with.
     FfxDepthConvention m_contextDepth;

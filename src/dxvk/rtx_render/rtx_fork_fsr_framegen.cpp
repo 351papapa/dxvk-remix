@@ -596,6 +596,10 @@ namespace dxvk {
         Logger::info(str::format("[FSRFG] depth convention changed: inverted=", depthConvention.inverted,
           " infinite=", depthConvention.infinite, "; recreating the frame generation context"));
         waitForPresents();
+        // Prepare dispatches run on the graphics queue; ensure they have finished before destroying the context.
+        if (m_device->queues().graphics.queueHandle != VK_NULL_HANDLE) {
+          m_device->vkd()->vkQueueWaitIdle(m_device->queues().graphics.queueHandle);
+        }
         destroyFrameGenContext();
         m_depthInverted = depthConvention.inverted;
         m_depthInfinite = depthConvention.infinite;

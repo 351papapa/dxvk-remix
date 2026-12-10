@@ -664,6 +664,8 @@ namespace dxvk {
     m_neuralUplift.get().onDestroy();
     m_dlss.get().onDestroy();
     m_dlfg.get().onDestroy();
+    m_xess.get().onDestroy();
+    m_fsr.get().onDestroy();
     m_fsrFrameGen.get().onDestroy();
     // NV-DXVK start: Shut down NGX after releasing its features
     m_device->waitForIdle();

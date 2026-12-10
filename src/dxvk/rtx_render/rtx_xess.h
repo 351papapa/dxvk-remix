@@ -65,6 +65,8 @@ namespace dxvk {
 
     ~DxvkXeSS();
 
+    void onDestroy() override;
+
     void initialize(Rc<DxvkContext> renderContext, const VkExtent3D& targetExtent);
 
     VkExtent3D getInputSize(const VkExtent3D& targetExtent) const;
@@ -96,7 +98,7 @@ namespace dxvk {
     float calcUpscaleFactor() const;
     float getUpscaleFactor(xess_quality_settings_t quality) const;
     void createXeSSContext(const VkExtent3D& targetExtent);
-    void destroyXeSSContext();
+    void destroyXeSSContext(bool waitForIdle = true);
     bool validateXeSSSupport(DxvkDevice* device);
     
     // Additional methods needed by implementation

@@ -105,7 +105,11 @@ namespace dxvk {
   }
 
   DxvkXeSS::~DxvkXeSS() {
-    destroyXeSSContext();
+    destroyXeSSContext(false);
+  }
+
+  void DxvkXeSS::onDestroy() {
+    destroyXeSSContext(true);
   }
 
   // RtxPass interface implementations
@@ -417,8 +421,12 @@ namespace dxvk {
     }
   }
 
-  void DxvkXeSS::destroyXeSSContext() {
+  void DxvkXeSS::destroyXeSSContext(bool waitForIdle) {
     if (m_xessContext) {
+      // XeSS owns GPU resources DXVK does not track, so drain in-flight GPU work before destroying the context.
+      if (waitForIdle && m_device != nullptr) {
+        m_device->waitForIdle();
+      }
       xess_result_t result = xessDestroyContext(m_xessContext);
       if (result != XESS_RESULT_SUCCESS) {
         Logger::warn(str::format("XeSS: Warning during context destruction: ", xessResultToString(result)));
