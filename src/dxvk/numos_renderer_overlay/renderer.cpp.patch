@@ -5,6 +5,10 @@ base-sha256 2d71ffc5a2b9613f89c29b5eb5d2685e03680898f48c9350e8f815450c13306f
 +// Modified by Remix Plus for weather-transition cloud scheduling.
 @@ -117,0 +119 @@
 +    args.padCirrus2                 = 0.0f;  // Per-frame flag for additive near beams.
+@@ -160,0 +163,3 @@
++    // Zero the trailing height-fog/haze-v3 block (fogTintR..end, including per-frame hazeRollOffsetX/Y/Z
++    // and hazeRefFrame) so animated haze fields never invalidate the sky LUT or cloud voxel cache keys.
++    std::memset(&args.fogTintR, 0, sizeof(AtmosphereArgs) - offsetof(AtmosphereArgs, fogTintR));
 @@ -1258 +1260,3 @@
 -    args.apCameraAltitudeKm = args.cameraAltitudeKm * (args.worldUnitsPerKm / args.apWorldUnitsPerKm);
 +    args.apCameraAltitudeKm = args.apWorldUnitsPerKm < args.worldUnitsPerKm
