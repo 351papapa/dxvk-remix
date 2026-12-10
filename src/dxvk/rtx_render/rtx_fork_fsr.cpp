@@ -171,7 +171,14 @@ namespace dxvk {
   }
 
   DxvkFSR::~DxvkFSR() {
-    destroyFSRContext();
+    // Backstop for teardown paths that did not run onDestroy(). DxvkDevice::~DxvkDevice()
+    // already idled the device and destroyed the submission queue before destroying DxvkObjects,
+    // so do not call waitForIdle() from the destructor.
+    destroyFSRContext(false);
+  }
+
+  void DxvkFSR::onDestroy() {
+    destroyFSRContext(true);
   }
 
   bool DxvkFSR::isEnabled() const {
@@ -407,8 +414,14 @@ namespace dxvk {
     }
   }
 
-  void DxvkFSR::destroyFSRContext() {
+  void DxvkFSR::destroyFSRContext(bool waitForIdle) {
     if (m_upscalingContext) {
+      // The FFX context owns GPU resources DXVK knows nothing about and cannot keep alive,
+      // so drain in-flight GPU work before destroying it (e.g. when depthInfinite flips on
+      // interior transitions, upscaler settings change, or FSR is deactivated).
+      if (waitForIdle && m_device != nullptr) {
+        m_device->waitForIdle();
+      }
       ffx::DestroyContext(m_upscalingContext);
       m_upscalingContext = nullptr;
     }
