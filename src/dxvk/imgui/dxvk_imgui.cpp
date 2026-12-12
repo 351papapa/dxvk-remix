@@ -61,6 +61,7 @@
 #include "rtx_render/rtx_pathtracer_gbuffer.h"
 #include "rtx_render/rtx_hash_collision_detection.h"
 #include "rtx_render/rtx_options.h"
+#include "rtx_render/rtx_vehicle_paint_coat.h"
 #include "rtx_render/rtx_retained_compat.h"
 #include "../shaders/rtx/pass/wetness_args.h"
 #include "../shaders/rtx/pass/window_light_args.h"
@@ -5635,6 +5636,33 @@ namespace dxvk {
         ImGui::Indent();
         RemixGui::SliderFloat("Energy-Conserving BSDF Diffuse Roughness", &EnergyConservingBsdfOptions::diffuseRoughnessScaleObject(), 0.0f, 1.0f, "%.2f");
         RemixGui::Checkbox("OpenPBR Coat Split PSR", &EnergyConservingBsdfOptions::enableSplitCoatPsrObject());
+        ImGui::Unindent();
+      }
+      RemixGui::Separator();
+      RemixGui::Checkbox("Vehicle Paint Auto Clear Coat", &VehiclePaintCoatOptions::enabledObject());
+      if (VehiclePaintCoatOptions::enabled()) {
+        ImGui::Indent();
+        RemixGui::Checkbox("Apply to Secondary Paint", &VehiclePaintCoatOptions::applyToSecondaryObject());
+        RemixGui::Checkbox("Override USD Authored Coat", &VehiclePaintCoatOptions::overrideAuthoredCoatObject());
+        RemixGui::SliderFloat("Coat Weight", &VehiclePaintCoatOptions::weightObject(), 0.0f, 1.0f, "%.2f");
+        RemixGui::SliderFloat("Coat Roughness", &VehiclePaintCoatOptions::roughnessObject(), 0.0f, 0.35f, "%.3f");
+        RemixGui::Checkbox("Use OpenPBR Coat (requires OptIn/All BSDF)", &VehiclePaintCoatOptions::useOpenPbrObject());
+        if (VehiclePaintCoatOptions::useOpenPbr()) {
+          ImGui::Indent();
+          RemixGui::SliderFloat("Coat IOR", &VehiclePaintCoatOptions::iorObject(), 1.0f, 2.5f, "%.2f");
+          RemixGui::SliderFloat("Coat Darkening", &VehiclePaintCoatOptions::darkeningObject(), 0.0f, 1.0f, "%.2f");
+          RemixGui::SliderFloat("Textured Roughness Ramp Min", &VehiclePaintCoatOptions::roughnessRampMinObject(), 0.0f, 1.0f, "%.2f");
+          RemixGui::SliderFloat("Textured Roughness Ramp Max", &VehiclePaintCoatOptions::roughnessRampMaxObject(), 0.0f, 1.0f, "%.2f");
+          ImGui::Unindent();
+        }
+        RemixGui::SliderFloat("Min Base Roughness (Untextured Roughness)", &VehiclePaintCoatOptions::baseRoughnessMinObject(), 0.0f, 1.0f, "%.2f");
+        RemixGui::SliderFloat("Legacy Paint Base Roughness", &VehiclePaintCoatOptions::legacyBaseRoughnessObject(), 0.0f, 1.0f, "%.2f");
+        RemixGui::SliderFloat("Legacy Paint Base Metallic", &VehiclePaintCoatOptions::legacyBaseMetallicObject(), 0.0f, 1.0f, "%.2f");
+        RemixGui::SliderFloat("Pearlescent Weight", &VehiclePaintCoatOptions::pearlescentWeightObject(), 0.0f, 1.0f, "%.2f");
+        if (VehiclePaintCoatOptions::pearlescentWeight() > 0.0f) {
+          RemixGui::ColorEdit3("Pearlescent Color", &VehiclePaintCoatOptions::pearlescentColorObject());
+          RemixGui::SliderFloat("Pearlescent Exponent", &VehiclePaintCoatOptions::pearlescentExponentObject(), 0.1f, 16.0f, "%.2f");
+        }
         ImGui::Unindent();
       }
       ImGui::Unindent();

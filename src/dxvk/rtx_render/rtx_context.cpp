@@ -2104,6 +2104,7 @@ namespace dxvk {
     auto& weather = getCommonObjects()->metaNumosWeather();
     getSceneManager().getWindowLights().fillShaderParams(constants.windowLightArgs);
     WetnessOptions::fillShaderParams(constants.wetnessArgs);
+    WetnessOptions::fillPetrolPuddleParams(constants.petrolPuddleArgs, GlobalTime::get().absoluteTimeMs());
     weather.fillWetnessArgs(constants.wetnessArgs);
     WetnessOptions::sanitizePuddleParams(constants.wetnessArgs);
     constants.wetnessArgs.rainIntensity = constants.wetnessArgs.weatherWetness;

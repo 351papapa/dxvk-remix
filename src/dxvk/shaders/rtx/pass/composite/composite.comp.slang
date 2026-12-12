@@ -23,12 +23,20 @@
 // The sky provider variant composites NUMOS's clouds, aerial perspective and sky disks,
 // and writes the cloud motion vectors and the upscaler's bias mask.
 // The base variant leaves that code out, because it raises the register count of the whole pass.
+// The haze check variant adds the haze check debug views (applyHazeCheckViews), which evaluate the haze
+// several more times. Only those views use it, so the startup prewarm does not compile it.
 
 //!variant composite.comp
 //!>       COMPOSITE_SKY_PROVIDER=0
+//!>       COMPOSITE_HAZE_CHECK_VIEWS=0
 
 //!variant composite_sky_provider.comp
 //!>       COMPOSITE_SKY_PROVIDER=1
+//!>       COMPOSITE_HAZE_CHECK_VIEWS=0
+
+//!variant composite_sky_provider_haze_check.comp
+//!>       COMPOSITE_SKY_PROVIDER=1
+//!>       COMPOSITE_HAZE_CHECK_VIEWS=1
 
 //!end-variants
 
@@ -954,60 +962,48 @@ vec3 applyAerialPerspectivePair(
   inout vec3 radianceOutput,
   bool applyLayer,
   inout vec3 radianceLayer,
-  float beamSurfaceDistance,
-  bool evalHazeCheckOnly,
-  out NumosAirComposite outHazeCheckComposite)
+  float beamSurfaceDistance)
 {
-  outHazeCheckComposite = {};
 #if COMPOSITE_SKY_PROVIDER
-  if (!evalHazeCheckOnly &&
-      (cb.skyProviderActive == 0 || cb.skyCameraInMedium != 0 ||
-       cb.skyHostSkyOverride != 0 || skyArgs.apFroxelSizeX == 0u))
+  if (cb.skyProviderActive == 0 || cb.skyCameraInMedium != 0 ||
+      cb.skyHostSkyOverride != 0 || skyArgs.apFroxelSizeX == 0u)
   {
     return vec3(1.0f);
   }
   const float scale = cb.skyRadianceScale;
-  if (evalHazeCheckOnly || skyArgs.apHazeMode != kHazeModeLegacy)
+  const bool v3Haze = skyArgs.apHazeMode != kHazeModeLegacy;
+  vec3 outTransmittance = vec3(1.0f);
+  radianceOutput *= scale;
+  if (applyLayer)
   {
-    vec3 skyInput = vec3(0.0f);
-    vec3 glow = vec3(0.0f);
-    if (!evalHazeCheckOnly)
-    {
-      radianceOutput *= scale;
-      if (applyLayer)
-      {
-        radianceLayer *= scale;
-      }
-      skyInput = radianceOutput;
-      const vec2 screenUV = cameraPixelCoordinateToScreenUV(cb.camera, ivec2(pixelCoordinate));
-      const CameraDirections ray = cameraScreenUVToDirection(cb.camera, screenUV, false);
-      const float forwardPerDistance = max(abs(ray.viewDirection.z), 1e-6f);
-      const float rangeDistance = skyArgs.apFroxelRange / forwardPerDistance;
-      const vec3 dirWorld = normalize(ray.worldDirection);
-      const vec3 dirYUp = normalize(worldToAtmosphereYUp(dirWorld, skyArgs.isZUp != 0u, skyArgs.flipUpAxis != 0u));
-      glow = hazeGlow(SkyApLights, SkyApLightClusters, SkyHazeShapingAtlas, SkyHazeShapingSampler,
-                      SkyApNearScatter, SkyApSampler, skyArgs, screenUV, dirWorld, dirYUp,
-                      forwardPerDistance, primaryMiss ? rangeDistance : min(viewDistance, rangeDistance));
-    }
+    radianceLayer *= scale;
+  }
+  if (v3Haze)
+  {
+    const vec3 skyInput = radianceOutput;
+    const vec2 screenUV = cameraPixelCoordinateToScreenUV(cb.camera, ivec2(pixelCoordinate));
+    const CameraDirections ray = cameraScreenUVToDirection(cb.camera, screenUV, false);
+    const float forwardPerDistance = max(abs(ray.viewDirection.z), 1e-6f);
+    const float rangeDistance = skyArgs.apFroxelRange / forwardPerDistance;
+    const vec3 dirWorld = normalize(ray.worldDirection);
+    const vec3 dirYUp = normalize(worldToAtmosphereYUp(dirWorld, skyArgs.isZUp != 0u, skyArgs.flipUpAxis != 0u));
+    const vec3 glow = hazeGlow(SkyApLights, SkyApLightClusters, SkyHazeShapingAtlas, SkyHazeShapingSampler,
+                               SkyApNearScatter, SkyApSampler, skyArgs, screenUV, dirWorld, dirYUp,
+                               forwardPerDistance, primaryMiss ? rangeDistance : min(viewDistance, rangeDistance));
     vec3 v3NearInScatter;
     const NumosAirComposite c = numosEvaluateHaze(cb.camera, skyArgs, SkyApNearScatter, SkyHazeReference,
-                                                  isPrimaryLayer && !evalHazeCheckOnly, SkyApFarScatter,
+                                                  isPrimaryLayer, SkyApFarScatter,
                                                   SkyApFarTransmittance, SkyApSampler, pixelCoordinate,
                                                   primaryMiss, viewDistance, glow,
-                                                  evalHazeCheckOnly ? 0.0f : saturate(cloudOverPixel.a),
+                                                  saturate(cloudOverPixel.a),
                                                   v3NearInScatter);
-    if (evalHazeCheckOnly)
-    {
-      outHazeCheckComposite = c;
-      return vec3(1.0f);
-    }
     vec3 inScatter;
-    vec3 transmittance;
     numosApplyAir(c, volumeAttenuation, radianceThroughput, cloudOverPixel, radianceOutput, inScatter,
-                  transmittance);
+                  outTransmittance);
     if (isPrimaryLayer)
     {
-      storeHazeDebugView(pixelCoordinate, inScatter, transmittance, v3NearInScatter);
+      storeHazeDebugView(pixelCoordinate, inScatter, outTransmittance, v3NearInScatter);
+#if COMPOSITE_HAZE_CHECK_VIEWS
       gHazeCheck.valid = true;
       gHazeCheck.primaryMiss = primaryMiss;
       gHazeCheck.viewDistance = viewDistance;
@@ -1015,6 +1011,7 @@ vec3 applyAerialPerspectivePair(
       gHazeCheck.radianceThroughput = radianceThroughput;
       gHazeCheck.cloudOverPixel = cloudOverPixel;
       gHazeCheck.skyInput = skyInput;
+#endif
     }
     if (applyLayer)
     {
@@ -1024,185 +1021,168 @@ vec3 applyAerialPerspectivePair(
       vec3 layerTransmittance;
       numosApplyAir(layerC, volumeAttenuation, radianceThroughput, cloudOverPixel, radianceLayer,
                     layerInScatter, layerTransmittance);
-      radianceLayer /= scale;
     }
-    radianceOutput /= scale;
-    return transmittance;
   }
-  // Haze starts at the native handoff in ray-distance world units. A homogeneous
-  // native far tail attenuates the background but lies behind this in-scatter.
-  vec3 hazeVolumeAttenuation = volumeAttenuation;
-  if (cb.volumeArgs.enable && !cb.volumeArgs.enableNoiseFieldDensity && skyArgs.apStartDistance > 0.0f &&
-      (primaryMiss || viewDistance > skyArgs.apStartDistance))
+  else
   {
-    const vec2 screenUV = cameraPixelCoordinateToScreenUV(cb.camera, ivec2(pixelCoordinate));
-    const vec3 direction = cameraScreenUVToDirection(cb.camera, screenUV, false).worldDirection;
-    hazeVolumeAttenuation = calcVolumetricAttenuation(cb.volumeArgs, none, false,
-      skyArgs.apStartDistance, cameraGetWorldPosition(cb.camera), direction);
-  }
-  radianceOutput *= scale;
-  if (applyLayer)
-  {
-    radianceLayer *= scale;
-  }
-  // The rasterized sky is the distant background. Only the Numos sky already contains the
-  // atmospheric column that the miss path replaces.
-  const bool rasterizedSkyMiss = primaryMiss && cb.skyProviderActive == kNumosCloudsOverRasterizedSky;
-  const bool replaceSkyAirColumn = primaryMiss && !rasterizedSkyMiss;
-  const float airDistance = rasterizedSkyMiss ? kApNoSurface : viewDistance;
-  vec3 airInScatter;
-  vec3 airTransmittance;
-  const NumosAirComposite airComposite = numosEvaluateAir(cb.camera, skyArgs,
-    SkyApNearScatter, SkyApTileDepth, SkyApFarScatter, SkyApFarTransmittance, SkyApFroxelAux,
-    SkyApLights, SkyApLightClusters, SkyApSampler, pixelCoordinate, replaceSkyAirColumn, airDistance);
-  numosApplyAir(airComposite, hazeVolumeAttenuation, radianceThroughput, cloudOverPixel,
-    radianceOutput, airInScatter, airTransmittance);
-  if (applyLayer)
-  {
-    vec3 layerInScatter;
-    vec3 layerTransmittance;
+    // Haze starts at the native handoff in ray-distance world units. A homogeneous
+    // native far tail attenuates the background but lies behind this in-scatter.
+    vec3 hazeVolumeAttenuation = volumeAttenuation;
+    if (cb.volumeArgs.enable && !cb.volumeArgs.enableNoiseFieldDensity && skyArgs.apStartDistance > 0.0f &&
+        (primaryMiss || viewDistance > skyArgs.apStartDistance))
+    {
+      const vec2 screenUV = cameraPixelCoordinateToScreenUV(cb.camera, ivec2(pixelCoordinate));
+      const vec3 direction = cameraScreenUVToDirection(cb.camera, screenUV, false).worldDirection;
+      hazeVolumeAttenuation = calcVolumetricAttenuation(cb.volumeArgs, none, false,
+        skyArgs.apStartDistance, cameraGetWorldPosition(cb.camera), direction);
+    }
+    // The rasterized sky is the distant background. Only the Numos sky already contains the
+    // atmospheric column that the miss path replaces.
+    const bool rasterizedSkyMiss = primaryMiss && cb.skyProviderActive == kNumosCloudsOverRasterizedSky;
+    const bool replaceSkyAirColumn = primaryMiss && !rasterizedSkyMiss;
+    const float airDistance = rasterizedSkyMiss ? kApNoSurface : viewDistance;
+    vec3 airInScatter;
+    vec3 airTransmittance;
+    const NumosAirComposite airComposite = numosEvaluateAir(cb.camera, skyArgs,
+      SkyApNearScatter, SkyApTileDepth, SkyApFarScatter, SkyApFarTransmittance, SkyApFroxelAux,
+      SkyApLights, SkyApLightClusters, SkyApSampler, pixelCoordinate, replaceSkyAirColumn, airDistance);
     numosApplyAir(airComposite, hazeVolumeAttenuation, radianceThroughput, cloudOverPixel,
-      radianceLayer, layerInScatter, layerTransmittance);
-  }
+      radianceOutput, airInScatter, airTransmittance);
+    if (applyLayer)
+    {
+      vec3 layerInScatter;
+      vec3 layerTransmittance;
+      numosApplyAir(airComposite, hazeVolumeAttenuation, radianceThroughput, cloudOverPixel,
+        radianceLayer, layerInScatter, layerTransmittance);
+    }
 
-  const float twilight = cb.sunHazeWeatherAndPhase.x + cb.sunHazeWeatherAndPhase.y;
-  if (rasterizedSkyMiss && twilight > 0.0f && skyArgs.apDebugView == kApDebugViewOff) {
-    const vec2 screenUV = cameraPixelCoordinateToScreenUV(cb.camera, ivec2(pixelCoordinate));
-    const CameraDirections ray = cameraScreenUVToDirection(cb.camera, screenUV, false);
-    const float grade = cb.sunHazeWeatherAndPhase.w > 0.5f ? 0.94f : 0.70f;
-    const float strength = grade * rasterizedTwilightWeight(ray.worldDirection, cb.sunHazeDirectionAndDisk, cb.sunHazeWeatherAndPhase);
-    const float aureole = rasterizedDuskAureoleWeight(ray.worldDirection, cb.sunHazeDirectionAndDisk, cb.sunHazeWeatherAndPhase);
-    if (strength > 0.0f || aureole > 0.0f) {
-      const float rangeWorld = skyArgs.apFroxelRange / max(abs(ray.viewDirection.z), 1e-6f);
-      // Subtract the local lamp and beam glow that the near-field integration already added.
-      const bool localAirCached = skyArgs.apLocalLightCount > 0u && rangeWorld > skyArgs.apStartDistance &&
-        hasPreviousAirlight && previousAirlightEnd == asuint(rangeWorld);
-      const vec3 localAir = localAirCached
-        ? previousAirlight * hazeVolumeAttenuation * radianceThroughput : vec3(0.0f);
-      const vec3 haze = max(airInScatter - localAir, vec3(0.0f));
-      const vec3 delta = warmSunScatterDelta(haze, strength, aureole, cb.sunHazeWeatherAndPhase);
-      radianceOutput += delta;
-      if (applyLayer) {
-        radianceLayer += delta;
+    const float twilight = cb.sunHazeWeatherAndPhase.x + cb.sunHazeWeatherAndPhase.y;
+    if (rasterizedSkyMiss && twilight > 0.0f && skyArgs.apDebugView == kApDebugViewOff) {
+      const vec2 screenUV = cameraPixelCoordinateToScreenUV(cb.camera, ivec2(pixelCoordinate));
+      const CameraDirections ray = cameraScreenUVToDirection(cb.camera, screenUV, false);
+      const float grade = cb.sunHazeWeatherAndPhase.w > 0.5f ? 0.94f : 0.70f;
+      const float strength = grade * rasterizedTwilightWeight(ray.worldDirection, cb.sunHazeDirectionAndDisk, cb.sunHazeWeatherAndPhase);
+      const float aureole = rasterizedDuskAureoleWeight(ray.worldDirection, cb.sunHazeDirectionAndDisk, cb.sunHazeWeatherAndPhase);
+      if (strength > 0.0f || aureole > 0.0f) {
+        const float rangeWorld = skyArgs.apFroxelRange / max(abs(ray.viewDirection.z), 1e-6f);
+        // Subtract the local lamp and beam glow that the near-field integration already added.
+        const bool localAirCached = skyArgs.apLocalLightCount > 0u && rangeWorld > skyArgs.apStartDistance &&
+          hasPreviousAirlight && previousAirlightEnd == asuint(rangeWorld);
+        const vec3 localAir = localAirCached
+          ? previousAirlight * hazeVolumeAttenuation * radianceThroughput : vec3(0.0f);
+        const vec3 haze = max(airInScatter - localAir, vec3(0.0f));
+        const vec3 delta = warmSunScatterDelta(haze, strength, aureole, cb.sunHazeWeatherAndPhase);
+        radianceOutput += delta;
+        if (applyLayer) {
+          radianceLayer += delta;
+        }
       }
     }
-  }
-  if (skyArgs.apDebugView != kApDebugViewOff && skyArgs.apDebugView != kApDebugViewNoSunOrSky) {
-    const vec3 debugColor = apDebugViewColor(cb.camera, skyArgs, SkyApFroxelAux, SkyApSampler, pixelCoordinate,
-      replaceSkyAirColumn, airDistance, airInScatter, airTransmittance) * skyArgs.apDebugRadianceScale;
-    radianceOutput = debugColor;
-    if (applyLayer) {
-      radianceLayer = debugColor;
+    if (skyArgs.apDebugView != kApDebugViewOff && skyArgs.apDebugView != kApDebugViewNoSunOrSky) {
+      const vec3 debugColor = apDebugViewColor(cb.camera, skyArgs, SkyApFroxelAux, SkyApSampler, pixelCoordinate,
+        replaceSkyAirColumn, airDistance, airInScatter, airTransmittance) * skyArgs.apDebugRadianceScale;
+      radianceOutput = debugColor;
+      if (applyLayer) {
+        radianceLayer = debugColor;
+      }
     }
+    outTransmittance = airComposite.fogT;
   }
-  if (cb.volumeArgs.enable && skyArgs.apStartDistance > 0.0f &&
-      skyArgs.padCirrus2 > 0.0f &&
-      (skyArgs.apDebugView == kApDebugViewOff || skyArgs.apDebugView == kApDebugViewNoSunOrSky))
+  const bool runFiniteBeams = v3Haze
+    ? (skyArgs.padCirrus2 > 0.0f && skyArgs.apLocalLightCount > 0u)
+    : (cb.volumeArgs.enable && skyArgs.apStartDistance > 0.0f &&
+       skyArgs.padCirrus2 > 0.5f && skyArgs.padCirrus2 < 1.5f &&
+       (skyArgs.apDebugView == kApDebugViewOff || skyArgs.apDebugView == kApDebugViewNoSunOrSky));
+  if (runFiniteBeams)
   {
     const vec2 screenUV = cameraPixelCoordinateToScreenUV(cb.camera, ivec2(pixelCoordinate));
     const CameraDirections ray = cameraScreenUVToDirection(cb.camera, screenUV, false);
     const float forwardPerDistance = max(abs(ray.viewDirection.z), 1e-6f);
-    const float endWorld = min(skyArgs.apStartDistance, skyArgs.apFroxelRange / forwardPerDistance);
+    const float endWorld = v3Haze
+      ? max(skyArgs.apFroxelRange / forwardPerDistance, 1000.0f)
+      : min(skyArgs.apStartDistance, skyArgs.apFroxelRange / forwardPerDistance);
     const float surface = beamSurfaceDistance > 0.0f ? min(beamSurfaceDistance, viewDistance) : viewDistance;
     const float beamEnd = primaryMiss ? endWorld : min(endWorld, surface);
     const vec3 beamAirlight = compositeBeforeHandoffBeams(SkyApLights, SkyApLightClusters, SkyApFroxelAux, SkyApSampler,
-      skyArgs, cb.volumeArgs, screenUV, ray.worldDirection, forwardPerDistance, beamEnd) * radianceThroughput;
+      skyArgs, cb.volumeArgs, screenUV, normalize(ray.worldDirection), forwardPerDistance, beamEnd, v3Haze) * radianceThroughput;
     radianceOutput += beamAirlight;
-    if (applyLayer) {
+    if (applyLayer)
+    {
       radianceLayer += beamAirlight;
     }
   }
   radianceOutput /= scale;
-  if (applyLayer) {
+  if (applyLayer)
+  {
     radianceLayer /= scale;
   }
-  return airComposite.fogT;
+  return outTransmittance;
 #else
   return vec3(1.0f);
 #endif
 }
 
-// Writes the haze check debug views (DEBUG_VIEW_HAZE_GATE to DEBUG_VIEW_HAZE_FULL_IDENTITY) using the
-// NumosAirComposite results gathered through the shared numosEvaluateHaze site in compositeResult.
-void finishHazeCheckViews(
-  uint2 pixelCoordinate,
-  NumosAirComposite skyComposite,
-  NumosAirComposite surfaceComposite,
-  float profileWorstSigned,
-  float profileLumMid)
+// The layers that take an aerial perspective in compositeResult's haze job loop, in the order they run.
+// The main layer is the pixel's own surface or sky, or at a PSR pixel the air in front of the PSR surface.
+// The primary and secondary layers are a PSR pixel's replaced paths.
+static const uint kHazeLayerPrimary = 0u;
+static const uint kHazeLayerSecondary = 1u;
+static const uint kHazeLayerMain = 2u;
+static const uint kHazeLayerAlphaBlend = 3u;
+
+// The haze check views (DEBUG_VIEW_HAZE_GATE to DEBUG_VIEW_HAZE_FULL_IDENTITY) for the primary layer. Each check
+// evaluates the haze several times, so the views run once per pixel in the dedicated haze-check variant only.
+void applyHazeCheckViews(uint2 pixelCoordinate)
 {
-#if COMPOSITE_SKY_PROVIDER
+#if COMPOSITE_HAZE_CHECK_VIEWS
   const HazeCheckInputs h = gHazeCheck;
   if (!h.valid || cb.debugViewIdx < DEBUG_VIEW_HAZE_GATE || cb.debugViewIdx > DEBUG_VIEW_HAZE_FULL_IDENTITY)
   {
     return;
   }
-  const vec3 lumaWeights = vec3(0.2126f, 0.7152f, 0.0722f);
-  if (cb.debugViewIdx == DEBUG_VIEW_HAZE_GATE)
+  if (h.primaryMiss && cb.debugViewIdx == DEBUG_VIEW_HAZE_GATE)
   {
-    if (!h.primaryMiss)
-    {
-      storeInDebugView(pixelCoordinate, vec3(0.0f));
-      return;
-    }
     // Sky pixels only: grey where the identity holds to 1e-3, red rising to full at 1e-1. Surfaces black.
-    const vec3 weight = h.volumeAttenuation * h.radianceThroughput;
-    const float cloudOpacity = saturate(h.cloudOverPixel.a);
-    const vec3 cloudBeyond = max(h.cloudOverPixel.rgb - cloudOpacity * skyComposite.farSRange * h.radianceThroughput, vec3(0.0f))
-                           * skyComposite.invFarTRange;
-    float error = 0.0f;
-    [loop]
-    for (uint i = 0u; i < 2u; ++i)
-    {
-      const vec3 input = i == 0u ? h.skyInput : h.cloudOverPixel.rgb;
-      vec3 skyOut = input;
-      vec3 inScatter;
-      vec3 transmittance;
-      numosApplyAir(skyComposite, h.volumeAttenuation, h.radianceThroughput, h.cloudOverPixel, skyOut, inScatter, transmittance);
-      const vec3 skyBeyond = max(input - h.cloudOverPixel.rgb - (1.0f - cloudOpacity) * skyComposite.farSRange * h.radianceThroughput,
-                                 vec3(0.0f)) * skyComposite.invFarTRange;
-      vec3 surfaceOut = skyComposite.fogS * (1.0f - cloudOpacity) * weight + skyComposite.fogT * skyBeyond + cloudBeyond;
-      numosApplyAir(surfaceComposite, h.volumeAttenuation, h.radianceThroughput, vec4(0.0f), surfaceOut, inScatter, transmittance);
-      const float reference = max(max(skyOut.r, max(skyOut.g, skyOut.b)), 1e-6f);
-      const vec3 d = abs(surfaceOut - skyOut);
-      error = max(error, max(d.r, max(d.g, d.b)) / reference);
-    }
+    const float error = numosHazeGateError(cb.camera, skyArgs, SkyApNearScatter, SkyHazeReference, SkyApFarScatter,
+      SkyApFarTransmittance, SkyApSampler, pixelCoordinate, h.volumeAttenuation, h.radianceThroughput, h.cloudOverPixel,
+      h.skyInput);
     storeInDebugView(pixelCoordinate, error <= 1e-3f ? vec3(0.5f)
       : vec3(0.5f + 0.5f * saturate(log10(error / 1e-3f) / 2.0f), 0.0f, 0.0f));
-    return;
   }
-
-  // Far-field checks: grey 0.5 + 5 x the signed relative difference; mid-grey (0.18) patch top left.
-  const vec2 checkUV = cameraPixelCoordinateToScreenUV(cb.camera, pixelCoordinate);
-  float difference = 0.0f;
-  bool show = true;
-  if (cb.debugViewIdx == DEBUG_VIEW_HAZE_ENVELOPE)
+  else if (cb.debugViewIdx == DEBUG_VIEW_HAZE_GATE)
   {
-    difference = numosHazeEnvelopeError(cb.camera, skyArgs, SkyApNearScatter, SkyApFarScatter, SkyApFarTransmittance,
-      SkyApSampler, pixelCoordinate, h.primaryMiss, h.viewDistance);
+    storeInDebugView(pixelCoordinate, vec3(0.0f));
   }
-  else if (cb.debugViewIdx == DEBUG_VIEW_HAZE_PROFILE)
+  if (cb.debugViewIdx >= DEBUG_VIEW_HAZE_ENVELOPE && cb.debugViewIdx <= DEBUG_VIEW_HAZE_FULL_IDENTITY)
   {
-    difference = profileWorstSigned / max(profileLumMid, 1e-6f);
-  }
-  else
-  {
-    show = h.primaryMiss;
-    if (show)
+    // Far-field checks: grey 0.5 + 5 x the signed relative difference; mid-grey (0.18) patch top left.
+    const vec2 checkUV = cameraPixelCoordinateToScreenUV(cb.camera, pixelCoordinate);
+    float difference = 0.0f;
+    bool show = true;
+    if (cb.debugViewIdx == DEBUG_VIEW_HAZE_ENVELOPE)
     {
-      vec3 inScatter;
-      vec3 transmittance;
-      vec3 skyOut = h.skyInput;
-      numosApplyAir(skyComposite, h.volumeAttenuation, h.radianceThroughput, h.cloudOverPixel, skyOut, inScatter, transmittance);
-      vec3 surfaceOut = h.cloudOverPixel.rgb;
-      numosApplyAir(surfaceComposite, h.volumeAttenuation, h.radianceThroughput, h.cloudOverPixel, surfaceOut, inScatter, transmittance);
-      const float reference = dot(skyOut, lumaWeights);
-      difference = (dot(surfaceOut, lumaWeights) - reference) / max(reference, 1e-6f);
+      difference = numosHazeEnvelopeError(cb.camera, skyArgs, SkyApNearScatter, SkyApFarScatter, SkyApFarTransmittance,
+        SkyApSampler, pixelCoordinate, h.primaryMiss, h.viewDistance);
     }
+    else if (cb.debugViewIdx == DEBUG_VIEW_HAZE_PROFILE)
+    {
+      difference = numosHazeProfileStep(cb.camera, skyArgs, SkyApNearScatter, SkyHazeReference, SkyApFarScatter, SkyApFarTransmittance,
+        SkyApSampler, pixelCoordinate);
+    }
+    else
+    {
+      show = h.primaryMiss;
+      if (show)
+      {
+        difference = numosHazeFullIdentityError(cb.camera, skyArgs, SkyApNearScatter, SkyHazeReference, SkyApFarScatter,
+          SkyApFarTransmittance, SkyApSampler, pixelCoordinate, h.volumeAttenuation, h.radianceThroughput, h.cloudOverPixel,
+          h.skyInput);
+      }
+    }
+    const vec3 color = checkUV.x < 0.04f && checkUV.y < 0.07f ? vec3(0.18f)
+                     : show ? vec3(saturate(0.5f + 5.0f * difference)) : vec3(0.0f);
+    storeInDebugView(pixelCoordinate, color);
   }
-  const vec3 color = checkUV.x < 0.04f && checkUV.y < 0.07f ? vec3(0.18f)
-                   : show ? vec3(saturate(0.5f + 5.0f * difference)) : vec3(0.0f);
-  storeInDebugView(pixelCoordinate, color);
 #endif
 }
 
@@ -1630,374 +1610,207 @@ vec4 compositeResult(
   const bool diagnoseCloud = cb.debugViewIdx == DEBUG_VIEW_CLOUD_COMPOSITE_CHANGE;
   const vec3 foregroundBeforeAir = diagnoseAir ? foregroundRadiance : vec3(0.0f);
   vec3 foregroundLayer = vec3(0.0f);
-  vec3 foregroundAirChange = vec3(0.0f);
+  if (kSkyProvider && separateForeground) {
+    const float foregroundDistance = numosKmToWorld(foreground.w, skyArgs);
+    const vec3 foregroundVolumeAttenuation = calcVolumetricAttenuation(cb.volumeArgs, none, false,
+      foregroundDistance, cameraGetWorldPosition(cb.camera), primaryRayDirections.worldDirection);
+    applyAerialPerspectivePair(pixelCoordinate, false, foregroundDistance, foregroundVolumeAttenuation,
+      saturate(vec3(1.0f) - primaryAttenuation), vec4(0.0f), false,
+      foregroundRadiance, trackSkyLayer, foregroundLayer, -1.0f);
+  }
+  const vec3 foregroundAirChange = diagnoseAir ? (foregroundRadiance - foregroundBeforeAir) * backgroundAlpha : vec3(0.0f);
+
+  // Each inlined copy of NUMOS's haze adds tens of thousands of instructions and seconds to minutes to the
+  // pipeline's driver compile, so all post-cloud layers' aerial perspective runs in one loop over the bits
+  // of `hazeJobs` (see kHazeLayer*), with each pair handling radiance + sky layer together.
+  // Keeping the PSR split outside that loop keeps register allocation at ~168 instead of 255.
   vec4 cloudOverPixel = vec4(0.0f);
   vec3 radianceLayer = vec3(0.0f);
   vec3 alphaBlendLayer = vec3(0.0f);
   vec3 beforeAir = vec3(0.0f);
   vec3 skyDiskFogTransmittance = vec3(1.0f);
+  vec3 primaryPart = vec3(0.0f);
+  vec3 secondaryPart = vec3(0.0f);
+  vec3 primaryLayer = vec3(0.0f);
+  vec3 secondaryLayer = vec3(0.0f);
+  vec3 primaryWeight = vec3(0.0f);
+  vec3 secondaryWeight = vec3(0.0f);
+  float primaryDistance = viewDistance;
+  float secondaryDistance = 0.0f;
+  float primaryBeamSurfaceDistance = -1.0f;
+  float secondaryBeamSurfaceDistance = -1.0f;
+  vec3 primaryVolumeAttenuation = volumeAttenuation;
+  vec3 secondaryVolumeAttenuation = volumeAttenuation;
+
+  // The main layer: the air in front of the PSR surface at a PSR pixel, otherwise the pixel's own surface or sky.
+  float mainDistance = viewDistance;
+  vec3 mainVolumeAttenuation = volumeAttenuation;
+  vec3 mainThroughput = primaryAttenuation;
+  vec3 mainPart = radianceOutput;
   cloudCoverage = 0.0f;
 #if COMPOSITE_SKY_PROVIDER
   bool separateNativeScatter = false;
 #endif
 
+  uint hazeJobs = 0u;
   if (kSkyProvider) {
-    vec3 psrSurfaceVolumeAttenuation = vec3(1.0f);
-    bool primaryHit = false;
-    float secondaryHitDistance = -1.0f;
-    bool secondaryHit = false;
-    bool primaryReflected = false;
-    bool secondaryReflected = false;
-    vec3 primaryPart = vec3(0.0f);
-    vec3 secondaryPart = vec3(0.0f);
-    vec3 restPart = vec3(0.0f);
-    vec3 primaryWeight = vec3(0.0f);
-    vec3 secondaryWeight = vec3(0.0f);
-    vec3 primaryLayer = vec3(0.0f);
-    vec3 secondaryLayer = vec3(0.0f);
+    // The sun and moon disks, behind the clouds.
+    const vec3 beforeDisks = diagnoseDisks ? radianceOutput : vec3(0.0f);
+    applySkyDisks(primaryMiss, performedPSR, primaryRayDirections.worldDirection, primaryAttenuation,
+                  radianceOutput);
+    if (diagnoseDisks) {
+      storeInDebugView(pixelCoordinate, (radianceOutput - beforeDisks) * backgroundAlpha);
+    }
 
-    bool needForeground = separateForeground;
-    bool didCloudsAndPsrPrep = false;
-    uint aerialMask = 0u;
-    bool didHazeCheckSetup = false;
-    uint hazeCheckPass = 0u;
-    uint hazeCheckCount = 0u;
-    float hazeRangeDistance = 0.0f;
-    NumosAirComposite hazeCheckSky = {};
-    NumosAirComposite hazeCheckSurface = {};
-    vec3 hazeProfileSurface = vec3(0.0f);
-    float hazeLumPrev2 = 0.0f;
-    float hazeLumPrev1 = 0.0f;
-    float hazeLumMid = 0.0f;
-    float hazeWorstAbs = 0.0f;
-    float hazeWorstSigned = 0.0f;
+    if (cloudsOverRasterizedSky) {
+      // The dome sky is added separately from the ray miss and needs the same cloud transmittance.
+      applySkyContribution(pixelCoordinate, primaryRayDirections, primaryMiss, radianceScale, volumeAttenuation, radianceOutput);
+    }
 
-    // Unified single-site dispatcher for all aerial perspective / haze evaluations:
-    //   slot 4: pre-cloud separateForeground
-    //   (clouds + PSR prep run once between slot 4 and slots 0..3)
-    //   slots 0..3: post-cloud PSR primary, PSR secondary, primary/rest, alphaBlend
-    //   slot 5: optional haze check debug view passes (934..937)
-    // Keeping exactly one lexical applyAerialPerspectivePair / numosEvaluateHaze call site prevents
-    // spirv-opt --inline-entry-points-exhaustive from duplicating the full haze shader graph.
+    // Clouds (NUMOS), before the aerial perspective: radianceOutput is the denoised surface radiance,
+    // or on a sky pixel the cloudless sky the geometry resolver wrote (plus volumetrics). PSR pixels
+    // receive path-traced clouds, plus screen clouds whose depth is in front of the PSR surface.
+    const vec3 beforeCloud = diagnoseCloud ? (radianceOutput + foregroundRadiance) * backgroundAlpha + alphaBlendOutput : vec3(0.0f);
+    float cloudRadianceGain = 1.0f;
+#if COMPOSITE_SKY_PROVIDER
+    if (cloudsOverRasterizedSky)
+    {
+      cloudRadianceGain = rasterizedCloudRadianceGain(pixelCoordinate);
+    }
+#endif
+    const uint cloudPassCount = trackSkyLayer ? 2u : 1u;
     [loop]
-    while (true) {
-      uint slot = 0u;
-      bool jobPrimaryMiss = false;
-      float jobDistance = 0.0f;
-      vec3 jobVolumeAttenuation = vec3(1.0f);
-      vec3 jobThroughput = vec3(0.0f);
-      vec4 jobCloudOverPixel = vec4(0.0f);
-      bool jobIsPrimaryLayer = false;
-      float jobBeamSurfaceDistance = -1.0f;
-      vec3 jobRadiance = vec3(0.0f);
-      vec3 jobLayer = vec3(0.0f);
-
-      if (needForeground) {
-        needForeground = false;
-        slot = 4u;
-        jobDistance = numosKmToWorld(foreground.w, skyArgs);
-        jobVolumeAttenuation = calcVolumetricAttenuation(cb.volumeArgs, none, false,
-          jobDistance, cameraGetWorldPosition(cb.camera), primaryRayDirections.worldDirection);
-        jobThroughput = saturate(vec3(1.0f) - primaryAttenuation);
-        jobRadiance = foregroundRadiance;
-        jobLayer = foregroundLayer;
+    for (uint cloudPass = 0u; cloudPass < cloudPassCount; ++cloudPass) {
+      vec3 passRadiance = cloudPass == 0u ? radianceOutput : radianceLayer;
+      vec3 passAlphaBlend = cloudPass == 0u ? alphaBlendOutput : alphaBlendLayer;
+      vec3 passForeground = cloudPass == 0u ? foregroundRadiance : foregroundLayer;
+      vec4 passCloudOverPixel;
+      applyCloudComposite(
+        pixelCoordinate, primaryMiss, viewDistance, backgroundAlpha, primaryAttenuation,
+        passRadiance, passAlphaBlend, alphaBlendSurfaceValid, alphaBlendHitDistance,
+        passForeground, separateForeground ? foreground.w : 0.0f,
+        psrSurfaceDistance,
+        performedPSR, cloudRadianceGain, passCloudOverPixel);
+      if (cloudPass == 0u) {
+        radianceOutput = passRadiance;
+        alphaBlendOutput = passAlphaBlend;
+        foregroundRadiance = passForeground;
+        cloudOverPixel = passCloudOverPixel;
       } else {
-        if (!didCloudsAndPsrPrep) {
-          didCloudsAndPsrPrep = true;
-          foregroundAirChange = diagnoseAir ? (foregroundRadiance - foregroundBeforeAir) * backgroundAlpha : vec3(0.0f);
-
-          // The sun and moon disks, behind the clouds.
-          const vec3 beforeDisks = diagnoseDisks ? radianceOutput : vec3(0.0f);
-          applySkyDisks(primaryMiss, performedPSR, primaryRayDirections.worldDirection, primaryAttenuation,
-                        radianceOutput);
-          if (diagnoseDisks) {
-            storeInDebugView(pixelCoordinate, (radianceOutput - beforeDisks) * backgroundAlpha);
-          }
-
-          if (cloudsOverRasterizedSky) {
-            // The dome sky is added separately from the ray miss and needs the same cloud transmittance.
-            applySkyContribution(pixelCoordinate, primaryRayDirections, primaryMiss, radianceScale, volumeAttenuation, radianceOutput);
-          }
-
-          // Clouds (NUMOS), before the aerial perspective: radianceOutput is the denoised surface radiance,
-          // or on a sky pixel the cloudless sky the geometry resolver wrote (plus volumetrics). PSR pixels
-          // receive path-traced clouds, plus screen clouds whose depth is in front of the PSR surface.
-          const vec3 beforeCloud = diagnoseCloud ? (radianceOutput + foregroundRadiance) * backgroundAlpha + alphaBlendOutput : vec3(0.0f);
-          float cloudRadianceGain = 1.0f;
-#if COMPOSITE_SKY_PROVIDER
-          if (cloudsOverRasterizedSky)
-          {
-            cloudRadianceGain = rasterizedCloudRadianceGain(pixelCoordinate);
-          }
-#endif
-          const uint cloudPassCount = trackSkyLayer ? 2u : 1u;
-          [loop]
-          for (uint cloudPass = 0u; cloudPass < cloudPassCount; ++cloudPass) {
-            vec3 passRadiance = cloudPass == 0u ? radianceOutput : radianceLayer;
-            vec3 passAlphaBlend = cloudPass == 0u ? alphaBlendOutput : alphaBlendLayer;
-            vec3 passForeground = cloudPass == 0u ? foregroundRadiance : foregroundLayer;
-            vec4 passCloudOverPixel;
-            applyCloudComposite(
-              pixelCoordinate, primaryMiss, viewDistance, backgroundAlpha, primaryAttenuation,
-              passRadiance, passAlphaBlend, alphaBlendSurfaceValid, alphaBlendHitDistance,
-              passForeground, separateForeground ? foreground.w : 0.0f,
-              psrSurfaceDistance,
-              performedPSR, cloudRadianceGain, passCloudOverPixel);
-            if (cloudPass == 0u) {
-              radianceOutput = passRadiance;
-              alphaBlendOutput = passAlphaBlend;
-              foregroundRadiance = passForeground;
-              cloudOverPixel = passCloudOverPixel;
-            } else {
-              radianceLayer = passRadiance;
-              alphaBlendLayer = passAlphaBlend;
-              foregroundLayer = passForeground;
-            }
-          }
-          vec3 cloudTwilightDelta = vec3(0.0f);
-#if COMPOSITE_SKY_PROVIDER
-          if (cloudsOverRasterizedSky && primaryMiss && !performedPSR && cloudOverPixel.a > 0.0f &&
-              !cb.skyCameraInMedium && !cb.skyHostSkyOverride && skyArgs.apDebugView == kApDebugViewOff &&
-              cb.sunHazeWeatherAndPhase.x + cb.sunHazeWeatherAndPhase.y > 0.0f) {
-            // The visible cloud radiance contains the solar aureole and the air in front of the cloud.
-            const vec3 delta = rasterizedTwilightCloudDelta(cloudOverPixel.rgb,
-              primaryRayDirections.worldDirection, cb.sunHazeDirectionAndDisk, cb.sunHazeWeatherAndPhase);
-            cloudOverPixel.rgb += delta;
-            cloudTwilightDelta = delta / cb.skyRadianceScale;
-            radianceOutput += cloudTwilightDelta;
-          }
-          radianceOutput += volumeCloudRestore;
-          alphaBlendOutput += alphaVolumeCloudRestore;
-#endif
-          // The cloud's opacity after depth testing over the opaque result.
-          cloudCoverage = cloudOverPixel.a;
-          if (diagnoseCloud) {
-            storeInDebugView(pixelCoordinate, (radianceOutput + foregroundRadiance) * backgroundAlpha + alphaBlendOutput - beforeCloud);
-          }
-          beforeAir = diagnoseAir ? (radianceOutput + foregroundRadiance) * backgroundAlpha + alphaBlendOutput : vec3(0.0f);
-#if COMPOSITE_SKY_PROVIDER
-          // Native scatter sits in front of the NUMOS handoff. Keep the share that
-          // survived cloud transmittance outside the aerial perspective composite.
-          separateNativeScatter = cb.volumeArgs.enable && cb.skyProviderActive != 0 &&
-            cb.skyCameraInMedium == 0 && cb.skyHostSkyOverride == 0 && skyArgs.apFroxelSizeX != 0u &&
-            (skyArgs.apDebugView == kApDebugViewOff || skyArgs.apDebugView == kApDebugViewNoSunOrSky);
-          if (separateNativeScatter)
-          {
-            nativeVolumeScatter = nativeVolumeScatter * (1.0f - cloudCoverage) + volumeCloudRestore;
-            radianceOutput -= nativeVolumeScatter;
-            alphaBlendOutput -= nativeAlphaVolumeScatter;
-          }
-#endif
-          if (trackSkyLayer) {
-            radianceLayer += cloudTwilightDelta;
-          }
-
-          // A PSR pixel (water, glass, mirrors) sums up to two replaced paths and shared radiance,
-          // and each needs its own aerial perspective.
-          aerialMask = (1u << 2u);
-          if (psrAerialSurface) {
-            psrSurfaceVolumeAttenuation = calcVolumetricAttenuation(cb.volumeArgs, none, false,
-              psrSurfaceDistance, cameraGetWorldPosition(cb.camera), primaryRayDirections.worldDirection);
-
-            primaryHit = primaryLinearViewZ != cb.primaryDirectMissLinearViewZ;
-            secondaryHitDistance = geometryFlags.secondarySurfaceMask ? SecondaryHitDistance[pixelCoordinate] : -1.0f;
-            secondaryHit = secondaryHitDistance > 0.0f;
-
-            primaryPart = primaryHit ? remodulatedTotalPrimaryRadiance * volumeAttenuation : vec3(0.0f);
-            secondaryPart = secondaryHit ? remodulatedTotalSecondaryRadiance * volumeAttenuation : vec3(0.0f);
-            restPart = radianceOutput - primaryPart - secondaryPart;
-
-            primaryWeight = primaryHit ? saturate(primaryAttenuation) : vec3(0.0f);
-            secondaryWeight = secondaryHit ? saturate(secondaryAttenuation) : vec3(0.0f);
-
-            // With both reflection and transmission the transmission is the primary path and the reflection the secondary.
-            const bool v3Reflection = skyArgs.apHazeMode != kHazeModeLegacy && cb.skyCameraInMedium == 0 &&
-                                      geometryFlags.performPSRR && dot(foreground.rgb, foreground.rgb) > 0.25f;
-            primaryReflected = v3Reflection && primaryHit && !geometryFlags.performPSTR;
-            secondaryReflected = v3Reflection && secondaryHit && geometryFlags.performPSTR;
-            PsrReflectedHaze primarySegment = psrReflectedHazeNone();
-            PsrReflectedHaze secondarySegment = psrReflectedHazeNone();
-            if (primaryReflected || secondaryReflected) {
-              const vec3 reflectedDirection = normalize(foreground.rgb);
-              const vec3 surfacePosition = cameraGetWorldPosition(cb.camera) + primaryRayDirections.worldDirection * psrSurfaceDistance;
-              const float reflectedLength = (primaryReflected ? viewDistance : secondaryHitDistance) - psrSurfaceDistance;
-              const vec3 reflectedWeight = primaryReflected ? primaryWeight : secondaryWeight;
-              const PsrReflectedHaze reflectedSegment = psrReflectedHaze(surfacePosition, reflectedDirection, reflectedLength, reflectedWeight);
-              if (primaryReflected) {
-                primarySegment = reflectedSegment;
-              } else {
-                secondarySegment = reflectedSegment;
-              }
-            }
-
-            // The pre-existing layer rides in restPart; the replacement paths start with their reflected haze (or empty).
-            primaryLayer = primarySegment.inScatter;
-            secondaryLayer = secondarySegment.inScatter;
-            if (primaryReflected) {
-              primaryPart = primaryPart * primarySegment.transmittance + primarySegment.inScatter;
-            }
-            if (secondaryReflected) {
-              secondaryPart = secondaryPart * secondarySegment.transmittance + secondarySegment.inScatter;
-            }
-            if (primaryReflected || primaryHit) {
-              aerialMask |= (1u << 0u);
-            }
-            if (secondaryReflected || secondaryHit) {
-              aerialMask |= (1u << 1u);
-            }
-          }
-          if (alphaBlendSurfaceValid) {
-            aerialMask |= (1u << 3u);
-          }
-        }
-
-        if (aerialMask != 0u) {
-          slot = firstbitlow(aerialMask);
-          aerialMask &= aerialMask - 1u;
-
-          if (slot == 0u) {
-            jobDistance = primaryReflected ? psrSurfaceDistance : viewDistance;
-            jobVolumeAttenuation = primaryReflected ? psrSurfaceVolumeAttenuation : volumeAttenuation;
-            jobThroughput = primaryWeight;
-            jobBeamSurfaceDistance = primaryReflected ? -1.0f : psrSurfaceDistance;
-            jobRadiance = primaryPart;
-            jobLayer = primaryLayer;
-          } else if (slot == 1u) {
-            jobDistance = secondaryReflected ? psrSurfaceDistance : secondaryHitDistance;
-            jobVolumeAttenuation = secondaryReflected ? psrSurfaceVolumeAttenuation : volumeAttenuation;
-            jobThroughput = secondaryWeight;
-            jobBeamSurfaceDistance = secondaryReflected ? -1.0f : psrSurfaceDistance;
-            jobRadiance = secondaryPart;
-            jobLayer = secondaryLayer;
-          } else if (slot == 2u) {
-            // The haze debug views describe the pixel's own primary surface (or PSR surface) / sky.
-            jobIsPrimaryLayer = true;
-            if (psrAerialSurface) {
-              jobDistance = psrSurfaceDistance;
-              jobVolumeAttenuation = psrSurfaceVolumeAttenuation;
-              jobThroughput = saturate(vec3(1.0f) - primaryWeight - secondaryWeight);
-              jobRadiance = restPart;
-            } else {
-              // On a miss NUMOS replaces the sky's first range with the shadowed near field; the sky layer
-              // carries only the cloud over the sky so the miss branch keeps the clouds and air alone.
-              jobPrimaryMiss = primaryMiss;
-              jobDistance = viewDistance;
-              jobVolumeAttenuation = volumeAttenuation;
-              jobThroughput = primaryAttenuation;
-              jobCloudOverPixel = cloudOverPixel;
-              jobRadiance = radianceOutput;
-            }
-            jobLayer = radianceLayer;
-          } else {
-            jobDistance = alphaBlendHitDistance;
-            jobVolumeAttenuation = alphaVolumeAttenuation;
-            jobThroughput = vec3(1.0f - backgroundAlpha);
-            jobRadiance = alphaBlendOutput;
-            jobLayer = alphaBlendLayer;
-          }
-        } else {
-          if (!didHazeCheckSetup) {
-            didHazeCheckSetup = true;
-            if (psrAerialSurface) {
-              if (trackSkyLayer) {
-                radianceLayer += primaryLayer + secondaryLayer;
-              }
-              radianceOutput = primaryPart + secondaryPart + restPart;
-            }
-            if (gHazeCheck.valid && cb.debugViewIdx >= DEBUG_VIEW_HAZE_GATE && cb.debugViewIdx <= DEBUG_VIEW_HAZE_FULL_IDENTITY) {
-              if (cb.debugViewIdx == DEBUG_VIEW_HAZE_PROFILE) {
-                hazeCheckCount = 8u;
-              } else if ((cb.debugViewIdx == DEBUG_VIEW_HAZE_GATE || cb.debugViewIdx == DEBUG_VIEW_HAZE_FULL_IDENTITY) &&
-                         gHazeCheck.primaryMiss) {
-                hazeCheckCount = 2u;
-              }
-              if (hazeCheckCount > 0u) {
-                const vec2 checkScreenUV = cameraPixelCoordinateToScreenUV(cb.camera, ivec2(pixelCoordinate));
-                const CameraDirections checkRay = cameraScreenUVToDirection(cb.camera, checkScreenUV, false);
-                hazeRangeDistance = skyArgs.apFroxelRange / max(abs(checkRay.viewDirection.z), 1e-6f);
-              }
-            }
-          }
-          if (hazeCheckPass >= hazeCheckCount) {
-            break;
-          }
-          slot = 5u;
-          if (cb.debugViewIdx == DEBUG_VIEW_HAZE_PROFILE) {
-            jobDistance = hazeCheckPass == 0u
-              ? hazeRangeDistance * (1.0f - 1e-5f)
-              : hazeRangeDistance * (1.0f + 0.01f * float(int(hazeCheckPass) - 4));
-          } else if (hazeCheckPass == 0u) {
-            jobPrimaryMiss = true;
-            jobDistance = 0.0f;
-          } else if (cb.debugViewIdx == DEBUG_VIEW_HAZE_GATE) {
-            jobDistance = numosHazeSkyNearDistance(hazeCheckSky.dirYUp, hazeRangeDistance, skyArgs) * (1.0f - 1e-5f);
-          } else {
-            jobDistance = 1e12f;
-          }
-        }
-      }
-
-      NumosAirComposite hazeCheckComposite;
-      const vec3 jobFogTransmittance = applyAerialPerspectivePair(
-        pixelCoordinate, jobPrimaryMiss, jobDistance, jobVolumeAttenuation,
-        jobThroughput, jobCloudOverPixel, jobIsPrimaryLayer,
-        jobRadiance, trackSkyLayer, jobLayer, jobBeamSurfaceDistance,
-        slot == 5u, hazeCheckComposite);
-
-      if (slot == 0u) {
-        primaryPart = jobRadiance;
-        primaryLayer = jobLayer;
-      } else if (slot == 1u) {
-        secondaryPart = jobRadiance;
-        secondaryLayer = jobLayer;
-      } else if (slot == 2u) {
-        if (psrAerialSurface) {
-          restPart = jobRadiance;
-        } else {
-          skyDiskFogTransmittance = jobFogTransmittance;
-          radianceOutput = jobRadiance;
-        }
-        radianceLayer = jobLayer;
-      } else if (slot == 3u) {
-        alphaBlendOutput = jobRadiance;
-        alphaBlendLayer = jobLayer;
-      } else if (slot == 4u) {
-        foregroundRadiance = jobRadiance;
-        foregroundLayer = jobLayer;
-      } else {
-        if (cb.debugViewIdx == DEBUG_VIEW_HAZE_PROFILE) {
-          const vec3 lumaWeights = vec3(0.2126f, 0.7152f, 0.0722f);
-          if (hazeCheckPass == 0u) {
-            hazeProfileSurface = vec3(dot(hazeCheckComposite.nearS, lumaWeights));
-          } else {
-            vec3 radiance = hazeProfileSurface;
-            vec3 inScatter;
-            vec3 transmittance;
-            numosApplyAir(hazeCheckComposite, vec3(1.0f), vec3(1.0f), vec4(0.0f), radiance, inScatter, transmittance);
-            const float lum = dot(radiance, lumaWeights);
-            const uint k = hazeCheckPass - 1u;
-            if (k == 3u) {
-              hazeLumMid = lum;
-            }
-            if (k >= 2u) {
-              const float d2 = lum - 2.0f * hazeLumPrev1 + hazeLumPrev2;
-              if (abs(d2) > hazeWorstAbs) {
-                hazeWorstAbs = abs(d2);
-                hazeWorstSigned = d2;
-              }
-            }
-            hazeLumPrev2 = hazeLumPrev1;
-            hazeLumPrev1 = lum;
-          }
-        } else if (hazeCheckPass == 0u) {
-          hazeCheckSky = hazeCheckComposite;
-        } else {
-          hazeCheckSurface = hazeCheckComposite;
-        }
-        ++hazeCheckPass;
+        radianceLayer = passRadiance;
+        alphaBlendLayer = passAlphaBlend;
+        foregroundLayer = passForeground;
       }
     }
-    finishHazeCheckViews(pixelCoordinate, hazeCheckSky, hazeCheckSurface, hazeWorstSigned, hazeLumMid);
+    vec3 cloudTwilightDelta = vec3(0.0f);
+#if COMPOSITE_SKY_PROVIDER
+    if (cloudsOverRasterizedSky && primaryMiss && !performedPSR && cloudOverPixel.a > 0.0f &&
+        !cb.skyCameraInMedium && !cb.skyHostSkyOverride && skyArgs.apDebugView == kApDebugViewOff &&
+        cb.sunHazeWeatherAndPhase.x + cb.sunHazeWeatherAndPhase.y > 0.0f) {
+      // The visible cloud radiance contains the solar aureole and the air in front of the cloud.
+      const vec3 delta = rasterizedTwilightCloudDelta(cloudOverPixel.rgb,
+        primaryRayDirections.worldDirection, cb.sunHazeDirectionAndDisk, cb.sunHazeWeatherAndPhase);
+      cloudOverPixel.rgb += delta;
+      cloudTwilightDelta = delta / cb.skyRadianceScale;
+      radianceOutput += cloudTwilightDelta;
+    }
+    radianceOutput += volumeCloudRestore;
+    alphaBlendOutput += alphaVolumeCloudRestore;
+#endif
+    // The cloud's opacity after depth testing over the opaque result.
+    cloudCoverage = cloudOverPixel.a;
+    if (diagnoseCloud) {
+      storeInDebugView(pixelCoordinate, (radianceOutput + foregroundRadiance) * backgroundAlpha + alphaBlendOutput - beforeCloud);
+    }
+    beforeAir = diagnoseAir ? (radianceOutput + foregroundRadiance) * backgroundAlpha + alphaBlendOutput : vec3(0.0f);
+#if COMPOSITE_SKY_PROVIDER
+    // Native scatter sits in front of the NUMOS handoff. Keep the share that
+    // survived cloud transmittance outside the aerial perspective composite.
+    separateNativeScatter = cb.volumeArgs.enable && cb.skyProviderActive != 0 &&
+      cb.skyCameraInMedium == 0 && cb.skyHostSkyOverride == 0 && skyArgs.apFroxelSizeX != 0u &&
+      (skyArgs.apDebugView == kApDebugViewOff || skyArgs.apDebugView == kApDebugViewNoSunOrSky);
+    if (separateNativeScatter)
+    {
+      nativeVolumeScatter = nativeVolumeScatter * (1.0f - cloudCoverage) + volumeCloudRestore;
+      radianceOutput -= nativeVolumeScatter;
+      alphaBlendOutput -= nativeAlphaVolumeScatter;
+    }
+#endif
+    if (trackSkyLayer) {
+      radianceLayer += cloudTwilightDelta;
+    }
+
+    mainPart = radianceOutput;
+    uint layers = (1u << kHazeLayerMain);
+    if (psrAerialSurface) {
+      const vec3 psrSurfaceVolumeAttenuation = calcVolumetricAttenuation(cb.volumeArgs, none, false,
+        psrSurfaceDistance, cameraGetWorldPosition(cb.camera), primaryRayDirections.worldDirection);
+
+      const bool primaryHit = primaryLinearViewZ != cb.primaryDirectMissLinearViewZ;
+      const float secondaryHitDistance = geometryFlags.secondarySurfaceMask ? SecondaryHitDistance[pixelCoordinate] : -1.0f;
+      const bool secondaryHit = secondaryHitDistance > 0.0f;
+
+      primaryPart = primaryHit ? remodulatedTotalPrimaryRadiance * volumeAttenuation : vec3(0.0f);
+      secondaryPart = secondaryHit ? remodulatedTotalSecondaryRadiance * volumeAttenuation : vec3(0.0f);
+      mainPart = radianceOutput - primaryPart - secondaryPart;
+
+      primaryWeight = primaryHit ? saturate(primaryAttenuation) : vec3(0.0f);
+      secondaryWeight = secondaryHit ? saturate(secondaryAttenuation) : vec3(0.0f);
+
+      // With both reflection and transmission the transmission is the primary path and the reflection the secondary.
+      const bool v3Reflection = skyArgs.apHazeMode != kHazeModeLegacy && cb.skyCameraInMedium == 0 &&
+                                geometryFlags.performPSRR && dot(foreground.rgb, foreground.rgb) > 0.25f;
+      const bool primaryReflected = v3Reflection && primaryHit && !geometryFlags.performPSTR;
+      const bool secondaryReflected = v3Reflection && secondaryHit && geometryFlags.performPSTR;
+      if (primaryReflected || secondaryReflected) {
+        const vec3 reflectedDirection = normalize(foreground.rgb);
+        const vec3 surfacePosition = cameraGetWorldPosition(cb.camera) + primaryRayDirections.worldDirection * psrSurfaceDistance;
+
+        // Both reflected segments share one copy of the segment haze.
+        [loop]
+        for (uint path = primaryReflected ? 0u : 1u; path < (secondaryReflected ? 2u : 1u); ++path) {
+          const float hitDistance = path == 0u ? viewDistance : secondaryHitDistance;
+          const PsrReflectedHaze segment = psrReflectedHaze(surfacePosition, reflectedDirection,
+            hitDistance - psrSurfaceDistance, path == 0u ? primaryWeight : secondaryWeight);
+          if (path == 0u) {
+            primaryPart = primaryPart * segment.transmittance + segment.inScatter;
+            primaryLayer = segment.inScatter;
+          } else {
+            secondaryPart = secondaryPart * segment.transmittance + segment.inScatter;
+            secondaryLayer = segment.inScatter;
+          }
+        }
+      }
+
+      if (primaryReflected || primaryHit) {
+        layers |= (1u << kHazeLayerPrimary);
+      }
+      if (primaryReflected) {
+        primaryDistance = psrSurfaceDistance;
+        primaryVolumeAttenuation = psrSurfaceVolumeAttenuation;
+        primaryBeamSurfaceDistance = -1.0f;
+      } else {
+        primaryBeamSurfaceDistance = psrSurfaceDistance;
+      }
+      if (secondaryReflected || secondaryHit) {
+        layers |= (1u << kHazeLayerSecondary);
+      }
+      secondaryDistance = secondaryReflected ? psrSurfaceDistance : secondaryHitDistance;
+      if (secondaryReflected) {
+        secondaryVolumeAttenuation = psrSurfaceVolumeAttenuation;
+        secondaryBeamSurfaceDistance = -1.0f;
+      } else {
+        secondaryBeamSurfaceDistance = psrSurfaceDistance;
+      }
+
+      mainDistance = psrSurfaceDistance;
+      mainVolumeAttenuation = psrSurfaceVolumeAttenuation;
+      mainThroughput = saturate(vec3(1.0f) - primaryWeight - secondaryWeight);
+    }
+    if (alphaBlendSurfaceValid) {
+      layers |= (1u << kHazeLayerAlphaBlend);
+    }
+    hazeJobs = layers;
   } else {
     if (diagnoseDisks) {
       storeInDebugView(pixelCoordinate, vec3(0.0f));
@@ -2006,6 +1819,77 @@ vec4 compositeResult(
       storeInDebugView(pixelCoordinate, vec3(0.0f));
     }
     beforeAir = diagnoseAir ? (radianceOutput + foregroundRadiance) * backgroundAlpha + alphaBlendOutput : vec3(0.0f);
+  }
+
+  [loop]
+  while (hazeJobs != 0u) {
+    const uint kind = firstbitlow(hazeJobs);
+    hazeJobs &= hazeJobs - 1u;
+
+    bool miss = false;
+    float distance = mainDistance;
+    vec3 jobVolumeAttenuation = mainVolumeAttenuation;
+    vec3 throughput = mainThroughput;
+    vec4 jobCloudOverPixel = vec4(0.0f);
+    float jobBeamSurfaceDistance = -1.0f;
+    vec3 value = mainPart;
+    vec3 layerValue = radianceLayer;
+    if (kind == kHazeLayerPrimary) {
+      distance = primaryDistance;
+      jobVolumeAttenuation = primaryVolumeAttenuation;
+      throughput = primaryWeight;
+      jobBeamSurfaceDistance = primaryBeamSurfaceDistance;
+      value = primaryPart;
+      layerValue = primaryLayer;
+    } else if (kind == kHazeLayerSecondary) {
+      distance = secondaryDistance;
+      jobVolumeAttenuation = secondaryVolumeAttenuation;
+      throughput = secondaryWeight;
+      jobBeamSurfaceDistance = secondaryBeamSurfaceDistance;
+      value = secondaryPart;
+      layerValue = secondaryLayer;
+    } else if (kind == kHazeLayerAlphaBlend) {
+      distance = alphaBlendHitDistance;
+      jobVolumeAttenuation = alphaVolumeAttenuation;
+      throughput = vec3(1.0f - backgroundAlpha);
+      value = alphaBlendOutput;
+      layerValue = alphaBlendLayer;
+    } else if (!psrAerialSurface) {
+      miss = primaryMiss;
+      jobCloudOverPixel = cloudOverPixel;
+    }
+
+    const bool isPrimaryLayer = kind == kHazeLayerMain;
+    const vec3 jobFogTransmittance = applyAerialPerspectivePair(
+      pixelCoordinate, miss, distance, jobVolumeAttenuation, throughput, jobCloudOverPixel,
+      isPrimaryLayer, value, trackSkyLayer, layerValue, jobBeamSurfaceDistance);
+
+    if (kind == kHazeLayerPrimary) {
+      primaryPart = value;
+      primaryLayer = layerValue;
+    } else if (kind == kHazeLayerSecondary) {
+      secondaryPart = value;
+      secondaryLayer = layerValue;
+    } else if (kind == kHazeLayerAlphaBlend) {
+      alphaBlendOutput = value;
+      alphaBlendLayer = layerValue;
+    } else {
+      if (!psrAerialSurface) {
+        skyDiskFogTransmittance = jobFogTransmittance;
+      }
+      mainPart = value;
+      radianceLayer = layerValue;
+    }
+  }
+
+  if (kSkyProvider) {
+    if (psrAerialSurface) {
+      radianceOutput = primaryPart + secondaryPart + mainPart;
+      radianceLayer += primaryLayer + secondaryLayer;
+    } else {
+      radianceOutput = mainPart;
+    }
+    applyHazeCheckViews(pixelCoordinate);
   }
 
 #if COMPOSITE_SKY_PROVIDER

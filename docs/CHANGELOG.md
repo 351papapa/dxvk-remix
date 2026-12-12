@@ -1286,6 +1286,95 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-10
+
+### Fix: crash at exit after loading the runtime on Windows Server 2022
+A process that loaded `d3d9.dll` crashed with an access violation when it exited on Windows Server 2022 (the GitHub Actions runner), in the cleanup of the input hooks that the input hold for native hosts installs. The check for process exit initialized a function-local static on DLL detach, and that initialization reads the module's thread-local storage. The check now keeps no static, and the cleanup does nothing when the hooks were never installed.
+- Options: none.
+- Commits: the commits of branch `fix/20261210-ci-windows-unit-tests`.
+
+### Fix: Remix Logic token values such as "true" or "hello" read as numbers
+A graph property of a flexible type (Any) set from a USD token took the token for a number when it contained a period or the letter e, so "true", "false" and words such as "hello" became Float. The node then failed to match its String or Bool variant, and the value failed to parse, which also stopped debug builds on an assert. A token is a Float now only when all of it parses as a number. The `test_graph_usd_parser` unit test found it in the Windows CI build.
+- Options: none.
+- Commits: the commits of branch `fix/20261210-ci-windows-unit-tests`.
+
+### Fix: Remix Logic option writes lost their own strength at random
+An option layer's flag for a pending blend strength change was never initialized, so in some builds (seen in MSVC builds) a layer could start with it set and reset every value's own blend strength and threshold to the layer's on the next update. Option write components of Remix Logic store their strength per value, so their writes could blend at the wrong strength. The flag now starts cleared. The `test_option_write_components` unit test found it in the Windows CI build.
+- Options: none.
+- Commits: the commits of branch `fix/20261210-ci-windows-unit-tests`.
+
+### Fix: RTX IO textures released or shown before their reads finished
+A texture loaded through RTX IO (`rtx.io.enabled`) whose read failed to enqueue halfway, or whose RTX IO timeline could not be queried, could be published while reads were still writing it, or released while RTX IO still wrote into it. A texture is now published only after all of its reads complete, and a failed load keeps its image referenced until the reads it did enqueue are done, then is dropped. The failed texture keeps its previous image and is retried only by a forced load (hot reload), and the failure is logged. A timeline query that fails counts as not complete, and the RTX IO thread no longer flushes after RTX IO was released. Port of part of upstream `1b1c24bf787`.
+- Options: none.
+- Commits: the commits of branch `port/20261210-rtxio-read-completion`.
+
+### Fix: hangs and crashes after failed GPU submissions, presents and allocations
+Out of video memory, several failures left the runtime waiting forever or recording on null handles. Every failed queue submission or fence wait now goes through the GPU crash handling and exits with the crash dialog: a dropped command list never signals its fence or semaphores, so the old path for errors other than device loss could hang later waits. A present that throws discards its half-recorded command list and still signals the frame latency fence, in the regular and the external (API host) presenter, so the next frame does not wait forever. A swap chain that keeps failing to hand out an image is recreated at most three times, then the frame skips its present with a warning. Query pools that cannot be created skip their queries instead of recording on a null pool, a compressed clear allocates its zero buffer before it records barriers on the image, and an allocation that requires dedicated memory (exported or imported memory) keeps that requirement in the out-of-memory retries. Port of part of upstream `1b1c24bf787`; our descriptor set allocation already threw on failure.
+- Options: none.
+- Commits: the commits of branch `port/20261210-queue-failure-handling`.
+
+### Option: chunk size of resizable BAR video memory
+`dxvk.hostVisibleDeviceLocalMemoryChunkSizeMB` sets the chunk size of memory that is both video memory and CPU-writable (resizable BAR), which otherwise uses `dxvk.deviceLocalMemoryChunkSizeMB` (128 MiB). Smaller chunks there leave less allocated but unused VRAM; small allocations use the smaller of it and 16 MiB. The chunk size options also no longer overflow above 4095 MiB. The three chunk size options are now described in `dxvk.conf`. Port of upstream `4d26122a04a`; its unit test change is for a memory diagnostics test Remix Plus does not have.
+- Options: added `dxvk.hostVisibleDeviceLocalMemoryChunkSizeMB` (default 0, which keeps the current sizes; a `dxvk.conf` setting read at startup, so it has no menu control).
+- Commits: the commits of branch `port/20261210-host-visible-chunk-size`.
+
+### Fix: asset packages with USD layers or unknown entry types
+Upstream's newer packager stores USD layers in asset packages as raw files, an entry type the runtime did not know. Looking such an entry up as a texture or buffer hit the "Unknown asset type" assert, and a release build handed out an asset without a type. The lookup now skips entries that are not stored as an image or buffer (raw files and any type this runtime does not know) and logs an error, or a warning with `rtx.automation.suppressAssetLoadingErrors`, so a loose file or an older package can still provide the asset. Port of upstream `7ee7768344d`; its USD resolver side (USDG) is not in Remix Plus.
+- Options: none.
+- Commits: the commits of branch `port/20261210-package-raw-file-entries`.
+
+### Fix: crash on map load with Remix Logic graphs on replacements whose meshes were not drawn
+A replacement's slots were allocated only when its first mesh was drawn. A graph of a replacement whose meshes were hidden or not drawn yet attached to a slot that did not exist, so the replacement never knew about it: each submission created another graph, and when map teardown freed the replacement, the graph kept a pointer to it. A replacement now allocates every slot when it installs its bucket, before any mesh, light or graph attaches, and its first drawn mesh becomes the root without resetting the slots. Replacements without a mesh root stay on the dynamic path, and a new root gets one more dynamic update, so a graph reset right after it is recovered. A slot count that does not match the bucket is logged once (with the mesh hash) and the draw is skipped. The external-draw and retained-scene replacement paths install the bucket the same way. Port of upstream `5367af62e4c` with the CPU half of its unit test (`test_replacement_graph_lifetime`); the GPU submission half was not ported, it depends on upstream's scene submission API.
+- Options: none.
+- Commits: the commits of branch `port/20261210-graph-slots-up-front`.
+
+### CI: the Windows build reuses compiled shaders
+Compiling the shaders took about 50 of the Windows build's 75 minutes, even when a pull request changed no shader. The build now keeps the existing content-checked shader cache in the GitHub Actions cache, saved by each push to `dev` and restored by every build, so it only compiles the shader variants whose sources, tools or commands changed.
+- Options: none.
+- Commits: the commits of branch `fix/20261210-ci-windows-unit-tests`.
+- Docs: [CONTRIBUTING.md, Build and unit tests](CONTRIBUTING.md#build-and-unit-tests)
+
+### CI: fewer Windows builds per pull request
+Each Windows build takes over an hour, and every push to a pull request queued three of them. A new push to a pull request now cancels its older runs, and pull requests build only the release and debugoptimized flavours. Pushes to `dev`, `main` and `release/` branches, releases and manual runs still build all three, so a debug-only failure shows up after the merge instead.
+- Options: none.
+- Commits: the commits of branch `fix/20261210-ci-windows-unit-tests`.
+- Docs: [CONTRIBUTING.md, Build and unit tests](CONTRIBUTING.md#build-and-unit-tests)
+
+### CI: the lavapipe shader compile check finds its driver
+The shader compile time check on Mesa lavapipe stopped at its first step, because Mesa 25 (Ubuntu 24.04's current package) names lavapipe's driver manifest `lvp_icd.json` instead of `lvp_icd.x86_64.json`. The job now uses whichever of the two the package installed. It had never run before, because it waits for the Windows builds, which always failed until this branch.
+- Options: none.
+- Commits: the commits of branch `fix/20261210-ci-windows-unit-tests`.
+
+### CI: the Windows unit tests run on the hosted runner
+The unit test step failed on `dev` itself, so every pull request was red. Two causes: in the debug and debugoptimized builds, a test's logger asked for the log folder before anything set it up and failed an assert (release builds skip asserts), and the tests that link the runtime need `vulkan-1.dll`, which only a GPU driver installs and the GPU-less runner does not have. A logger made before the runtime's folders are set up now writes to the current directory in every build, and the job installs the Vulkan loader (pinned version and hash) before the tests. No test was skipped. Behind those, seven tests read options without marking the option system as set up, and the graph parser asserted on a graph with a cycle, which it already reports and skips. The tests now mark the option system as set up, and the cycle is only logged, also in debug builds.
+- Options: none.
+- Commits: the commits of branch `fix/20261210-ci-windows-unit-tests`.
+- Docs: [CONTRIBUTING.md, Build and unit tests](CONTRIBUTING.md#build-and-unit-tests), [UnitTest.md](../documentation/UnitTest.md)
+
+### CI: pull request checks, unit tests and shader compile time
+Pull requests into `dev` now get the Windows build, which also runs the unit tests of each flavour, and new checks: the generated docs (`RtxOptions.md`, the Remix Logic catalogue, `RemixApiSurface.md`) must match the source, a Remix API header change needs a `RemixApiChangelog.md` entry, committed line endings must stay as they are, commits must carry no AI attribution and use GitHub noreply emails (or `@nvidia.com` ones, which commits cherry-picked from upstream keep), and the changed shaders' cold compile time on Mesa lavapipe must stay within its budgets. Maintainers can run the compile time check over every shader on an NVIDIA GPU, on a self-hosted runner, with the `run-gpu-checks` label. A change to `src/` or to an option without a `docs/CHANGELOG.md` entry gets a warning that does not fail the run. The checks catch mistakes that review missed, such as a catalogue that still lists an option's old default.
+- Options: none.
+- Commits: the commits of branch `ci/20261210-pr-checks`.
+- Docs: [CONTRIBUTING.md, Pull request checks](CONTRIBUTING.md#pull-request-checks), [ci-gpu-runner.md](ci-gpu-runner.md)
+
+### Docs: precision in large worlds
+A guide to jitter far from the world origin: how to recognize it, where float precision is lost, how a host renders relative to a render origin and tells Remix about it, and what the runtime has to re-express when the origin moves.
+- Options: none.
+- Commits: the commits of branch `feat/20261123-precision-guide-dev`.
+- Docs: [LargeWorldPrecision.md](LargeWorldPrecision.md)
+
+### Fix: turning on frame generation no longer loses the game's picture
+Switching between the normal, DLSS frame generation and FSR frame generation presenters destroyed the window's swap chain and created the next one right away. The window can stay in use for a while after its swap chain is destroyed, so the driver refused the new swap chain with `VK_ERROR_NATIVE_WINDOW_IN_USE_KHR` and no frame was shown again (seen with FSR frame generation in a D3D11 game on an RTX 5070 Ti, Windows 11). Presenter switches now hand the window's surface and swap chain to the next presenter, which passes the old swap chain as `oldSwapchain`, so the window always has a swap chain that owns it. A swap chain refused with that error is retried for up to 0.5 s. A presenter whose constructor fails no longer leaves its surface behind.
+- Options: none.
+- Commits: the commits of branch `fix/20261210-framegen-window-in-use`.
+
+### Haze v3: the sky provider composite compiles in about 20 s instead of 12 minutes
+`composite_sky_provider` took 723 s to compile cold on an RTX 5080 (538 to 725 s in game runs), so the first start and every start after a driver or runtime update waited about ten minutes in the shader prewarm. Slang inlines every call, and the composite called the aerial perspective at 16 sites, the cloud composite and the PSR segment haze twice each, and the haze check views evaluated the haze six more times: one copy of NUMOS's haze each time. The composite now runs the aerial perspective of every layer (primary and secondary path, main, alpha blend, each with its sky layer part) through one copy, in a loop over the layers the pixel has. The foreground's aerial perspective, the cloud composite and the segment haze each run their radiance and sky layer part through one copy, in a loop of one or two passes. The PSR split stays before the layer loop: inside it, the driver used all 255 registers and the pass took about 25 % longer. The haze check views moved to their own variant, `composite_sky_provider_haze_check`, which only those debug views bind, so the prewarm does not compile it. NUMOS's far fog no longer asks the driver to unroll its two-node loop (NUMOS 755b03f). Each layer gets the same inputs and the same code as before.
+- Options: none.
+- Measured (cold pipeline compile, empty pipeline cache, driver disk cache off, `scripts/measure_shader_compile.py`, RTX 5080, driver 620.85, Linux): `composite_sky_provider` 723 s -> about 20 s on a quiet machine (29 to 33 s at a load average of 25 to 40, where the dev shader's time was not measured); SPIR-V 8.5 MB -> 2.0 MB (508,733 -> 122,459 instructions); plain `composite` 0.25 s, unchanged. The haze check variant compiles in about 1 minute when its view is first chosen.
+- GPU time of the pass (960x540, offline harness, median of 200 dispatches): random inputs that take every path 0.483 -> 0.467 ms; a scene without PSR, alpha blend or foreground 0.353 -> 0.331 ms. The driver allocates 168 registers, as before.
+- Commits: the commits of branch `perf/20261210-haze-v3-compile-time`.
+
 ## 2026-12-09
 
 ### Fix: the ray traced world no longer vanishes while the game window is inactive

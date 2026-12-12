@@ -1,0 +1,201 @@
+/*
+* Copyright (c) 2026, RTX Vice City / dxvk-remix contributors.
+* World-space ground-projected iridescent spilled-petrol puddles for Molotov cocktails.
+* Conforms pixel-exactly to all raytraced static ground geometry (flat roads, steep ramps,
+* ramp creases, train rails, curbs, stairs) with zero floating decals or extra bindings.
+*/
+#pragma once
+
+// Exact 32-bit integer lattice hash: bit-identical across adjacent cells (zero float/FMA
+// rounding discontinuities at integer grid boundaries on any GPU or coordinate magnitude).
+float petrolHash21(int2 cell, uint seedSalt)
+{
+  uint h = uint(cell.x) * 374761393u ^ uint(cell.y) * 668265263u ^ (seedSalt * 2246822519u);
+  h = (h ^ (h >> 13u)) * 1274126177u;
+  h = h ^ (h >> 16u);
+  return float(h & 0x00FFFFFFu) * (1.0f / 16777216.0f);
+}
+
+// C2-continuous quintic 2D value noise in [0, 1] using exact integer lattice corners
+float petrolNoise2D(vec2 p, uint seedSalt)
+{
+  const vec2 fl = floor(p);
+  const int2 ci = int2(fl);
+  const vec2 f = saturate(p - fl);
+  // Quintic Perlin fade curve: C2-smooth across every cell edge (zero visual creases)
+  const vec2 u = f * f * f * (f * (f * 6.0f - 15.0f) + 10.0f);
+  const float a = petrolHash21(ci, seedSalt);
+  const float b = petrolHash21(ci + int2(1, 0), seedSalt);
+  const float c = petrolHash21(ci + int2(0, 1), seedSalt);
+  const float d = petrolHash21(ci + int2(1, 1), seedSalt);
+  return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+}
+
+// Subtle slow liquid micro-shimmer gradient for glossy petrol surface
+vec2 petrolShimmerGradient(vec2 worldMeters, float timeSec, float seed)
+{
+  const float t = timeSec * 1.35f + seed * 3.7f;
+  const vec2 p1 = worldMeters * 3.4f + vec2(t * 0.22f, -t * 0.17f);
+  const vec2 p2 = worldMeters * 6.5f + vec2(-t * 0.19f, t * 0.25f);
+  const float gx = cos(p1.x + sin(p1.y * 0.8f)) * 0.65f + cos(p2.x * 1.1f - p2.y * 0.6f) * 0.35f;
+  const float gy = sin(p1.y + cos(p1.x * 0.8f)) * 0.65f - sin(p2.y * 1.1f + p2.x * 0.6f) * 0.35f;
+  return vec2(gx, gy);
+}
+
+struct PetrolPuddleSample {
+  float poolMask;    // Glossy liquid petrol coverage [0..1]
+  float shoreMask;   // Outer damp capillary rim coverage [0..1]
+  float depthWeight; // Relative pool interior thickness [0..1]
+  vec3 iridLinear;   // Linear-space iridescent petrol oil-slick color
+  vec2 shimmerGrad;  // Liquid surface micro-ripple normal gradient
+};
+
+PetrolPuddleSample evaluatePetrolPuddles(vec3 position, vec3 geometryNormal, vec3 viewDirection)
+{
+  PetrolPuddleSample result;
+  result.poolMask = 0.0f;
+  result.shoreMask = 0.0f;
+  result.depthWeight = 0.0f;
+  result.iridLinear = vec3(0.0f);
+  result.shimmerGrad = vec2(0.0f);
+
+  const uint count = min(cb.petrolPuddleArgs.count, PETROL_PUDDLE_MAX_COUNT);
+  if (count == 0u)
+  {
+    return result;
+  }
+
+  const float upNormal = cb.isZUp != 0u ? geometryNormal.z : geometryNormal.y;
+  // Accepts flat roads, 30-45 deg steep dock ramps, and chamfered curbs while cleanly rejecting vertical walls.
+  const float slopeMask = smoothstep(0.30f, 0.65f, upNormal);
+  if (slopeMask <= 0.001f)
+  {
+    return result;
+  }
+
+  const float units = max(cb.metersToWorldUnitScale, 0.0001f);
+  const vec2 worldMeters = (cb.isZUp != 0u ? position.xy : position.xz) / units;
+  const float nDotV = saturate(dot(geometryNormal, viewDirection));
+  const float slowDrift = cb.timeSinceStartSeconds * 0.06f;
+
+  vec3 iridAccum = vec3(0.0f);
+  vec2 shimmerAccum = vec2(0.0f);
+  float weightSum = 0.0f;
+
+  for (uint i = 0u; i < count; ++i)
+  {
+    const PetrolPuddleEntry entry = cb.petrolPuddleArgs.entries[i];
+    const vec3 center = entry.posAndRadius.xyz;
+    const float radius = entry.posAndRadius.w;
+    const float opacity = entry.params.x;
+    const float seed = entry.params.y;
+    const float dryness = entry.params.z;
+    const float aspect = max(entry.params.w, 0.75f);
+
+    if (radius <= 0.05f || opacity <= 0.004f)
+    {
+      continue;
+    }
+
+    const vec2 dXY = cb.isZUp != 0u ? (position.xy - center.xy) : (position.xz - center.xz);
+    const float dZ = cb.isZUp != 0u ? (position.z - center.z) : (position.y - center.y);
+
+    // Quick horizontal bounding-circle reject
+    const float maxReach = radius * 1.38f;
+    const float distSqXY = dot(dXY, dXY);
+    if (distSqXY > maxReach * maxReach)
+    {
+      continue;
+    }
+
+    const float distXY = sqrt(distSqXY);
+
+    // Slope-cone vertical guard: allows 35+ deg steep dock ramps & sharp ramp creases across full 6m radius,
+    // while strictly rejecting overhead awnings, bridges, roofs, or tunnels directly above/below impact.
+    const float absDz = abs(dZ);
+    const float maxDz = 0.80f * distXY + 0.65f * units;
+    if (absDz > maxDz + 0.45f * units)
+    {
+      continue;
+    }
+    const float zFade = 1.0f - smoothstep(maxDz * 0.75f, maxDz + 0.45f * units, absDz);
+
+    // Rotate local horizontal coordinates by deterministic angle & apply gentle organic oval aspect
+    const float rot = seed * 2.39996f;
+    const float cs = cos(rot);
+    const float sn = sin(rot);
+    vec2 localXY = vec2(dXY.x * cs - dXY.y * sn, dXY.x * sn + dXY.y * cs);
+    localXY = vec2(localXY.x / aspect, localXY.y * aspect);
+
+    // Deterministic integer salt per puddle so each splash has its own unique shape & oil swirl
+    const uint seedSalt = uint(max(seed, 0.0f) * 97.0f) + 17u;
+
+    // Irregular non-circular outline with natural concave indentations & lobes anchored to world noise
+    const float theta = atan2(localXY.y, localXY.x);
+    const float angMod = 0.090f * sin(theta * 3.0f + seed * 1.73f)
+                       + 0.064f * sin(theta * 5.0f - seed * 2.91f)
+                       - 0.050f * sin(theta * 7.0f + seed * 4.37f)
+                       + 0.024f * sin(theta * 11.0f - seed * 1.29f);
+
+    const float nMacro = petrolNoise2D(worldMeters * 0.36f, seedSalt ^ 0x13579BDFu) * 2.0f - 1.0f;
+    const float nMid   = petrolNoise2D(worldMeters * 0.95f, seedSalt ^ 0x2468ACE0u) * 2.0f - 1.0f;
+    const float nFine  = petrolNoise2D(worldMeters * 2.40f, seedSalt ^ 0x55AA33CCu) * 2.0f - 1.0f;
+
+    // Mean edgeR equals 1.00 * radius (~6.0m), with natural lobes (~6.9m) and indented bays (~4.9m)
+    const float edgeR = radius * (1.0f + angMod + nMacro * 0.115f + nMid * 0.052f + nFine * 0.020f);
+
+    // Blend a fraction of vertical delta so the puddle stays naturally proportioned along steep ramps
+    const float radialDist = sqrt(dot(localXY, localXY) + 0.25f * dZ * dZ);
+    // During evaporation (dryness -> 1), thin areas recede organically before the deeper center
+    const float dryErode = dryness * (0.06f + 0.14f * (0.5f - 0.5f * nMacro));
+    const float sd = (edgeR - radialDist) / max(radius, 0.5f) - dryErode;
+
+    if (sd <= -0.14f)
+    {
+      continue;
+    }
+
+    const float commonWeight = opacity * zFade * slopeMask;
+    // Two-band feathered transition: damp capillary shore halo + smooth liquid petrol pool
+    const float pShore = smoothstep(-0.13f, 0.02f, sd) * commonWeight;
+    const float pPool  = smoothstep(-0.01f, 0.105f, sd) * commonWeight;
+    const float pDepth = smoothstep(0.0f, 0.45f, sd);
+
+    // Smooth union across overlapping splashes so adjacent Molotovs merge into one coherent slick
+    result.shoreMask = saturate(result.shoreMask + pShore - result.shoreMask * pShore);
+    result.poolMask  = saturate(result.poolMask + pPool - result.poolMask * pPool);
+    result.depthWeight = max(result.depthWeight, pDepth * pPool);
+
+    if (pPool > 0.002f)
+    {
+      // Broad, silky domain-warped thin-film oil thickness field (smooth flowing rainbow bands, zero grid artifacts)
+      const vec2 warp = vec2(
+        petrolNoise2D(worldMeters * 0.44f, seedSalt ^ 0x71A3C5E9u),
+        petrolNoise2D(worldMeters * 0.44f, seedSalt ^ 0x9E3779B9u)
+      ) * 2.0f - 1.0f;
+      const float swirlCoarse = petrolNoise2D(worldMeters * 0.58f + warp * 0.95f, seedSalt ^ 0x3C6EF372u);
+      const float swirlFine   = petrolNoise2D(worldMeters * 1.45f - warp * 0.55f, seedSalt ^ 0xA54FF53Au);
+      const float filmThickness = swirlCoarse * 0.72f + swirlFine * 0.28f + pDepth * 0.38f;
+
+      // View-angle dependent optical thin-film interference (smooth rainbow bands: petrol cyan, violet-magenta, amber-gold, emerald)
+      const float phase = filmThickness * 7.4f + (1.0f - nDotV) * 4.4f + slowDrift + seed * 2.71f;
+      const vec3 spectral = 0.5f + 0.5f * cos(phase * vec3(1.00f, 1.24f, 1.45f) + vec3(0.0f, 2.05f, 4.18f));
+      // Warm amber-bronze gasoline undertone blended with vibrant rainbow thin-film bands
+      const vec3 petrolTint = lerp(vec3(0.24f, 0.19f, 0.10f), spectral, 0.78f);
+      // Approximate sRGB -> linear richness for physically consistent PBR mixing
+      const vec3 iridLin = petrolTint * petrolTint;
+
+      iridAccum += iridLin * pPool;
+      shimmerAccum += petrolShimmerGradient(worldMeters, cb.timeSinceStartSeconds, seed) * pPool;
+      weightSum += pPool;
+    }
+  }
+
+  if (weightSum > 0.0001f)
+  {
+    result.iridLinear = iridAccum / weightSum;
+    result.shimmerGrad = shimmerAccum / weightSum;
+  }
+
+  return result;
+}

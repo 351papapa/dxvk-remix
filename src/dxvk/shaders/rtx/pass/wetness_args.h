@@ -20,6 +20,7 @@
 * DEALINGS IN THE SOFTWARE.
 */
 #pragma once
+#include "../utility/shader_types.h"
 
 struct WetnessArgs {
 
@@ -96,6 +97,21 @@ struct WetnessArgs {
   uint pad2 = 0;
 };
 
+#define PETROL_PUDDLE_MAX_COUNT 8
+
+struct PetrolPuddleEntry {
+  vec4 posAndRadius; // xyz = world floor position, w = current active radius (world units)
+  vec4 params;       // x = opacity [0..1], y = seed, z = dryness [0..1], w = oval aspect
+};
+
+struct PetrolPuddleArgs {
+  PetrolPuddleEntry entries[PETROL_PUDDLE_MAX_COUNT];
+  uint count;
+  uint pad0;
+  uint pad1;
+  uint pad2;
+};
+
 #ifndef __cplusplus
 float resolveWeatherWetness(uint tag, WetnessArgs wetness) {
   const float weatherAmount = (tag >> 24) == 2u ? wetness.weatherWetness : wetness.rainIntensity;
@@ -107,9 +123,15 @@ float resolveWeatherWetness(uint tag, WetnessArgs wetness) {
 #ifdef __cplusplus
 static_assert((sizeof(WetnessArgs) & 15) == 0);
 static_assert(sizeof(WetnessArgs) == 240); // Shared C++/Slang frame-constant layout.
+static_assert((sizeof(PetrolPuddleArgs) & 15) == 0);
+static_assert(sizeof(PetrolPuddleArgs) == 272); // Shared C++/Slang frame-constant layout.
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <mutex>
+#include <string>
+#include <vector>
 #include "rtx_option.h"
 
 namespace dxvk {
@@ -166,8 +188,129 @@ struct WetnessOptions {
 
   RTX_OPTION("rtx.wetness", float, waterWaveStrength, 0.5f, "Water (AnimatedWater) micro-wave normal wobble amplitude. 0 = off.");
   RTX_OPTION("rtx.wetness", float, waterWaveScale, 1.0f, "Water (AnimatedWater) micro-wave size multiplier. Larger = bigger, sparser chop.");
+  RTX_OPTION_FLAG("rtx.wetness", std::string, petrolPuddles, std::string(""), RtxOptionFlags::NoSave,
+                  "Active Molotov spilled-petrol ground puddles (pipe-separated x,y,z,radius,seed,ageSec,lifeSec,opacity).");
 
 public:
+  static void fillPetrolPuddleParams(PetrolPuddleArgs& args, uint64_t nowMs) {
+    args = {};
+
+    struct ParsedPuddle {
+      float x = 0.0f;
+      float y = 0.0f;
+      float z = 0.0f;
+      float radius = 6.0f;
+      float seed = 0.0f;
+      float initialAgeSec = 0.0f;
+      float lifeSec = 24.0f;
+      float opacity = 0.92f;
+      uint64_t recvMs = 0;
+    };
+
+    static std::mutex s_mutex;
+    static std::string s_lastRaw;
+    static std::vector<ParsedPuddle> s_parsed;
+
+    const std::string& raw = petrolPuddles();
+    std::lock_guard<std::mutex> lock(s_mutex);
+
+    if (raw != s_lastRaw) {
+      s_lastRaw = raw;
+      s_parsed.clear();
+
+      if (!raw.empty()) {
+        size_t pos = 0;
+        while (pos < raw.size() && s_parsed.size() < PETROL_PUDDLE_MAX_COUNT) {
+          size_t sep = raw.find_first_of("|;", pos);
+          if (sep == std::string::npos) {
+            sep = raw.size();
+          }
+          if (sep > pos) {
+            const std::string token = raw.substr(pos, sep - pos);
+            float vals[8] = {};
+            int count = 0;
+            const char* p = token.c_str();
+            while (count < 8 && *p) {
+              char* end = nullptr;
+              vals[count] = std::strtof(p, &end);
+              if (end == p) {
+                break;
+              }
+              ++count;
+              p = end;
+              while (*p == ',' || *p == ' ' || *p == '\t') {
+                ++p;
+              }
+            }
+            if (count >= 4 && std::isfinite(vals[0]) && std::isfinite(vals[1]) &&
+                std::isfinite(vals[2]) && std::isfinite(vals[3])) {
+              ParsedPuddle pp;
+              pp.x = vals[0];
+              pp.y = vals[1];
+              pp.z = vals[2];
+              pp.radius = std::clamp(vals[3], 0.5f, 20.0f);
+              pp.seed = (count >= 5 && std::isfinite(vals[4])) ? vals[4] : float(s_parsed.size() * 13 + 1);
+              pp.initialAgeSec = (count >= 6 && std::isfinite(vals[5])) ? std::max(0.0f, vals[5]) : 0.0f;
+              pp.lifeSec = (count >= 7 && std::isfinite(vals[6])) ? std::clamp(vals[6], 1.0f, 120.0f) : 24.0f;
+              pp.opacity = (count >= 8 && std::isfinite(vals[7])) ? std::clamp(vals[7], 0.0f, 1.0f) : 0.92f;
+              pp.recvMs = nowMs;
+              s_parsed.push_back(pp);
+            }
+          }
+          pos = (sep < raw.size()) ? (sep + 1) : raw.size();
+        }
+      }
+    }
+
+    uint32_t outCount = 0;
+    for (const auto& pp : s_parsed) {
+      if (outCount >= PETROL_PUDDLE_MAX_COUNT) {
+        break;
+      }
+      const float elapsedSec = (nowMs >= pp.recvMs) ? float(nowMs - pp.recvMs) * 0.001f : 0.0f;
+      const float ageSec = pp.initialAgeSec + elapsedSec;
+      if (ageSec >= pp.lifeSec) {
+        continue;
+      }
+
+      // 0..0.52s: liquid splashes rapidly outward across the 6m Molotov ignition zone (ease-out cubic)
+      float spread = 1.0f;
+      if (ageSec < 0.52f) {
+        const float u = std::clamp(ageSec / 0.52f, 0.0f, 1.0f);
+        const float inv = 1.0f - u;
+        spread = 0.24f + 0.76f * (1.0f - inv * inv * inv);
+      }
+
+      // Smooth fade-in (0..0.22s), steady hold while fire burns, then gentle evaporation (last 35% of life)
+      float opacity = pp.opacity;
+      float dryness = 0.0f;
+      if (ageSec < 0.22f) {
+        opacity *= (0.15f + 0.85f * (ageSec / 0.22f));
+      } else {
+        const float fadeStart = pp.lifeSec * 0.65f;
+        if (ageSec > fadeStart) {
+          const float u = std::clamp((ageSec - fadeStart) / std::max(0.01f, pp.lifeSec - fadeStart), 0.0f, 1.0f);
+          opacity *= (1.0f - u) * (1.0f - u);
+          dryness = u;
+          spread *= (1.0f - 0.07f * u);
+        }
+      }
+
+      if (opacity <= 0.005f) {
+        continue;
+      }
+
+      const float fracSeed = pp.seed * 0.3713f - std::floor(pp.seed * 0.3713f);
+      const float aspect = 0.90f + 0.20f * fracSeed;
+
+      auto& dst = args.entries[outCount++];
+      dst.posAndRadius = vec4(pp.x, pp.y, pp.z, pp.radius * spread);
+      dst.params = vec4(opacity, pp.seed, dryness, aspect);
+    }
+
+    args.count = outCount;
+  }
+
   static void fillShaderParams(WetnessArgs& args) {
     args.enabled = enabled();
     args.respectNoRainZones = respectNoRainZones();

@@ -181,6 +181,7 @@ struct RaytraceArgs {
   TranslucentMaterialArgs translucentMaterialArgs;
   ViewDistanceArgs viewDistanceArgs;
   WetnessArgs wetnessArgs;
+  PetrolPuddleArgs petrolPuddleArgs;
   WindowLightArgs windowLightArgs;
 
   LightRangeInfo lightRanges[lightTypeCount];

@@ -85,7 +85,12 @@ namespace dxvk {
       uint16_t sortOrder;  // 0x100 when unset
       XXH64_hash_t instancing;
     } data {};
-    data.legacyMaterial = state.drawCall.getMaterialData().getHash();
+    // Non-frontend-resolved external draws (e.g. remixapi_DrawInstance with InstanceInfoBlendEXT /
+    // InstanceTintEXT) populate LegacyMaterialData fields directly without updating m_cachedHash, so
+    // hash the identity fields directly to detect per-frame tFactor / blend-state changes.
+    data.legacyMaterial = state.frontendResolved
+      ? state.drawCall.getMaterialData().getHash()
+      : state.drawCall.getMaterialData().computeIdentityHash();
     data.drawCallId = state.drawCall.drawCallID;
     data.doubleSided = state.doubleSided ? 1u : 0u;
     data.sortOrder = state.sortOrder.has_value() ? uint16_t(*state.sortOrder) : uint16_t(0x100);

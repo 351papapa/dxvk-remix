@@ -15,7 +15,7 @@ base-sha256 2d71ffc5a2b9613f89c29b5eb5d2685e03680898f48c9350e8f815450c13306f
 +      ? args.cameraAltitudeKm
 +      : args.cameraAltitudeKm * (args.worldUnitsPerKm / args.apWorldUnitsPerKm);
 @@ -1333,0 +1338 @@
-+    args.padCirrus2 = localLightsActive && m_apHasBeforeHandoffBeams ? 1.0f : 0.0f;
++    args.padCirrus2 = localLightsActive ? (m_apHasBeforeHandoffBeams ? 1.0f : (m_apHasFiniteBeams ? 2.0f : 0.0f)) : 0.0f;
 @@ -1823,0 +1829 @@
 +  bool cloudTopologyChanged = false;
 @@ -1825,0 +1832,10 @@
@@ -70,8 +70,9 @@ base-sha256 2d71ffc5a2b9613f89c29b5eb5d2685e03680898f48c9350e8f815450c13306f
 +    m_cloudWeatherBlendFrames = 0u;
 +    m_cloudWeatherFlashFrames = 0u;
 +    m_cloudWeatherSettleFrames = 0u;
-@@ -2074,0 +2113 @@
+@@ -2074,0 +2113,2 @@
 +  m_apHasBeforeHandoffBeams = false;
++  m_apHasFiniteBeams = false;
 @@ -2114 +2153,3 @@
 -    const float influenceRadius = std::min(
 +    const float beamScatteringFloor = std::abs(sceneLight->beamScatteringFloor);
@@ -84,8 +85,9 @@ base-sha256 2d71ffc5a2b9613f89c29b5eb5d2685e03680898f48c9350e8f815450c13306f
 +    if (finiteBeam && sceneLight->beamScatteringFloor < 0.0f) {
 +      entry.falloffWindow = entry.falloffWindow > 0.0f ? 2.0f : -2.0f;
 +    }
-@@ -2196,0 +2244 @@
+@@ -2196,0 +2245,2 @@
 +    m_apHasBeforeHandoffBeams |= std::abs(ranked[i].light.falloffWindow) > 1.0f;
++    m_apHasFiniteBeams |= ranked[i].light.padLight2 > 0.0f;
 @@ -3129,0 +3178 @@
 +  constexpr uint32_t kCascadeCount = 2u * kCloudShadowMapCascades;
 @@ -3139,5 +3188,6 @@

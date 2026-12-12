@@ -6,8 +6,9 @@ base-sha256 cc711fb0229180ee76dcc55527f844acfe270dec9b6d6e42c9d5f3428413e8c7
 @@ -253 +254 @@
 -  void resolveCloudInterleave(bool cloudInputsChanged);
 +  void resolveCloudInterleave(bool cloudInputsChanged, bool cloudTopologyChanged);
-@@ -374,0 +376 @@
+@@ -374,0 +376,2 @@
 +  bool     m_apHasBeforeHandoffBeams = false;
++  bool     m_apHasFiniteBeams = false;
 @@ -433,0 +436,2 @@
 +    uint32_t nextSlabCascade = 0;
 +    uint32_t slabRefreshRemaining = 0;

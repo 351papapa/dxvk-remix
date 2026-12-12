@@ -1117,6 +1117,9 @@ namespace dxvk {
       preserveReplacementInstance(ctx, input, asset, instance);
     } else {
       instance->dirtyFlags.clr(ReplacementInstance::kDynamicFeatureMask);
+      if (instance->activeReplacements != asset) {
+        instance->setup({}, asset->replacements.size(), asset);
+      }
       MaterialData material(LegacyMaterialData::createDefault());
       drawReplacements(ctx, &input, asset, material, instance);
     }
@@ -1217,11 +1220,9 @@ namespace dxvk {
     const bool overrideMaterialHasParticles = overrideMaterialData != nullptr
         && overrideMaterialData->getParticleSystemDesc() != nullptr;
 
-    // The RI's prims must already be wired up for this exact replacements bucket.
-    // drawReplacements re-initializes prims when activeReplacements changes (e.g. async
-    // replacement load completes after the RI was created without replacements, hot-reload
-    // swaps the bucket, or a variant toggle changes the lookup key). The preserve path has
-    // no equivalent reinitialization, so fall back to dynamic for that transition.
+    // Preserve can only reuse prims from the current bucket (it changes when an async
+    // replacement load completes, hot reload swaps the bucket, or a variant toggle changes the
+    // lookup key). The dynamic path installs the new bucket before processing any of its children.
     const bool activeReplacementsMatch =
         replacementInstance->activeReplacements.get() == pReplacements.get();
 
@@ -1248,7 +1249,7 @@ namespace dxvk {
 
     const bool usePreservePath =
         RtxOptions::enablePreservePath() &&
-        !replacementInstance->prims.empty() &&
+        replacementInstance->root.getInstance() != nullptr &&
         replacementInstance->dirtyFlags.isClear() &&
         !RtxOptionManager::isDrawcallTranslationInvalid() &&
         !secondSubmissionThisFrame &&
@@ -1270,7 +1271,9 @@ namespace dxvk {
       RTX_OPTION_INVALIDATION_SCOPE(RtxOptionFlags::InvalidatesDrawcallTranslation);
       MaterialData renderMaterialData = determineMaterialData(overrideMaterialData, input.getMaterialData());
       if (!activeReplacementsMatch) {
-        replacementInstance->clear();
+        // Every slot exists before a child attaches, so a graph or light of a replacement whose meshes
+        // are not drawn yet still links back to its slot, and the replacement's teardown detaches it.
+        replacementInstance->setup({}, pReplacements ? pReplacements->replacements.size() : 0, pReplacements);
       }
 
       // Recompute dynamic-feature bits on each dynamic update.
@@ -1574,15 +1577,18 @@ namespace dxvk {
       ONCE(Logger::err("pReplacements should never be nullptr in SceneManager::drawReplacements"));
       return;
     }
-    // If the index contains an RtInstance, get a pointer to it.
-    auto getExistingInstance = [replacementInstance](size_t idx) -> RtInstance* {
-      if (replacementInstance->prims.size() <= idx) {
-        return nullptr;
-      }
-      return replacementInstance->prims[idx].getInstance();
-    };
 
     const std::vector<AssetReplacement>& replacements = pReplacements->replacements;
+    // The callers install the bucket with ReplacementInstance::setup before drawing it.
+    if (replacementInstance->prims.size() != replacements.size()) {
+      ONCE(Logger::err(str::format(
+        "SceneManager::drawReplacements: Expected ", replacements.size(),
+        " replacement slots, found ", replacementInstance->prims.size(),
+        " for mesh hash 0x", std::hex, input->getHash(RtxOptions::geometryAssetHashRule()), ".")));
+      assert(false && "Replacement slot count does not match the replacement bucket");
+      return;
+    }
+
     const bool sourceIsOceanWater = input->isOceanWater();
     std::optional<bool> singleAuthoredMaterial;
     for (size_t i = 0; i < replacements.size(); i++) {
@@ -1608,19 +1614,17 @@ namespace dxvk {
         }
 
         const RtxParticleSystemDesc* pParticleSystemDesc = replacement.particleSystem.has_value() ? &replacement.particleSystem.value() : nullptr;
-        instance = processDrawCallState(ctx, *newDrawCallState, renderMaterialData, *replacementInstance, getExistingInstance(i), pParticleSystemDesc);
+        RtInstance* existingInstance = replacementInstance->prims[i].getInstance();
+        instance = processDrawCallState(ctx, *newDrawCallState, renderMaterialData, *replacementInstance, existingInstance, pParticleSystemDesc);
       }
 
       if (instance != nullptr) {
         paired_legacy_draw::admitted(ctx.ptr());
-        if (replacementInstance->root.getUntyped() == nullptr) {
-          // This is the first time this replacementInstance is used, and the first mesh drawn
-          //  as part of this replacementInstance, so invoke setup and set the root.
-          replacementInstance->setup(PrimInstance(instance, PrimInstance::Type::Instance), replacements.size(), pReplacements);
-          instance->getPrimInstanceOwner().setReplacementInstance(replacementInstance, i, instance, PrimInstance::Type::Instance);
-        } else if (replacementInstance->prims[i].getUntyped() != instance) {
+        if (replacementInstance->prims[i].getUntyped() != instance) {
           instance->getPrimInstanceOwner().setReplacementInstance(replacementInstance, i, instance, PrimInstance::Type::Instance);
         }
+        // The first mesh drawn becomes the root, without resetting the slots, so graphs already attached stay.
+        replacementInstance->promoteMeshRoot(i);
       }
     }
 
@@ -5730,6 +5734,9 @@ namespace dxvk {
         const std::shared_ptr<MaterialData> replacedMaterialKeepAlive =
           fork_hooks::externalDrawMaterialReplacement(*m_pReplacer, ownMaterial);
         renderMaterialData = *ownMaterial;
+      }
+      if (replacementInstance->activeReplacements != pReplacements) {
+        replacementInstance->setup({}, pReplacements->replacements.size(), pReplacements);
       }
       drawReplacements(ctx, &replacementDrawCall, pReplacements, renderMaterialData, replacementInstance);
       if (traceSkin && skinnedDraw && paired && paired_legacy_draw::activeAdmission->admitted &&

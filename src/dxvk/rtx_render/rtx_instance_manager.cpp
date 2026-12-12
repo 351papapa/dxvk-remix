@@ -34,6 +34,7 @@
 #include "rtx_camera_manager.h"
 #include "rtx_options.h"
 #include "rtx_materials.h"
+#include "rtx_vehicle_paint_coat.h"
 #include "rtx_ray_portal_manager.h"
 #include "rtx_terrain_baker.h"
 
@@ -1012,15 +1013,7 @@ namespace dxvk {
 
       if (isFirstUpdateThisFrame) {
         currentInstance.m_materialType = materialData->getType();
-
-        const XXH64_hash_t materialInstanceHash = materialData->getHash();
         currentInstance.m_materialDataHash = drawCall.getMaterialData().getHash();
-        currentInstance.surface.hasMaterialChanged = currentInstance.m_materialHash != kEmptyHash && currentInstance.m_materialHash != materialInstanceHash;
-        currentInstance.m_materialHash = materialInstanceHash;
-
-        if (currentInstance.surface.hasMaterialChanged) {
-          notifySceneChanged();
-        }
 
         currentInstance.m_texcoordHash = drawCall.getGeometryData().hashes[HashComponents::VertexTexcoord];
         currentInstance.m_indexHash = drawCall.getGeometryData().hashes[HashComponents::Indices];
@@ -1092,9 +1085,21 @@ namespace dxvk {
             tmpMaterialData.getOpaqueMaterialData().setEnableEmission(true);
             tmpMaterialData.getOpaqueMaterialData().setEmissiveIntensity(overrideIntensity);
             tmpMaterialData.getOpaqueMaterialData().setEmissiveColorTexture(tmpMaterialData.getOpaqueMaterialData().getAlbedoOpacityTexture());
+          } else if (shouldApplyVehiclePaintCoat(drawCall.wetnessTag, currentInstance.m_isWorldSpaceUI, currentInstance.surface.alphaState, *materialData)) {
+            tmpMaterialData = *materialData;
+            tmpMaterialData.markInstancePatched();
+            applyVehiclePaintCoat(tmpMaterialData, drawCall.wetnessTag);
+            materialData = &tmpMaterialData;
           }
 
           currentInstance.m_isSubsurface = materialData->getOpaqueMaterialData().getSubsurfaceDiffusionProfile();
+        }
+
+        const XXH64_hash_t materialInstanceHash = materialData->getHash();
+        currentInstance.surface.hasMaterialChanged = currentInstance.m_materialHash != kEmptyHash && currentInstance.m_materialHash != materialInstanceHash;
+        currentInstance.m_materialHash = materialInstanceHash;
+        if (currentInstance.surface.hasMaterialChanged) {
+          notifySceneChanged();
         }
       }
 

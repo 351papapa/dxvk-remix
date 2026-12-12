@@ -25,6 +25,7 @@
 #ifdef ENABLE_SURFACE_WETNESS
 #include "rtx/pass/wetness_helpers.slangh"
 #endif
+#include "rtx/pass/petrol_puddle_helpers.slangh"
 #include "rtx/algorithm/specular_occlusion.slangh"
 #include "rtx/utility/bsdf_energy.slangh"
 
@@ -2301,6 +2302,58 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
 
 #endif
 
+  // World-space conformal Molotov spilled-petrol puddles (runs regardless of rain wetness state;
+  // single uniform branch skips completely when no petrol puddles are active).
+  float petrolPoolMask = 0.0f;
+  vec3 petrolIridF0 = vec3(0.0f);
+  if (cb.petrolPuddleArgs.count > 0u && surface.isStatic && !surface.isAnimatedWater
+      && !surface.isParticle && !surface.isDecal && !surface.isPlayerModel)
+  {
+    const uint petrolWetClass = surface.wetnessTag >> 24;
+    if (petrolWetClass != 1u && petrolWetClass != 3u)
+    {
+      const PetrolPuddleSample petrol = evaluatePetrolPuddles(
+        surfaceInteraction.position, surfaceInteraction.geometryNormal, minimalRayInteraction.viewDirection);
+      if (petrol.shoreMask > 0.001f || petrol.poolMask > 0.001f)
+      {
+        const float outerShore = petrol.shoreMask * (1.0f - petrol.poolMask);
+        if (outerShore > 0.001f)
+        {
+          // Damp soaked capillary halo around the outer rim of the petrol spill
+          albedo *= lerp(1.0f, 0.56f, outerShore);
+          roughness = lerp(roughness, min(roughness, 0.36f), outerShore * 0.72f);
+        }
+
+        if (petrol.poolMask > 0.001f)
+        {
+          petrolPoolMask = petrol.poolMask;
+          const float nDotV = saturate(dot(surfaceInteraction.geometryNormal, minimalRayInteraction.viewDirection));
+          // Darken underlying soaked asphalt/concrete while preserving road grain, lines, and rails underneath
+          const vec3 wetDarkAlbedo = albedo * lerp(1.0f, 0.25f, petrol.poolMask);
+          // Tasteful iridescent gasoline film sheen visible in both direct sunlight and night shadow (never chalky)
+          const float sheenWeight = (0.30f + 0.36f * (1.0f - nDotV)) * petrol.poolMask;
+          albedo = lerp(wetDarkAlbedo,
+            wetDarkAlbedo * (0.72f + 1.05f * petrol.iridLinear) + petrol.iridLinear * 0.072f,
+            sheenWeight);
+
+          // Mirror-wet glossy petrol surface
+          const float targetRough = lerp(0.085f, 0.032f, petrol.depthWeight);
+          roughness = lerp(roughness, min(roughness, targetRough), petrol.poolMask);
+
+          // Flatten porous ground bump toward smooth liquid surface + subtle animated shimmer
+          const vec3 flatNormal = normalize(lerp(normal, surfaceInteraction.geometryNormal, petrol.poolMask * 0.88f));
+          const vec3 shimmerOffset = cb.isZUp != 0u
+            ? vec3(petrol.shimmerGrad.x, petrol.shimmerGrad.y, 0.0f)
+            : vec3(petrol.shimmerGrad.x, 0.0f, petrol.shimmerGrad.y);
+          normal = normalize(flatNormal + shimmerOffset * (0.016f * petrol.poolMask));
+          normalDetail *= (1.0f - petrol.poolMask * 0.88f);
+
+          // Colored thin-film specular F0 (0.05..0.29 per RGB band) for vivid rainbow reflections of fire, neon & sky
+          petrolIridF0 = lerp(vec3(0.055f, 0.050f, 0.045f), vec3(0.048f) + petrol.iridLinear * 0.24f, 0.88f);
+        }
+      }
+    }
+  }
 
   // Load Metallic
 
@@ -2552,6 +2605,15 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
       opaqueSurfaceMaterialInteraction.metalness = round(saturate(metallic) * 255.0f) / 255.0f;
     }
 #endif
+  }
+
+  // Apply thin-film iridescent specular F0 for Molotov spilled-petrol ground puddles
+  if (petrolPoolMask > 0.001f && !surface.isMatte)
+  {
+    opaqueSurfaceMaterialInteraction.baseReflectivity = lerp(
+      opaqueSurfaceMaterialInteraction.baseReflectivity,
+      max(opaqueSurfaceMaterialInteraction.baseReflectivity, petrolIridF0 * opacity),
+      petrolPoolMask);
   }
    
   // Note: Roughness loaded from texture is a perceptual roughness value (for optimal encoding), so this works as intended.
