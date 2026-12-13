@@ -132,6 +132,16 @@ namespace dxvk {
 
     PREWARM_SHADER_PIPELINE(ParticleSystemEvolve);
 
+    struct ParticleSystemEvolveZonePrewarmer {
+      ParticleSystemEvolveZonePrewarmer() {
+        AutoShaderPipelinePrewarmer::registerComputeShaderForPrewarm([] {
+          return ParticleSystemEvolve::getZoneShader();
+        });
+      }
+    };
+
+    ParticleSystemEvolveZonePrewarmer s_particleSystemEvolveZonePrewarmer;
+
     class ParticleSystemGenerateGeometry : public ManagedShader {
       WETNESS_SHADER_SOURCE(ParticleSystemGenerateGeometry, VK_SHADER_STAGE_COMPUTE_BIT, particle_system_generate_geometry)
 

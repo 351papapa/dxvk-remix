@@ -48,6 +48,29 @@ class WaterFoamSurfaceShader : public ManagedShader {
 };
 }
 
+void prewarmStartupWaterFoamPipelines(bool liveWater, bool frustumCulling) {
+  const bool pairReuse = liveWater && WaterFoamGeometryOptions::foamTrianglePairReuse();
+  if (pairReuse) {
+    if (frustumCulling) {
+      GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, WaterFoamSurfaceShader, water_foam_surface_live_culled_pair_reuse);
+    } else {
+      GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, WaterFoamSurfaceShader, water_foam_surface_live_pair_reuse);
+    }
+  } else if (liveWater) {
+    if (frustumCulling) {
+      GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, WaterFoamSurfaceShader, water_foam_surface_live_culled);
+    } else {
+      GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, WaterFoamSurfaceShader, water_foam_surface_live);
+    }
+  } else {
+    if (frustumCulling) {
+      GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, WaterFoamSurfaceShader, water_foam_surface_culled);
+    } else {
+      WaterFoamSurfaceShader::getShader();
+    }
+  }
+}
+
 void WaterFoamGpuGeometry::showImguiSettings() {
   RemixGui::Checkbox("Reuse paired foam vertex evaluations", &WaterFoamGeometryOptions::foamTrianglePairReuseObject());
   RemixGui::Checkbox("Validate paired foam vertices on GPU", &WaterFoamGeometryOptions::foamValidateTrianglePairReuseObject());

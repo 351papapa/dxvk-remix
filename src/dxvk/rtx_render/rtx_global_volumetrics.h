@@ -304,6 +304,7 @@ enum class FroxelConsumerCacheQuality : int {
     static bool enabledThisFrame();
 
     void dispatch(class RtxContext* ctx, const Resources::RaytracingOutput& rtOutput, uint32_t numActiveFroxelVolumes);
+    void prewarmShaders(DxvkPipelineManager& pipelineManager) const;
 
     // Whether the froxel radiance cache is built this frame (latched in onFrameBegin).
     bool isFroxelCacheActive() const { return m_froxelCacheActive; }

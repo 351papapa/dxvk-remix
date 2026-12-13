@@ -49,9 +49,10 @@
 #include "rtx_option_manager.h"
 #include "rtx_opacity_micromap_manager.h"
 #include "rtx_stress.h"
+#include "rtx_global_volumetrics.h"
+#include "rtx_water.h"
 
 namespace dxvk {
-  void prewarmStartupWaterSurfacePipelines();
 
   RtxInitializer::RtxInitializer(DxvkDevice* device)
   : CommonDeviceObject(device) { 
@@ -221,8 +222,6 @@ namespace dxvk {
 
     registerPrewarmShaders();
 
-    prewarmStartupWaterSurfacePipelines();
-
     // Prewarm the rest of the pipelines that can be done automatically
     AutoShaderPipelinePrewarmer::prewarmComputePipelines(pipelineManager);
 
@@ -261,6 +260,8 @@ namespace dxvk {
     pCommon->metaToneMapping().prewarmShaders(pCommon->pipelineManager());
     pCommon->metaNeuralRadianceCache().prewarmShaders(pCommon->pipelineManager());
     pCommon->metaRayReconstruction().prewarmShaders(pCommon->pipelineManager());
+    pCommon->metaGlobalVolumetrics().prewarmShaders(pCommon->pipelineManager());
+    WaterSystem::prewarmShaders();
     pCommon->metaNumos().prewarmShaders();
 
     prewarmLightBvhSelectSlim();

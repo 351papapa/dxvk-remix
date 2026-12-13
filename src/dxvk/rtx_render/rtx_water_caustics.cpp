@@ -224,6 +224,38 @@ class WaterCausticsCompositeShader : public ManagedShader {
 };
 }
 
+void prewarmStartupWaterCausticsPipelines() {
+  if (!WaterSystem::enabled()) {
+    return;
+  }
+  const bool causticsActive = (WaterSystem::causticsEnabled() && WaterSystem::causticsStrength() > 0.0f)
+    || (WaterSystem::reflectedCausticsEnabled() && WaterSystem::reflectedCausticsStrength() > 0.0f);
+  if (causticsActive) {
+    WaterCausticEnvelopeShader::getShader();
+    WaterCausticsCompositeShader::getShader();
+    WaterCausticsShader::getShader();
+    if (WaterSystem::causticsLocalLights() > 0) {
+      GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, WaterCausticsShader, water_caustics_local);
+    }
+    if (RtxOptions::zUp() && WaterSystem::gpuSurface()) {
+      GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, WaterCausticsShader, water_caustics_solar);
+      if (WaterSystem::causticsLocalLights() > 0) {
+        GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, WaterCausticsShader, water_caustics_local_solar);
+      }
+    }
+  }
+  if (WaterSystem::shoreFoamEnabled() || WaterSystem::shoreWetnessStrength() > 0.0f) {
+    if (WaterSystem::shoreFoamFrustumCulling()) {
+      GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, WaterFoamUpdateShader, water_foam_update_culled);
+    } else {
+      WaterFoamUpdateShader::getShader();
+    }
+    if (!WaterSystem::foamLineMaterialPath() && WaterSystem::shoreFoamEnabled() && WaterSystem::shoreFoamStrength() > 0.0f) {
+      WaterFoamShader::getShader();
+    }
+  }
+}
+
 void WaterSystem::prepareCausticTexture(RtxContext* ctx) {
   if (m_causticTexturePath != causticsTexture()) {
     m_causticTexturePath = causticsTexture();

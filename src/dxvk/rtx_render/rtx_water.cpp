@@ -21,6 +21,11 @@
 #include <system_error>
 
 namespace dxvk {
+void prewarmStartupWaterSurfacePipelines();
+void prewarmStartupWaterSimulationPipelines();
+void prewarmStartupWaterCausticsPipelines();
+void prewarmStartupWaterFoamPipelines(bool liveWater, bool frustumCulling);
+
 namespace {
 struct ShoreProbeOptions {
   RTX_OPTION("rtx.water", bool, shoreFadeEnable, false, "Trace the opaque bottom and nearby objects at translucent AnimatedWater hits to soften shorelines. Disable to use the original water material without shore probes.");
@@ -71,6 +76,19 @@ WaterOpticalProperties WaterSystem::opticalProperties(const TranslucentMaterialD
       particlesPerWorldUnit, true);
   }
   return waterOpticalProperties(transmittanceColor(), transmittanceDistance(), particlesPerWorldUnit);
+}
+
+void WaterSystem::prewarmShaders() {
+  if (!enabled()) {
+    return;
+  }
+  prewarmStartupWaterSurfacePipelines();
+  prewarmStartupWaterSimulationPipelines();
+  prewarmStartupWaterCausticsPipelines();
+  if (foamLineMaterialPath() && (shoreFoamEnabled() || shoreWetnessStrength() > 0.0f)) {
+    const bool liveWater = RtxOptions::zUp() && gpuSurface();
+    prewarmStartupWaterFoamPipelines(liveWater, shoreFoamFrustumCulling());
+  }
 }
 
 void WaterSystem::fillShoreProbeArgs(RaytraceArgs& args) {

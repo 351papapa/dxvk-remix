@@ -54,6 +54,7 @@ public:
   void submitGpuSurface(Rc<DxvkContext> ctx);
 
   static void showImguiSettings();
+  static void prewarmShaders();
   static bool needsWetnessShader() { return enabled(); }
   RTX_OPTION("rtx.water", std::string, foamColorTexture, "", "DDS albedo and coverage texture for foam shaded through scene materials.");
   RTX_OPTION("rtx.water", std::string, foamNormalTexture, "", "DDS tangent-space normal texture for foam shaded through scene materials.");

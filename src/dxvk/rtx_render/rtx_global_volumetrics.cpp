@@ -190,8 +190,6 @@ namespace dxvk {
       END_PARAMETER()
     };
 
-    PREWARM_SHADER_PIPELINE(VolumeIntegrateShader);
-
     class VolumeWaterCausticsShader : public ManagedShader {
       WETNESS_SHADER_SOURCE(VolumeWaterCausticsShader, VK_SHADER_STAGE_COMPUTE_BIT, volume_integrate_rayquery_water_caustics)
 
@@ -212,8 +210,6 @@ namespace dxvk {
         STRUCTURED_BUFFER(VOLUME_WATER_CAUSTICS_SURFACE_INPUT)
       END_PARAMETER()
     };
-
-    PREWARM_SHADER_PIPELINE(VolumeWaterCausticsShader);
 
   }
 
@@ -930,6 +926,63 @@ namespace dxvk {
       }
     }
     return volumeArgs;
+  }
+
+  void RtxGlobalVolumetrics::prewarmShaders(DxvkPipelineManager& pipelineManager) const {
+    const bool prewarmAll = RtxOptions::Shader::prewarmAllVariants();
+    const bool waterUnderwater = prewarmAll
+      || (WaterSystem::enabled() && WaterSystem::underwaterEnabled() && RtxOptions::zUp());
+    const bool waterCaustics = prewarmAll
+      || (waterUnderwater && WaterSystem::causticsEnabled()
+          && WaterSystem::causticsStrength() > 0.0f
+          && WaterSystem::volumetricCausticsStrength() > 0.0f);
+
+    if (waterUnderwater) {
+      GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, VolumeRestirShaderInitial, volume_restir_initial_water);
+      if (visibilityReuse() || prewarmAll) {
+        GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, VolumeRestirShaderVisibility, volume_restir_visibility_water);
+      }
+      GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, VolumeRestirShaderTemporal, volume_restir_temporal_water);
+      GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, VolumeRestirShaderSpatialResampling, volume_restir_spatial_resampling_water);
+    }
+
+    auto prewarmWorkgroup = [&](bool use8x4, bool use8x8) {
+      if (use8x4) {
+        GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, VolumeIntegrateShader, volume_integrate_rayquery_8x4);
+      } else if (use8x8) {
+        GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, VolumeIntegrateShader, volume_integrate_rayquery_8x8);
+      } else {
+        VolumeIntegrateShader::getShader();
+      }
+
+      if (waterUnderwater) {
+        if (use8x4) {
+          GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, VolumeIntegrateShader, volume_integrate_rayquery_8x4_water);
+        } else if (use8x8) {
+          GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, VolumeIntegrateShader, volume_integrate_rayquery_8x8_water);
+        } else {
+          GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, VolumeIntegrateShader, volume_integrate_rayquery_water);
+        }
+      }
+
+      if (waterCaustics) {
+        if (use8x4) {
+          GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, VolumeWaterCausticsShader, volume_integrate_rayquery_8x4_water_caustics);
+        } else if (use8x8) {
+          GET_WETNESS_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, VolumeWaterCausticsShader, volume_integrate_rayquery_8x8_water_caustics);
+        } else {
+          VolumeWaterCausticsShader::getShader();
+        }
+      }
+    };
+
+    if (prewarmAll) {
+      prewarmWorkgroup(false, false);
+      prewarmWorkgroup(false, true);
+      prewarmWorkgroup(true, false);
+    } else {
+      prewarmWorkgroup(integrateWorkgroup8x4(), integrateWorkgroup8x8());
+    }
   }
 
   void RtxGlobalVolumetrics::dispatch(RtxContext* ctx, const Resources::RaytracingOutput& rtOutput, uint32_t numActiveFroxelVolumes) {

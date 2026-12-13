@@ -133,6 +133,18 @@ class WaterFoamFollowShader : public ManagedShader {
   END_PARAMETER()
 };
 }
+
+void prewarmStartupWaterSimulationPipelines() {
+  if (!WaterSystem::enabled() || !WaterSystem::gpuSimulation() || !RtxOptions::zUp()) {
+    return;
+  }
+  WaterWaveShader::getShader();
+  WaterFoamFollowShader::getShader();
+  if (WaterSystem::localFlow()) {
+    WaterFlowShader::getShader();
+  }
+}
+
 WaterGpuSimulation::~WaterGpuSimulation() {
   if (m_shared) { UnmapViewOfFile(m_shared); }
   if (m_mapping) { CloseHandle(m_mapping); }
