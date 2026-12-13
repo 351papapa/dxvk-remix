@@ -2879,6 +2879,10 @@ namespace {
     namespace paired = dxvk::paired_legacy_draw;
     const auto* device = remixDevice->GetDXVKDevice().ptr();
     const bool pairedDraw = paired::inScope(device);
+    if (pairedDraw && !dxvk::RtxOptions::enableRaytracing()) {
+      paired::abort(device);
+      return REMIXAPI_ERROR_CODE_SUCCESS;
+    }
     if (pairedDraw && !paired::reserveInstance(device)) {
       return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
     }
@@ -2903,23 +2907,23 @@ namespace {
     }
     if (pairedDraw) {
       if (!pnext::find<remixapi_InstanceInfoBoneTransformsEXT>(info)) {
+        paired::abort(device);
         return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
-      }
-      if (!dxvk::RtxOptions::enableRaytracing()) {
-        return REMIXAPI_ERROR_CODE_SUCCESS;
       }
     }
 
     // Hoist conversion outside of mutex
     dxvk::frontend::PreparedInstance instance = convert::toPreparedInstance(*info);
     if (!instance) {
+      if (pairedDraw) {
+        paired::abort(device);
+      }
       countInput(instance.input());
       return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
     }
     if (pairedDraw) {
       // Only the matching native indexed draw may submit this instance.
-      paired::pending.instance = std::move(instance);
-      paired::pending.stage = paired::Stage::AwaitingDraw;
+      paired::enqueueInstance(device, std::move(instance));
       return REMIXAPI_ERROR_CODE_SUCCESS;
     }
 
@@ -3203,7 +3207,7 @@ namespace {
       if (paired::begin(device) && valid) {
         return REMIXAPI_ERROR_CODE_SUCCESS;
       }
-      paired::reserveInstance(device);
+      paired::abort(device);
       return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
 #else
       return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
@@ -5270,7 +5274,8 @@ extern "C"
     if (std::strcmp(key, "__vc.wetness.globalStrengthVersion") == 0) {
       if (!tryAsDxvk()) { return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED; }
       value = "1";
-    } else if (std::string_view(key) == dxvk::paired_legacy_draw::versionKey) {
+    } else if (std::string_view(key) == dxvk::paired_legacy_draw::versionKey ||
+               std::string_view(key) == dxvk::paired_legacy_draw::multiDrawVersionKey) {
 #if !defined(REMIX_D3D9_FRONTEND) || REMIX_D3D9_FRONTEND
       if (!tryAsDxvk()) { return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED; }
       value = "1";

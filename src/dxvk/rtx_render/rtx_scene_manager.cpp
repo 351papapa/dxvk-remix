@@ -5739,6 +5739,11 @@ namespace dxvk {
         replacementInstance->setup({}, pReplacements->replacements.size(), pReplacements);
       }
       drawReplacements(ctx, &replacementDrawCall, pReplacements, renderMaterialData, replacementInstance);
+      if (paired && pReplacements->replacements.empty()) {
+        // An explicit empty replacement bucket (e.g. references = None with preserveOriginalDrawCall = 0)
+        // intentionally suppresses the original submesh draw call, so mark the paired draw admitted.
+        paired_legacy_draw::admitted(ctx.ptr());
+      }
       if (traceSkin && skinnedDraw && paired && paired_legacy_draw::activeAdmission->admitted &&
           m_device->getCurrentFrameId() % 120 == 0) {
         const size_t count = std::min(pReplacements->replacements.size(), replacementInstance->prims.size());
