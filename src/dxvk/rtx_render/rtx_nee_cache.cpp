@@ -112,7 +112,7 @@ namespace dxvk {
   }
 
   bool NeeCachePass::resolvedEnable() {
-    return enable() && !PtPerformance::active();
+    return enable() && !(PtPerformance::active() && PtPerformance::disableNeeCache());
   }
 
   bool NeeCachePass::isEnabled() const {

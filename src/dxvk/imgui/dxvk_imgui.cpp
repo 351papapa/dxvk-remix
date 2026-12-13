@@ -5051,6 +5051,7 @@ namespace dxvk {
         RemixGui::DragFloat("Local Shadow Cull Ratio##ptPerformance", &PtPerformance::localShadowCullRatioObject(), 0.001f, 0.0f, 1.0f, "%.3f");
         RemixGui::DragInt("Light BVH Candidates##ptPerformance", &PtPerformance::lightCandidatesObject(), 0.05f, 1, 32);
         RemixGui::Checkbox("Reduced Direct Lighting", &PtPerformance::reducedDirectLightObject());
+        RemixGui::Checkbox("Disable NEE Cache##ptPerformance", &PtPerformance::disableNeeCacheObject());
 
         ImGui::TextSeparator("Volumetrics and Denoising");
         RemixGui::Checkbox("Reduced Volumetrics", &PtPerformance::reducedVolumetricsObject());

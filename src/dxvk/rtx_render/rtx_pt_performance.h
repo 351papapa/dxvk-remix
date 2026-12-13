@@ -199,6 +199,10 @@ namespace dxvk {
                "the chosen light and the dedicated sun ray stay. Shadows and many-light scenes get noisier, and lights "
                "can flicker or boil where temporal reuse has little history. Light BVH sampling ignores it. Turn it "
                "off to use the preset's RTXDI settings in performance mode.");
+    RTX_OPTION("rtx.ptPerformance", bool, disableNeeCache, false,
+               "Turns the NEE cache off in performance mode to save cache update cost. "
+               "Off by default so emissive-mesh light sources (such as fluorescent tubes, neon signs and interiors "
+               "without analytical lights) remain cleanly importance-sampled in performance mode.");
     RTX_OPTION("rtx.ptPerformance", bool, combinedDenoiser, true,
                "Denoises direct and indirect light together with one NRD instance in performance mode, instead of one "
                "instance for each (rtx.denoiseDirectAndIndirectLightingSeparately), which roughly halves the cost of "
