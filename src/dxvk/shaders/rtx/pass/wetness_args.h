@@ -101,7 +101,7 @@ struct WetnessArgs {
 
 struct PetrolPuddleEntry {
   vec4 posAndRadius; // xyz = world floor position, w = current active radius (world units)
-  vec4 params;       // x = opacity [0..1], y = seed, z = dryness [0..1], w = oval aspect
+  vec4 params;       // x = opacity [0..1], y = seed, z = burnChar [0..1], w = fadeErode [0..1]
 };
 
 struct PetrolPuddleArgs {
@@ -273,39 +273,46 @@ public:
         continue;
       }
 
-      // 0..0.52s: liquid splashes rapidly outward across the 6m Molotov ignition zone (ease-out cubic)
+      // Phase 1 (0..0.85s): spilled liquid petrol rapidly splashes & spreads outward across the burn zone
+      const float spreadDur = std::min(0.85f, pp.lifeSec * 0.08f);
       float spread = 1.0f;
-      if (ageSec < 0.52f) {
-        const float u = std::clamp(ageSec / 0.52f, 0.0f, 1.0f);
+      if (ageSec < spreadDur) {
+        const float u = std::clamp(ageSec / std::max(0.05f, spreadDur), 0.0f, 1.0f);
         const float inv = 1.0f - u;
-        spread = 0.24f + 0.76f * (1.0f - inv * inv * inv);
+        spread = 0.14f + 0.86f * (1.0f - inv * inv * std::sqrt(inv));
       }
 
-      // Smooth fade-in (0..0.22s), steady hold while fire burns, then gentle evaporation (last 35% of life)
+      // Phase 2 (charStart..charEnd): as Molotov flames consume the fuel (~2.8s..7.6s), wet iridescent
+      // petrol organically chars into a rough matte-black scorch mark right as the fire dies out.
+      const float charStart = std::min(2.8f, pp.lifeSec * 0.14f);
+      const float charEnd   = std::min(7.6f, pp.lifeSec * 0.36f);
+      float burnChar = 0.0f;
+      if (ageSec > charStart) {
+        const float cu = std::clamp((ageSec - charStart) / std::max(0.25f, charEnd - charStart), 0.0f, 1.0f);
+        burnChar = cu * cu * (3.0f - 2.0f * cu);
+      }
+
+      // Phase 3 (fadeStart..lifeSec): after lingering as charred black soot, slowly erode & fade away.
       float opacity = pp.opacity;
-      float dryness = 0.0f;
+      float fadeErode = 0.0f;
       if (ageSec < 0.22f) {
-        opacity *= (0.15f + 0.85f * (ageSec / 0.22f));
+        opacity *= (0.18f + 0.82f * (ageSec / 0.22f));
       } else {
-        const float fadeStart = pp.lifeSec * 0.65f;
+        const float fadeStart = std::min(pp.lifeSec * 0.80f, std::max(charEnd + 2.5f, pp.lifeSec * 0.58f));
         if (ageSec > fadeStart) {
-          const float u = std::clamp((ageSec - fadeStart) / std::max(0.01f, pp.lifeSec - fadeStart), 0.0f, 1.0f);
-          opacity *= (1.0f - u) * (1.0f - u);
-          dryness = u;
-          spread *= (1.0f - 0.07f * u);
+          const float u = std::clamp((ageSec - fadeStart) / std::max(0.25f, pp.lifeSec - fadeStart), 0.0f, 1.0f);
+          opacity *= std::pow(1.0f - u, 1.15f);
+          fadeErode = u;
         }
       }
 
-      if (opacity <= 0.005f) {
+      if (opacity <= 0.004f) {
         continue;
       }
 
-      const float fracSeed = pp.seed * 0.3713f - std::floor(pp.seed * 0.3713f);
-      const float aspect = 0.90f + 0.20f * fracSeed;
-
       auto& dst = args.entries[outCount++];
       dst.posAndRadius = vec4(pp.x, pp.y, pp.z, pp.radius * spread);
-      dst.params = vec4(opacity, pp.seed, dryness, aspect);
+      dst.params = vec4(opacity, pp.seed, burnChar, fadeErode);
     }
 
     args.count = outCount;

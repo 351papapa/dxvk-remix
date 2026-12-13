@@ -2302,9 +2302,10 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
 
 #endif
 
-  // World-space conformal Molotov spilled-petrol puddles (runs regardless of rain wetness state;
-  // single uniform branch skips completely when no petrol puddles are active).
+  // World-space conformal Molotov spilled-petrol -> charred-scorch lifecycle (runs regardless
+  // of rain wetness state; single uniform branch skips completely when no puddles are active).
   float petrolPoolMask = 0.0f;
+  float petrolCharMask = 0.0f;
   vec3 petrolIridF0 = vec3(0.0f);
   if (cb.petrolPuddleArgs.count > 0u && surface.isStatic && !surface.isAnimatedWater
       && !surface.isParticle && !surface.isDecal && !surface.isPlayerModel)
@@ -2314,6 +2315,23 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
     {
       const PetrolPuddleSample petrol = evaluatePetrolPuddles(
         surfaceInteraction.position, surfaceInteraction.geometryNormal, minimalRayInteraction.viewDirection);
+
+      // Post-burn matte charred/scorched soot (applied first so a fresh Molotov thrown on top
+      // of an old burn mark can naturally coat the blackened soot with glossy wet petrol!)
+      if (petrol.charMask > 0.001f)
+      {
+        petrolCharMask = petrol.charMask;
+        const float sootDensity = saturate(petrol.charIntensity / max(petrol.charMask, 0.001f));
+        // Warm smoked-ash outer fringe transitioning into unmistakable deep carbon-black scorched core
+        const vec3 scorchTint = lerp(vec3(0.24f, 0.20f, 0.16f), vec3(0.032f, 0.029f, 0.028f), sootDensity);
+        const vec3 charAlbedo = albedo * scorchTint + vec3(0.0035f, 0.0031f, 0.0029f) * sootDensity;
+        albedo = lerp(albedo, charAlbedo, petrol.charMask);
+
+        // Dry charred soot is rough & dead-matte (0.86..0.97), suppressing rain/wet specular shine
+        const float targetCharRough = lerp(0.86f, 0.97f, sootDensity);
+        roughness = lerp(roughness, max(roughness, targetCharRough), petrol.charMask);
+      }
+
       if (petrol.shoreMask > 0.001f || petrol.poolMask > 0.001f)
       {
         const float outerShore = petrol.shoreMask * (1.0f - petrol.poolMask);
@@ -2406,6 +2424,11 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
   // NV-DXVK end
 
   metallic = saturate(metallic * cb.opaqueMaterialArgs.metallicScale + cb.opaqueMaterialArgs.metallicBias);
+  // Matte carbon soot suppresses metallic reflections on scorched ground (unless coated by a fresh liquid petrol splash)
+  if (petrolCharMask > 0.001f)
+  {
+    metallic *= (1.0f - petrolCharMask * (1.0f - petrolPoolMask) * 0.80f);
+  }
 
   // The layers read with the second texture coordinate set (remixapi_MaterialInfoOpaqueDetailLayersEXT).
   if (opaqueSurfaceMaterial.subsurfaceMaterialIndex != SURFACE_INDEX_INVALID)

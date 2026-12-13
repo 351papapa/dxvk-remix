@@ -1,8 +1,11 @@
 /*
 * Copyright (c) 2026, RTX Vice City / dxvk-remix contributors.
-* World-space ground-projected iridescent spilled-petrol puddles for Molotov cocktails.
+* World-space ground-projected Molotov spilled-petrol -> charred-scorch lifecycle.
 * Conforms pixel-exactly to all raytraced static ground geometry (flat roads, steep ramps,
-* ramp creases, train rails, curbs, stairs) with zero floating decals or extra bindings.
+* ramp creases, train rails, curbs, stairs) with zero floating decals or extra bindings:
+*   1) Impact spread: glossy wet iridescent gasoline rapidly expands over the burn zone.
+*   2) Burn-down charring: fuel is consumed center-out into rough matte-black carbon soot.
+*   3) Post-burn fade: scorched ground lingers naturally, then erodes and fades away.
 */
 #pragma once
 
@@ -43,11 +46,13 @@ vec2 petrolShimmerGradient(vec2 worldMeters, float timeSec, float seed)
 }
 
 struct PetrolPuddleSample {
-  float poolMask;    // Glossy liquid petrol coverage [0..1]
-  float shoreMask;   // Outer damp capillary rim coverage [0..1]
-  float depthWeight; // Relative pool interior thickness [0..1]
-  vec3 iridLinear;   // Linear-space iridescent petrol oil-slick color
-  vec2 shimmerGrad;  // Liquid surface micro-ripple normal gradient
+  float poolMask;      // Active wet glossy liquid petrol coverage [0..1]
+  float shoreMask;     // Outer wet capillary rim coverage [0..1]
+  float depthWeight;   // Relative liquid pool interior thickness [0..1]
+  float charMask;      // Post-burn matte charred/scorched black coverage [0..1]
+  float charIntensity; // Organic carbon soot density [0..1] (heavier core + patchy pockets)
+  vec3 iridLinear;     // Linear-space iridescent petrol oil-slick color
+  vec2 shimmerGrad;    // Liquid surface micro-ripple normal gradient
 };
 
 PetrolPuddleSample evaluatePetrolPuddles(vec3 position, vec3 geometryNormal, vec3 viewDirection)
@@ -56,6 +61,8 @@ PetrolPuddleSample evaluatePetrolPuddles(vec3 position, vec3 geometryNormal, vec
   result.poolMask = 0.0f;
   result.shoreMask = 0.0f;
   result.depthWeight = 0.0f;
+  result.charMask = 0.0f;
+  result.charIntensity = 0.0f;
   result.iridLinear = vec3(0.0f);
   result.shimmerGrad = vec2(0.0f);
 
@@ -89,8 +96,9 @@ PetrolPuddleSample evaluatePetrolPuddles(vec3 position, vec3 geometryNormal, vec
     const float radius = entry.posAndRadius.w;
     const float opacity = entry.params.x;
     const float seed = entry.params.y;
-    const float dryness = entry.params.z;
-    const float aspect = max(entry.params.w, 0.75f);
+    const float burnChar = saturate(entry.params.z);
+    const float fadeErode = saturate(entry.params.w);
+    const float aspect = 0.90f + 0.20f * frac(seed * 0.3713f);
 
     if (radius <= 0.05f || opacity <= 0.004f)
     {
@@ -101,7 +109,7 @@ PetrolPuddleSample evaluatePetrolPuddles(vec3 position, vec3 geometryNormal, vec
     const float dZ = cb.isZUp != 0u ? (position.z - center.z) : (position.y - center.y);
 
     // Quick horizontal bounding-circle reject
-    const float maxReach = radius * 1.38f;
+    const float maxReach = radius * 1.42f;
     const float distSqXY = dot(dXY, dXY);
     if (distSqXY > maxReach * maxReach)
     {
@@ -127,7 +135,7 @@ PetrolPuddleSample evaluatePetrolPuddles(vec3 position, vec3 geometryNormal, vec
     vec2 localXY = vec2(dXY.x * cs - dXY.y * sn, dXY.x * sn + dXY.y * cs);
     localXY = vec2(localXY.x / aspect, localXY.y * aspect);
 
-    // Deterministic integer salt per puddle so each splash has its own unique shape & oil swirl
+    // Deterministic integer salt per puddle so each splash has its own unique shape, swirl & scorch pattern
     const uint seedSalt = uint(max(seed, 0.0f) * 97.0f) + 17u;
 
     // Irregular non-circular outline with natural concave indentations & lobes anchored to world noise
@@ -146,20 +154,65 @@ PetrolPuddleSample evaluatePetrolPuddles(vec3 position, vec3 geometryNormal, vec
 
     // Blend a fraction of vertical delta so the puddle stays naturally proportioned along steep ramps
     const float radialDist = sqrt(dot(localXY, localXY) + 0.25f * dZ * dZ);
-    // During evaporation (dryness -> 1), thin areas recede organically before the deeper center
-    const float dryErode = dryness * (0.06f + 0.14f * (0.5f - 0.5f * nMacro));
-    const float sd = (edgeR - radialDist) / max(radius, 0.5f) - dryErode;
+    // During post-burn fade-out (fadeErode -> 1), thinner outer soot recedes organically before the center
+    const float erode = fadeErode * (0.08f + 0.22f * (0.5f - 0.5f * nMacro));
+    const float sd = (edgeR - radialDist) / max(radius, 0.5f) - erode;
 
-    if (sd <= -0.14f)
+    if (sd <= -0.18f)
     {
       continue;
     }
 
     const float commonWeight = opacity * zFade * slopeMask;
-    // Two-band feathered transition: damp capillary shore halo + smooth liquid petrol pool
-    const float pShore = smoothstep(-0.13f, 0.02f, sd) * commonWeight;
-    const float pPool  = smoothstep(-0.01f, 0.105f, sd) * commonWeight;
+
+    // Spatial center-out charring progression during burn-down (burnChar: 0 -> 1):
+    // Hottest inner impact core & patchy fuel pockets char first while outer fuel burns down last.
+    float localChar = 0.0f;
+    if (burnChar > 0.001f)
+    {
+      if (burnChar >= 0.999f)
+      {
+        localChar = 1.0f;
+      }
+      else
+      {
+        const float radialNorm = saturate(radialDist / max(edgeR, 0.25f));
+        const float charPatch = 0.5f + 0.5f * (nMacro * 0.65f + nMid * 0.35f);
+        const float charOrder = saturate(radialNorm * 0.46f + charPatch * 0.36f + (0.5f + 0.5f * nFine) * 0.18f);
+        localChar = smoothstep(charOrder * 0.64f, charOrder * 0.64f + 0.36f, burnChar);
+      }
+    }
+    const float localLiquid = 1.0f - localChar;
+
+    // Wet petrol masks (active during spread & early burn, consumed cleanly as localChar -> 1)
+    const float pShore = smoothstep(-0.13f, 0.02f, sd) * commonWeight * localLiquid;
+    const float pPool  = smoothstep(-0.01f, 0.105f, sd) * commonWeight * localLiquid;
     const float pDepth = smoothstep(0.0f, 0.45f, sd);
+
+    // Scorched/charred matte soot masks (emerge organically during burn-down & linger before slow fade)
+    if (localChar > 0.001f)
+    {
+      // Scorch footprint has a feathered smoky ash fringe + dense carbon-black inner core
+      const float charOuter = smoothstep(-0.18f, 0.14f, sd);
+      const float charCore  = smoothstep(-0.01f, 0.38f, sd);
+      const float sootDetail = petrolNoise2D(worldMeters * 1.85f, seedSalt ^ 0x6B4D2F1Au);
+      const float ashMottle  = petrolNoise2D(worldMeters * 4.60f, seedSalt ^ 0xB39E7C51u);
+      const float organicDensity = saturate(
+        0.38f * charOuter + 0.62f * charCore
+        + (sootDetail - 0.5f) * 0.26f
+        + (ashMottle - 0.5f) * 0.12f);
+      // Organic edge-inward breakup during fade-out (outer thin ash clears first, dense carbon core lingers longest)
+      const float erodeThreshold = fadeErode * 0.60f;
+      const float fadeMottle = lerp(1.0f,
+        smoothstep(erodeThreshold, erodeThreshold + 0.42f, 0.28f + 0.48f * sootDetail + 0.52f * charCore),
+        fadeErode * 0.85f);
+      // Slight core saturation boost so full-strength post-burn soot reaches crisp carbon-black even on bright sunlit concrete
+      const float coreBoost = lerp(1.0f, 1.09f, charCore * (1.0f - fadeErode));
+      const float pChar = saturate(charOuter * commonWeight * localChar * fadeMottle * coreBoost);
+
+      result.charMask = saturate(result.charMask + pChar - result.charMask * pChar);
+      result.charIntensity = max(result.charIntensity, organicDensity * pChar);
+    }
 
     // Smooth union across overlapping splashes so adjacent Molotovs merge into one coherent slick
     result.shoreMask = saturate(result.shoreMask + pShore - result.shoreMask * pShore);
