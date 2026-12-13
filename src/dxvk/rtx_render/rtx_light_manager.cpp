@@ -1177,9 +1177,11 @@ namespace dxvk {
   }
 
   void LightManager::trackGoboTextures() {
-    // Note: Queued API light changes are applied first. A light that changes after its index is assigned would render
-    // without its gobo for that frame.
+    // Note: Queued API light changes and their USD replacements are applied first.
+    // A light that is created or replaced after its gobo index is assigned would render
+    // without its gobo for that frame (causing moving replaced lights to lose their gobo).
     fork_hooks::flushPendingLightMutations(*this);
+    resolveExternalLightReplacements();
 
     if (!enableGobos()) {
       return;
