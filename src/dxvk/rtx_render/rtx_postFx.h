@@ -21,6 +21,8 @@
 */
 #pragma once
 
+#include <optional>
+
 #include "dxvk_format.h"
 #include "dxvk_include.h"
 #include "dxvk_context.h"
@@ -42,6 +44,18 @@ struct LensRainDrop;
 namespace dxvk {
 
   class DxvkDevice;
+
+  // The lens of a camera that brings its own, such as the free camera. It replaces the lens options of rtx.dof.
+  struct DofLens {
+    // World units.
+    float focusDistance = 0.f;
+    // Millimeters, for a full-frame camera.
+    float focalLength = 0.f;
+    float fNumber = 0.f;
+    // The focus stays at the distance that the center of the picture had when this number last changed.
+    // Zero uses focusDistance.
+    uint32_t heldFocus = 0;
+  };
 
   class DxvkPostFx {
   public:
@@ -69,7 +83,8 @@ namespace dxvk {
       const float missLinearViewZ,
       const Resources::RaytracingOutput& rtOutput,
       const float frameTimeMilliseconds,
-      const bool cameraCutDetected);
+      const bool cameraCutDetected,
+      const std::optional<DofLens>& cameraLens);
 
     void setDofFocus(uint32_t frame, uint64_t sceneEpoch, Vector3 position, uint32_t flags);
 
@@ -339,6 +354,8 @@ namespace dxvk {
     uint64_t m_dofFocusSceneEpoch = 0;
     uint32_t m_dofFocusFrame = 0;
     uint32_t m_dofFocusFlags = 0;
+    // The DofLens::heldFocus that m_dofFocusState was measured for.
+    uint32_t m_dofHeldFocus = 0;
 
     ScreenLensDropState m_screenLensDrops;
     float m_lensRainAmount = 0.0f;

@@ -894,7 +894,8 @@ namespace dxvk {
     const float missLinearViewZ,
     const Resources::RaytracingOutput& rtOutput,
     const float frameTimeMilliseconds,
-    const bool cameraCutDetected)
+    const bool cameraCutDetected,
+    const std::optional<DofLens>& cameraLens)
   {
     if (!enable()) {
       return;
@@ -1006,9 +1007,9 @@ namespace dxvk {
     // Full resolution pixel index -> render resolution linear view Z texel.
     args.inputOverOutputViewSize = float2((float) mainCameraResolution.x * args.invImageSize.x,
                                          (float) mainCameraResolution.y * args.invImageSize.y);
-    args.focusDistance = focusDistance();
-    args.focalLength = std::max(focalLength(), 1.0f);
-    args.apertureTerm = args.focalLength * args.focalLength / std::max(fNumber(), 0.1f);
+    args.focusDistance = cameraLens ? cameraLens->focusDistance : focusDistance();
+    args.focalLength = std::max(cameraLens ? cameraLens->focalLength : focalLength(), 1.0f);
+    args.apertureTerm = args.focalLength * args.focalLength / std::max(cameraLens ? cameraLens->fNumber : fNumber(), 0.1f);
     // 1 meter == scale world units == 1000 mm, so 1 world unit == 1000 / scale mm.
     args.worldUnitToMm = 1000.0f / std::max(RtxOptions::getMeterToWorldUnitScale(), 1e-4f);
     // Project millimeters of CoC through the 24 mm full-frame sensor height into pixels.
@@ -1022,9 +1023,11 @@ namespace dxvk {
     args.sampleCount = std::min(std::max(sampleCount(), (uint) POST_FX_DOF_MIN_EFFECTIVE_SAMPLES),
                                 (uint) POST_FX_DOF_MAX_SAMPLES);
     args.frameIdx = frameIdx;
-    args.autoFocusEnabled = isDofAutoFocusEnabled() ? 1 : 0;
+    const uint32_t heldFocus = cameraLens ? cameraLens->heldFocus : 0;
+    const bool usesFocusState = cameraLens ? heldFocus != 0 : isDofAutoFocusEnabled();
+    args.autoFocusEnabled = usesFocusState;
     args.tileReach = tileReach;
-    args.autoFocusOffset = autoFocusOffset();
+    args.autoFocusOffset = cameraLens ? 0.0f : autoFocusOffset();
     args.bokehMinIntensity = bokehMinIntensity();
     args.bokehFilterStrength = bokehFilterStrength();
     args.edgeAwareUpsample = edgeAwareUpsample() ? 1u : 0u;
@@ -1032,11 +1035,14 @@ namespace dxvk {
 
     ctx->setPushConstantBank(DxvkPushConstantBank::RTX);
 
-    if (isDofAutoFocusEnabled()) {
+    // A held focus is measured once. Auto focus is measured in every frame.
+    const bool measuresHeldFocus = heldFocus && (heldFocus != m_dofHeldFocus || m_dofFocusStateReset);
+    m_dofHeldFocus = heldFocus;
+    if (measuresHeldFocus || (usesFocusState && !heldFocus)) {
       ScopedGpuProfileZone(ctx, "PostFx DoF Auto Focus");
 
       PostFxDofAutoFocusArgs autoFocusArgs = {};
-      autoFocusArgs.focusPoint = { autoFocusPointX(), autoFocusPointY() };
+      autoFocusArgs.focusPoint = { heldFocus ? 0.5f : autoFocusPointX(), heldFocus ? 0.5f : autoFocusPointY() };
       autoFocusArgs.missLinearViewZ = missLinearViewZ;
       const float fallbackMs = RtxOptions::timeDeltaBetweenFrames() > 0.0f
         ? RtxOptions::timeDeltaBetweenFrames()
@@ -1049,8 +1055,8 @@ namespace dxvk {
       const uint32_t currentFrame = ctx->getDevice()->getCurrentFrameId();
       const uint64_t sceneEpoch = ctx->getSceneManager().clearEpoch();
       const bool freshTarget = m_dofFocusFrame == currentFrame && m_dofFocusSceneEpoch == sceneEpoch;
-      autoFocusArgs.forceReset = m_dofFocusStateReset || cameraCutDetected
-        || m_dofFocusStateEpoch != sceneEpoch || (freshTarget && (m_dofFocusFlags & REMIXAPI_DOF_FOCUS_CUT));
+      autoFocusArgs.forceReset = (m_dofFocusStateReset || cameraCutDetected || measuresHeldFocus
+        || m_dofFocusStateEpoch != sceneEpoch || (freshTarget && (m_dofFocusFlags & REMIXAPI_DOF_FOCUS_CUT))) ? 1 : 0;
       m_dofFocusStateEpoch = sceneEpoch;
       if (freshTarget && (m_dofFocusFlags & REMIXAPI_DOF_FOCUS_TARGET)) {
         const RtCamera& camera = ctx->getSceneManager().getCamera();
@@ -1142,7 +1148,7 @@ namespace dxvk {
 
     // Keep reset armed while Auto Focus is disabled so the next enable starts
     // from the current target instead of blending from stale state.
-    m_dofFocusStateReset = !isDofAutoFocusEnabled();
+    m_dofFocusStateReset = !usesFocusState;
   }
 
   void DxvkPostFx::releaseDofResources() {

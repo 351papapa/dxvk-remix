@@ -88,6 +88,13 @@ test('test_shader_math', exe, env: test_env, args: [join_paths(global_src_root_n
   join_paths(global_src_root_norm, 'tools', 'shader_lab', 'shaders', 'scene_vs.hlsl')])
 tests += exe
 
+exe = executable('test_output_constants', files('test_output_constants.cpp',
+  '../../../src/dxso/dxso_output_constants.cpp', '../../../src/dxso/dxso_tables.cpp', '../../../src/dxso/dxso_decoder.cpp',
+  '../../../src/dxso/dxso_code.cpp', '../../../src/dxso/dxso_ctab.cpp', '../../../src/dxso/dxso_reader.cpp'),
+  include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_output_constants', exe, env: test_env)
+tests += exe
+
 exe = executable('test_dxso_ctab', files('test_dxso_ctab.cpp', '../../../src/dxso/dxso_ctab.cpp', '../../../src/dxso/dxso_reader.cpp'),
   include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_dxso_ctab', exe, env: test_env)
@@ -150,6 +157,10 @@ tests += exe
 
 exe = executable('test_decal_rank',  files('test_decal_rank.cpp'), win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_decal_rank', exe, env: test_env)
+tests += exe
+
+exe = executable('test_numos_game_fog',  files('test_numos_game_fog.cpp'), win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_numos_game_fog', exe, env: test_env)
 tests += exe
 
 exe = executable('test_upscaler_fallback',  files('test_upscaler_fallback.cpp'), win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
@@ -384,6 +395,11 @@ exe = executable('test_bsdf_f82', files('test_bsdf_f82.cpp'),
 test('test_bsdf_f82', exe, env: test_env)
 tests += exe
 
+exe = executable('test_hex_tiling', files('test_hex_tiling.cpp'),
+  include_directories : test_include_path, dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_hex_tiling', exe, env: test_env)
+tests += exe
+
 exe = executable('test_light_data_merge', files('test_light_data_merge.cpp'),
   include_directories : test_include_path, dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_light_data_merge', exe, env: test_env)
@@ -392,6 +408,21 @@ tests += exe
 exe = executable('test_light_gobo', files('test_light_gobo.cpp'),
   include_directories : test_include_path, dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_light_gobo', exe, env: test_env)
+tests += exe
+
+# The free camera's maths: level horizon, directions, frame rate independence and start offset.
+exe = executable('test_free_camera_math',  files('test_free_camera_math.cpp'),  dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_free_camera_math', exe, env: test_env)
+tests += exe
+
+# The free camera's saved positions and camera paths, and their files.
+exe = executable('test_camera_path',  files('test_camera_path.cpp'),  dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_camera_path', exe, env: test_env)
+tests += exe
+
+# The clipboard copy of screenshots. Without an argument it leaves the clipboard alone.
+exe = executable('test_image_clipboard',  files('test_image_clipboard.cpp'),  dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_image_clipboard', exe, env: test_env)
 tests += exe
 
 # Anti-culling with the free camera: the gate, the kept-cut rule and the lifetime policy against the game frustum.

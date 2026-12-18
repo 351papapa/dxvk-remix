@@ -297,6 +297,7 @@ enum class InstanceCategories : uint32_t {
   ParticleEmitter,
   SmoothNormals,
   HairCards,
+  HexTiling,
 
   Count,
 };

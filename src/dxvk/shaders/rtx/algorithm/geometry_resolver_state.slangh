@@ -60,6 +60,12 @@ struct GeometryResolverState : IBasePayloadState
     }
   }
 
+  property bool continueAlongRay
+  {
+    get { return packedFlagGet(_encodedFlags, 1 << 11); }
+    set { _encodedFlags = packedFlagAssign(_encodedFlags, 1 << 11, newValue); }
+  }
+
   // Passthrough accessors
 
   property vec3 origin 
@@ -375,6 +381,11 @@ struct GeometryPSRResolverState : IBasePayloadState
     set { _encodedFlags = packedFlagAssign(_encodedFlags, 1 << 12, newValue); }
   }
 
+  property bool continueAlongRay
+  {
+    get { return packedFlagGet(_encodedFlags, 1 << 13); }
+    set { _encodedFlags = packedFlagAssign(_encodedFlags, 1 << 13, newValue); }
+  }
   property bool directionAltered
   {
       get { return false; }

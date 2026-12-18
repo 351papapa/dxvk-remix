@@ -450,11 +450,19 @@ public:
 
   // ISceneManager but not really
   void clear(Rc<DxvkContext> ctx, bool needWfi);
+  // Requests a clear from an option callback.
+  // The ending frame is not submitted yet and still uses the scene, so the clear has to flush it first.
+  void requestClear();
+  // Clears the scene after flushing the context and waiting for the GPU, if a clear was requested.
+  // The context may be null only before anything has been rendered, and then the clear does not wait.
+  void clearIfRequested(const Rc<DxvkContext>& ctx);
+  // Unbinds the resources released by a clear() that had no context, such as the one during initialization.
+  void releaseClearedBindings(DxvkContext& ctx) { m_accelManager.releaseClearedBindings(ctx); }
   // Clears only the ReplacementInstances whose buckets changed; unchanged RIs keep their
   // RtInstances, RtLights and graphs. Every consumer owns what it points at, so nothing
   // global needs clearing.
   void invalidateChangedReplacements(const AssetChanges& changes);
-  void garbageCollection();
+  void garbageCollection(const Rc<DxvkContext>& ctx);
   void prepareSceneData(Rc<RtxContext> ctx, class DxvkBarrierSet& execBarriers);
 
   // CPU time of prepareSceneData by phase, summed since the last call, for [Perf].
@@ -624,6 +632,11 @@ private:
   // Set when a live slot is written in place. The material tables are then uploaded even in a frame whose scene is
   // unchanged. They are device-local buffers written on the command stream, so one upload reaches every later frame.
   bool m_liveMaterialUploadPending = false;
+  // PomConeMapManager::heightGeneration as the live materials were last built with (prepareSceneData).
+  uint32_t m_coneHeightGeneration = 0;
+  // rtx.displacement.displacementFactor / InFactor / OutFactor as the material records last written them: the records
+  // bake them in (RtOpaqueSurfaceMaterial::writeGPUData), so a change re-uploads the tables in an unchanged scene too.
+  float m_uploadedDisplacementFactors[3] = { -1.0f, -1.0f, -1.0f };
   // Logged as [MaterialUpdate].
   struct MaterialUpdateStats {
     uint64_t inPlace = 0;
@@ -858,6 +871,7 @@ private:
 
   std::atomic_bool m_forceFreeTextureMemory = false;
   std::atomic_bool m_forceFreeUnusedDxvkAllocatorChunks = false;
+  std::atomic_bool m_clearRequested = false;
 
   uint32_t m_thinOpaqueCount = 0;
   uint32_t m_sssCount = 0;

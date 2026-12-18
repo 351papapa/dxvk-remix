@@ -988,18 +988,35 @@ vec3 applyAerialPerspectivePair(
     const vec3 dirWorld = normalize(ray.worldDirection);
     const vec3 dirYUp = normalize(worldToAtmosphereYUp(dirWorld, skyArgs.isZUp != 0u, skyArgs.flipUpAxis != 0u));
     const vec3 glow = hazeGlow(SkyApLights, SkyApLightClusters, SkyHazeShapingAtlas, SkyHazeShapingSampler,
-                               SkyApNearScatter, SkyApSampler, skyArgs, screenUV, dirWorld, dirYUp,
+                               SkyApNearScatter, SkyApFroxelAux, skyArgs.hazeLocalShadow != 0u, SkyApSampler,
+                               skyArgs, screenUV, dirWorld, dirYUp,
                                forwardPerDistance, primaryMiss ? rangeDistance : min(viewDistance, rangeDistance));
     vec3 v3NearInScatter;
     const NumosAirComposite c = numosEvaluateHaze(cb.camera, skyArgs, SkyApNearScatter, SkyHazeReference,
                                                   isPrimaryLayer, SkyApFarScatter,
-                                                  SkyApFarTransmittance, SkyApSampler, pixelCoordinate,
-                                                  primaryMiss, viewDistance, glow,
+                                                  SkyApFarTransmittance, SkyApSampler, SkyHazeFarSun, true,
+                                                  pixelCoordinate, primaryMiss, viewDistance, glow,
                                                   saturate(cloudOverPixel.a),
                                                   v3NearInScatter);
     vec3 inScatter;
     numosApplyAir(c, volumeAttenuation, radianceThroughput, cloudOverPixel, radianceOutput, inScatter,
                   outTransmittance);
+    const uint apView = skyArgs.apDebugView;
+    if (apView == kApDebugViewSunVisibility || apView == kApDebugViewSkyVisibility
+        || apView == kApDebugViewSunVisibilityNear || apView == kApDebugViewSkyVisibilityNear)
+    {
+      vec3 color;
+      if (skyArgs.hazeSkyShadow != 0u || apDebugLegend(apView, screenUV, color))
+      {
+        color = apDebugViewColor(cb.camera, skyArgs, SkyApFroxelAux, SkyApSampler, pixelCoordinate, primaryMiss,
+                                 viewDistance, inScatter, outTransmittance);
+      }
+      else
+      {
+        color = apDebugVisibilityColor(skyArgs.hazeSealed != 0u ? 0.0f : 1.0f);
+      }
+      radianceOutput = color * skyArgs.apDebugRadianceScale;
+    }
     if (isPrimaryLayer)
     {
       storeHazeDebugView(pixelCoordinate, inScatter, outTransmittance, v3NearInScatter);
@@ -1188,6 +1205,8 @@ void applyHazeCheckViews(uint2 pixelCoordinate)
 
 // The v3 haze along a PSR reflection's reflected segment, in Remix's radiance units: the segment's
 // transmittance, and its in-scatter weighted by the reflected path's throughput.
+// The segment's fog sees the sun and the sky as the froxel at the reflecting surface does, so a
+// reflection indoors does not light its fog with daylight the room does not get.
 struct PsrReflectedHaze
 {
   vec3 inScatter;
@@ -1202,12 +1221,13 @@ PsrReflectedHaze psrReflectedHazeNone()
   return r;
 }
 
-PsrReflectedHaze psrReflectedHaze(vec3 surfacePosition, vec3 reflectedDirection, float segmentLength, vec3 weight)
+PsrReflectedHaze psrReflectedHaze(vec3 surfacePosition, vec3 reflectedDirection, float segmentLength, vec3 weight,
+                                  vec2 surfaceVisibility)
 {
   PsrReflectedHaze r = psrReflectedHazeNone();
 #if COMPOSITE_SKY_PROVIDER
   r.inScatter = numosHazeSegment(skyArgs, surfacePosition, reflectedDirection, max(segmentLength, 0.0f), 2u,
-                                 /*includeAir=*/ true, r.transmittance)
+                                 /*includeAir=*/ true, surfaceVisibility, r.transmittance)
               * weight / cb.skyRadianceScale;
 #endif
   return r;
@@ -1766,12 +1786,19 @@ vec4 compositeResult(
         const vec3 reflectedDirection = normalize(foreground.rgb);
         const vec3 surfacePosition = cameraGetWorldPosition(cb.camera) + primaryRayDirections.worldDirection * psrSurfaceDistance;
 
+#if COMPOSITE_SKY_PROVIDER
+        const vec2 surfaceVisibility = numosHazeSurfaceVisibility(cb.camera, skyArgs, SkyApFroxelAux, SkyApSampler,
+                                                                  pixelCoordinate, psrSurfaceDistance);
+#else
+        const vec2 surfaceVisibility = vec2(1.0f);
+#endif
+
         // Both reflected segments share one copy of the segment haze.
         [loop]
         for (uint path = primaryReflected ? 0u : 1u; path < (secondaryReflected ? 2u : 1u); ++path) {
           const float hitDistance = path == 0u ? viewDistance : secondaryHitDistance;
           const PsrReflectedHaze segment = psrReflectedHaze(surfacePosition, reflectedDirection,
-            hitDistance - psrSurfaceDistance, path == 0u ? primaryWeight : secondaryWeight);
+            hitDistance - psrSurfaceDistance, path == 0u ? primaryWeight : secondaryWeight, surfaceVisibility);
           if (path == 0u) {
             primaryPart = primaryPart * segment.transmittance + segment.inScatter;
             primaryLayer = segment.inScatter;
