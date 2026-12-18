@@ -3204,6 +3204,8 @@ namespace {
     return REMIXAPI_ERROR_CODE_SUCCESS;
   }
 
+  static remixapi_ErrorCode submitScreenLensDropFrameValue(const char* value);
+
   remixapi_ErrorCode REMIXAPI_CALL remixapi_SetConfigVariable(
     const char* key,
     const char* value) {
@@ -3220,6 +3222,9 @@ namespace {
     if (keyView == "__vegetation.pushers_v1" || keyView == "__lensRain.motion_v1") {
       dxvk::fork_game_state::GameStateStore::get().set(std::string(keyView), std::string(value));
       return REMIXAPI_ERROR_CODE_SUCCESS;
+    }
+    if (keyView == dxvk::kScreenLensDropFrameKey) {
+      return submitScreenLensDropFrameValue(value);
     }
 
     std::lock_guard lock { s_mutex };
@@ -5189,6 +5194,38 @@ extern "C"
     return REMIXAPI_ERROR_CODE_SUCCESS;
   }
 
+  static remixapi_ErrorCode submitScreenLensDropFrameValue(const char* value) {
+    auto* device = tryAsDxvk();
+    if (!device) { return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED; }
+    auto lock = device->LockDevice();
+    auto& receiver = device->GetDXVKDevice()->getCommon()->metaPostFx();
+    const auto started = std::chrono::steady_clock::now();
+    dxvk::ScreenLensDropFrame snapshot;
+    const size_t bytes = strnlen(value, 192 * 1024 + 1);
+    if (!dxvk::parseScreenLensDropFrame(std::string_view(value, bytes), snapshot)) {
+      return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+    }
+    const uint32_t enabledKinds = (dxvk::DxvkPostFx::gameWaterDropsEnable() ? 1u : 0u)
+      | (dxvk::DxvkPostFx::gameBloodDropsEnable() ? 2u : 0u);
+    // Whole snapshot or no ownership: the plugin keeps its native drawing on failure.
+    if (!dxvk::DxvkPostFx::enable() || !dxvk::RtxOptions::enableRaytracing()
+        || (snapshot.kinds & enabledKinds) != snapshot.kinds
+        || (dxvk::RtxOptions::Shader::enableAsyncCompilation()
+          && device->GetDXVKDevice()->getCommon()->pipelineManager().remixShaderCompilationCount() != 0)) {
+      return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
+    }
+    if (!receiver.reserveScreenLensDrops(snapshot)) {
+      return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+    }
+    receiver.reportScreenLensDropTiming("Submit", uint32_t(snapshot.drops.size()),
+      uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count()));
+    device->EmitCs([snapshot = std::move(snapshot)](dxvk::DxvkContext* ctx) mutable {
+      ctx->getCommonObjects()->metaPostFx().setScreenLensDrops(ctx->getDevice()->getCurrentFrameId(),
+        ctx->getCommonObjects()->getSceneManager().clearEpoch(), std::move(snapshot));
+    });
+    return REMIXAPI_ERROR_CODE_SUCCESS;
+  }
+
   remixapi_ErrorCode REMIXAPI_CALL remixapi_SetGameValue(
     const char* key,
     const char* value) {
@@ -5245,35 +5282,7 @@ extern "C"
     }
 
     if (std::strcmp(key, dxvk::kScreenLensDropFrameKey) == 0) {
-      auto* device = tryAsDxvk();
-      if (!device) { return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED; }
-      auto lock = device->LockDevice();
-      auto& receiver = device->GetDXVKDevice()->getCommon()->metaPostFx();
-      const auto started = std::chrono::steady_clock::now();
-      dxvk::ScreenLensDropFrame snapshot;
-      const size_t bytes = strnlen(value, 192 * 1024 + 1);
-      if (!dxvk::parseScreenLensDropFrame(std::string_view(value, bytes), snapshot)) {
-        return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
-      }
-      const uint32_t enabledKinds = (dxvk::DxvkPostFx::gameWaterDropsEnable() ? 1u : 0u)
-        | (dxvk::DxvkPostFx::gameBloodDropsEnable() ? 2u : 0u);
-      // Whole snapshot or no ownership: the plugin keeps its native drawing on failure.
-      if (!dxvk::DxvkPostFx::enable() || !dxvk::RtxOptions::enableRaytracing()
-          || (snapshot.kinds & enabledKinds) != snapshot.kinds
-          || (dxvk::RtxOptions::Shader::enableAsyncCompilation()
-            && device->GetDXVKDevice()->getCommon()->pipelineManager().remixShaderCompilationCount() != 0)) {
-        return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
-      }
-      if (!device->GetDXVKDevice()->getCommon()->metaPostFx().reserveScreenLensDrops(snapshot)) {
-        return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
-      }
-      receiver.reportScreenLensDropTiming("Submit", uint32_t(snapshot.drops.size()),
-        uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count()));
-      device->EmitCs([snapshot = std::move(snapshot)](dxvk::DxvkContext* ctx) mutable {
-        ctx->getCommonObjects()->metaPostFx().setScreenLensDrops(ctx->getDevice()->getCurrentFrameId(),
-          ctx->getCommonObjects()->getSceneManager().clearEpoch(), std::move(snapshot));
-      });
-      return REMIXAPI_ERROR_CODE_SUCCESS;
+      return submitScreenLensDropFrameValue(value);
     }
     dxvk::fork_game_state::GameStateStore::get().set(
       std::string{ key }, std::string{ value });
@@ -5357,7 +5366,8 @@ extern "C"
       const uint32_t mask = ready ? ((dxvk::DxvkPostFx::gameWaterDropsEnable() ? 1u : 0u)
         | (dxvk::DxvkPostFx::gameBloodDropsEnable() ? 2u : 0u)) : 0u;
       value = dxvk::str::format("1 ", mask, " ", stamp.frame, " ", stamp.token);
-    } else if (std::strcmp(key, "__vc.queuedFrameState.version") == 0) {
+    } else if (std::strcmp(key, "__vc.queuedFrameState.version") == 0
+        || std::strcmp(key, "__vc.queuedLensDrops.version") == 0) {
       value = "1";
     } else if (std::strcmp(key, "__numos.gameMoon0.aimTarget") == 0) {
       auto* device = tryAsDxvk();

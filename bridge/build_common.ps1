@@ -44,7 +44,7 @@ function SetupVS {
 	#
 	# Get path to Visual Studio installation using vswhere.
 	#
-	$vsPath = &$vsWhere -latest -version "[16.0,18.0)" -products * `
+	$vsPath = &$vsWhere -latest -version "[16.0,21.0)" -products * `
 	 -requires Microsoft.Component.MSBuild `
 	 -property installationPath
 	If ([string]::IsNullOrEmpty("$vsPath")) {

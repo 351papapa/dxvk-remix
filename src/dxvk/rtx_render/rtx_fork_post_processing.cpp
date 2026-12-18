@@ -593,14 +593,20 @@ namespace dxvk {
       ImGui::SameLine();
       if (entry.external) {
         auto& enabledStatesOpt = RtxExternalEffects::effectEnabledStatesObject();
-        RemixGui::RtxOptionUxWrapper wrapper(&enabledStatesOpt);
+        // Skip RtxOptionUxWrapper (matches CheckboxNoLabel(RtxOption*)): its BeginGroup/EndGroup
+        // swallows SameLine() and draws a full-width background and reset lane over the row label.
         bool enabled = externalInfo.enabled;
         if (RemixGui::CheckboxNoLabel("##enabled", &enabled)) {
           RemixGui::CheckRtxOptionPopups(&enabledStatesOpt);
           externalEffects.setEffectEnabled(entry.externalId, enabled);
         }
-        if (!externalInfo.ready && ImGui::IsItemHovered()) {
-          ImGui::SetTooltip("This effect has no loadable shader.");
+        if (ImGui::IsItemHovered()) {
+          if (!externalInfo.ready) {
+            ImGui::SetTooltip("This effect has no loadable shader.");
+          } else {
+            const std::string tooltip = RemixGui::BuildRtxOptionTooltip(&enabledStatesOpt);
+            RemixGui::SetTooltipUnformatted(tooltip.c_str());
+          }
         }
         ImGui::SameLine();
       } else if (enabledOption != nullptr) {
