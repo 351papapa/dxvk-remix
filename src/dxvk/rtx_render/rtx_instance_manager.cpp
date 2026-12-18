@@ -1333,6 +1333,12 @@ namespace dxvk {
               mask |= OBJECT_MASK_UNORDERED_ALL_EMISSIVE;
             else
               mask |= OBJECT_MASK_UNORDERED_ALL_BLENDED;
+
+            if (!currentInstance.surface.alphaState.isParticle &&
+                (currentInstance.surface.isAnimatedWater ||
+                 (currentInstance.surface.isStatic && currentInstance.surface.alphaState.isFullyOpaque))) {
+              mask |= OBJECT_MASK_UNORDERED_RAIN_MAP_BOUNDARY;
+            }
           }
         }
         else {

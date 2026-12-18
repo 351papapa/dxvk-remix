@@ -70,36 +70,64 @@
 layout(binding = RTXDI_REUSE_BINDING_LOCAL_LIGHTS_INPUT)
 StructuredBuffer<uint2> LocalSphereCandidates;
 
+// Cache the per-frame nearest sphere candidate list once per 16x8 workgroup instead of re-reading per pixel.
+groupshared uint sLocalSphereCount;
+groupshared uint sLocalSphereEntry[64];
+groupshared float4 sLocalSpherePosRad[64];
+groupshared MemoryPolymorphicLight sLocalSphereLight[64];
+
 // Streams the nearest sphere candidates while preserving the temporal RNG sequence.
-void RAB_SampleLocalLights(inout RTXDI_Reservoir state, inout RAB_RandomSamplerState rng, RAB_Surface surface)
+void RAB_SampleLocalLights(inout RTXDI_Reservoir state, inout RAB_RandomSamplerState rng, RAB_Surface surface, uint total)
 {
-  const uint total = min(LocalSphereCandidates[0].x, 64u);
   if (total == 0u)
   {
     return;
   }
 
+  const bool allowTransmission = cb.sssArgs.enableThinOpaque && isThinOpaqueSubsurfaceMaterial(surface.opaqueSurfaceMaterialInteraction);
+  const vec3 surfacePos = surface.minimalSurfaceInteraction.position;
+  const vec3 geomNormal = surface.minimalSurfaceInteraction.geometryNormal;
+
   RTXDI_Reservoir localState = RTXDI_EmptyReservoir();
   bool overlapsGlobalSample = false;
   for (uint i = 0; i < total; ++i)
   {
-    const uint32_t entry = LocalSphereCandidates[i + 1].y;
+    const uint32_t entry = sLocalSphereEntry[i];
     const uint16_t lightIndex = uint16_t(entry >> 3u);
     const uint lightType = entry & 0x7u;
+
+    if (lightIndex == RTXDI_INVALID_LIGHT_INDEX)
+    {
+      // Keep the RNG stream aligned with rtxdi_temporal_reuse.comp.slang.
+      RAB_SkipRandoms(rng, 3u);
+      continue;
+    }
+
+    overlapsGlobalSample = overlapsGlobalSample ||
+      (state.lightIdx == lightIndex && state.portalIdx == RTXDI_INVALID_PORTAL_INDEX);
+
+    if (!allowTransmission && lightType == uint(lightTypeSphere))
+    {
+      const float4 sr = sLocalSpherePosRad[i];
+      if (dot(sr.xyz - surfacePos, geomNormal) <= -sr.w - 1e-5f * max(1.0f, sr.w))
+      {
+        localState.M += uint16_t(1);
+        RAB_SkipRandoms(rng, 3u);
+        continue;
+      }
+    }
 
     // Note: always consume the 3 randoms (uv.xy, risRnd) so the RNG stream stays aligned
     // with the skip in rtxdi_temporal_reuse.comp.slang regardless of candidate validity.
     float2 lightUV = float2(RAB_GetNextRandom(rng), RAB_GetNextRandom(rng));
     const float risRnd = RAB_GetNextRandom(rng);
 
-    if (lightIndex == RTXDI_INVALID_LIGHT_INDEX)
-    {
-      continue;
-    }
-
-    overlapsGlobalSample = overlapsGlobalSample ||
-      (state.lightIdx == lightIndex && state.portalIdx == RTXDI_INVALID_PORTAL_INDEX);
-    RAB_LightSample candidateSample = RAB_GetLightSampleWithTypeHint(lightIndex, lightUV, lightType, surface);
+    DecodedPolymorphicLight decoded = decodePolymorphicLight(sLocalSphereLight[i]);
+    decoded.polymorphicType = uint8_t(lightType);
+    RAB_LightSample candidateSample = decodedPolymorphicLightSampleArea(decoded, lightUV, surface.minimalSurfaceInteraction);
+#if VOLUME_WATER_SURFACE_LIGHTING
+    candidateSample.volumeVisibilityRay = float4(0.0f);
+#endif
     const float targetPdf = RAB_GetLightSampleTargetPdfForSurface(candidateSample, surface);
 
     RTXDI_StreamSample(localState, lightIndex, RTXDI_INVALID_PORTAL_INDEX, lightUV, risRnd, targetPdf, 1.0f);
@@ -133,8 +161,38 @@ void RAB_SampleLocalLights(inout RTXDI_Reservoir state, inout RAB_RandomSamplerS
 
 [shader("compute")]
 [numthreads(16, 8, 1)]
-void main(int2 threadIndex : SV_DispatchThreadID)
+void main(int2 threadIndex : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex)
 {
+#if ENABLE_LOCAL_SPHERES
+  if (groupIndex == 0u)
+  {
+    sLocalSphereCount = cb.lightCount != 0u ? min(LocalSphereCandidates[0].x, 64u) : 0u;
+  }
+  GroupMemoryBarrierWithGroupSync();
+  const uint localSphereCount = sLocalSphereCount;
+  if (groupIndex < localSphereCount)
+  {
+    const uint32_t entry = LocalSphereCandidates[groupIndex + 1u].y;
+    sLocalSphereEntry[groupIndex] = entry;
+    const uint16_t lightIndex = uint16_t(entry >> 3u);
+    if (lightIndex != RTXDI_INVALID_LIGHT_INDEX)
+    {
+      const MemoryPolymorphicLight ml = lights[lightIndex];
+      sLocalSphereLight[groupIndex] = ml;
+      sLocalSpherePosRad[groupIndex] = float4(
+        uintBitsToFloat(ml.data0.x),
+        uintBitsToFloat(ml.data0.y),
+        uintBitsToFloat(ml.data0.z),
+        uint16BitsToF32(unpack16(ml.data0.w).x));
+    }
+    else
+    {
+      sLocalSpherePosRad[groupIndex] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    }
+  }
+  GroupMemoryBarrierWithGroupSync();
+#endif
+
   uvec2 remapped;
   const bool isActive = loadLaunchPixelCoordinate(uint2(threadIndex), ActiveLocalPixelCoords, ActivePixelList,
     cb.camera.resolution, cb.sparseRenderingArgs, COMPACT_ACTIVE_PIXELS_LAUNCH_RTXDI_INITIAL, remapped);
@@ -172,7 +230,7 @@ void main(int2 threadIndex : SV_DispatchThreadID)
     float random = RAB_GetNextRandom(rng);
     RTXDI_CombineReservoirs(state, bestLightReservoir, random, bestLightReservoir.targetPdf);
 #if ENABLE_LOCAL_SPHERES
-    RAB_SampleLocalLights(state, rng, surface);
+    RAB_SampleLocalLights(state, rng, surface, localSphereCount);
 #endif
 
 #if RTXDI_DEFER_INITIAL_VISIBILITY

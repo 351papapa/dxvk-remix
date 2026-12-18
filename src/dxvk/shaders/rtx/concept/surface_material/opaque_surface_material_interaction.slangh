@@ -2137,21 +2137,27 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
   if (surface.wetnessTag && cb.wetnessArgs.enabled) {
     const uint wetnessTag = surface.wetnessTag;
     const uint wetClass = (wetnessTag >> 24) & 0xFFu;
-    const bool wetWorldGround = wetClass == 2u && wetStaticGround(surface);
+    const float weatherWetness = resolveWeatherWetness(wetnessTag, cb.wetnessArgs);
+    const float zNormal = wetUpNormal(surfaceInteraction.geometryNormal);
+    // Avoid traversing the no-rain zone BVH when wetness is zero or cannot affect this surface orientation.
+#if defined(RAY_TRACING_PRIMARY_RAY)
+    const bool mayAffectSurface = weatherWetness > 0.0f && (zNormal > 0.25f || wetClass == 1u);
+#else
+    const bool mayAffectSurface = weatherWetness > 0.0f && zNormal > 0.25f;
+#endif
+    const bool wetWorldGround = mayAffectSurface && wetClass == 2u && wetStaticGround(surface);
     float zoneExposure = 1.0f;
-    if (cb.wetnessArgs.respectNoRainZones != 0u) {
+    if (mayAffectSurface && cb.wetnessArgs.respectNoRainZones != 0u) {
       // Static pavement can use an alpha-blended material without pooling water.
       const bool featherWorldSurface = wetClass == 2u && surface.isStatic &&
         !surface.isParticle && !surface.isAnimatedWater && !surface.isPlayerModel;
       zoneExposure = featherWorldSurface ? wetGroundExposure(surfaceInteraction.position)
         : wetnessExposure(surfaceInteraction.position);
     }
-    const float weatherWetness = resolveWeatherWetness(wetnessTag, cb.wetnessArgs);
-    const float wetStrength = weatherWetness * zoneExposure;
+    const float wetStrength = mayAffectSurface ? (weatherWetness * zoneExposure) : 0.0f;
 
     if (wetStrength > 0.0f) {
 
-      const float zNormal = wetUpNormal(surfaceInteraction.geometryNormal);
       const float wetBlend = saturate(smoothstep(0.25f, 0.75f, zNormal));
       const float wetRoughnessScale = lerp(1.0f, 0.25f, wetStrength);
       const float dryRoughness = roughness;
@@ -2265,7 +2271,6 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
         }
       }
 
-#endif
       if (wetClass == 1u) {
  {
         const vec3 right = surface.objectToWorld[0].xyz;
@@ -2274,9 +2279,13 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
         const float3 trans = float3(surface.objectToWorld[0].w, surface.objectToWorld[1].w, surface.objectToWorld[2].w);
         const mat3 rot = mat3(right, upVec, fwd);
         const mat3 invRot = transpose(rot);
-        const vec2 baseCoord = mul(invRot, surfaceInteraction.position - trans).xy;
-
+        const vec3 localPos = mul(invRot, surfaceInteraction.position - trans);
+        const vec3 localNrm = mul(invRot, surfaceInteraction.geometryNormal);
+        const vec2 baseCoord = localPos.xy;
         const float animTime = float(cb.frameIdx) * 0.04f * 0.4f * 1.6f;
+
+        const float beadFlat = smoothstep(0.2f, 0.5f, float(localNrm.z));
+        if (beadFlat > 0.0f && cb.wetnessArgs.dropStrength > 0.0f) {
         const int layerCount = 3;
         const int neighborRadius = 1;
         const float dropletCycle = 2.6f;
@@ -2383,11 +2392,7 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
           }
         }
 
-        combinedRaindropMask = saturate(combinedRaindropMask * max(cb.wetnessArgs.dropStrength, 0.0f)) * wetStrength;
-
-        const float localNz = float(mul(invRot, surfaceInteraction.geometryNormal).z);
-        const float beadFlat = smoothstep(0.2f, 0.5f, localNz);
-        combinedRaindropMask *= beadFlat;
+        combinedRaindropMask = saturate(combinedRaindropMask * cb.wetnessArgs.dropStrength) * wetStrength * beadFlat;
 
         const float normalOffsetLen = length(raindropNormalOffset);
         if (normalOffsetLen > 0.001f) {
@@ -2400,14 +2405,13 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
           normal = normalize(normal + raindropNormalOffset * normalIntensity);
           roughness = saturate(roughness + saturate(combinedRoughnessMask) * 0.15f * wetStrength);
         }
+        }
 
         const float absNz = abs(wetUpNormal(surfaceInteraction.geometryNormal));
         const float slideW = smoothstep(0.55f, 0.85f, absNz);
         const float horizW = 1.0f - slideW;
-        const vec3 localPos = mul(invRot, surfaceInteraction.position - trans);
 
         if (horizW > 0.001f) {
-          const vec3 localNrm = mul(invRot, surfaceInteraction.geometryNormal);
           const vec3 an = abs(localNrm);
           vec2 panelUV;
           if (an.y >= an.x && an.y >= an.z) panelUV = vec2(localPos.x, localPos.z);
@@ -2473,6 +2477,7 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
         }
         }
       }
+#endif
     }
   }
 

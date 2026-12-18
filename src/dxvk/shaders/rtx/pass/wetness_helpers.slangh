@@ -84,7 +84,11 @@ float4 wetSampleRainMap(float2 ground, out float weight) {
   return value;
 }
 
-bool wetUnderwater(float3 position, float rainMapWeight, bool onMappedGround) {
+bool wetUnderwater(float3 position, float rainMapWeight, bool onMappedGround,
+                   out bool tracedUpward, out bool hitStaticSolid, out float solidDistance) {
+  tracedUpward = false;
+  hitStaticSolid = false;
+  solidDistance = 0.0f;
   const WetnessArgs args = cb.wetnessArgs;
   const float units = max(cb.metersToWorldUnitScale, 0.0001f);
   const float height = wetUpNormal(position);
@@ -100,25 +104,36 @@ bool wetUnderwater(float3 position, float rainMapWeight, bool onMappedGround) {
     };
     uint wetCells = 0;
     bool sameGround = true;
+    bool singleLayer = true;
     float groundHeight = 0.0f;
+    float minGround = 3.402823e38f;
+    float maxGround = -3.402823e38f;
     float minWaterHeight = 3.402823e38f;
     float maxWaterHeight = -3.402823e38f;
     [unroll]
     for (uint i = 0; i < 4; ++i) {
       const float4 value = wetnessRainMapHeight.Load(int3(cell + offsets[i], 0));
       sameGround = sameGround && value.x > args.rainMapTraceBottom - 0.5f * units;
+      singleLayer = singleLayer && value.y <= value.x + 0.01f * units;
       groundHeight += value.x * weights[i];
+      minGround = min(minGround, value.x);
+      maxGround = max(maxGround, value.x);
       if (value.w > 0.5f) {
         wetCells += 1;
         minWaterHeight = min(minWaterHeight, value.z);
         maxWaterHeight = max(maxWaterHeight, value.z);
       }
     }
-    // Relief tolerates half a meter, but water classification must distinguish closely stacked floors.
-    if (sameGround && abs(groundHeight - height) < 0.002f * units) {
-      if (!wetCells) {
-        return false;
-      }
+    // Single-layer dry ground has no stacked floor or nearby water in the 2x2 rain-map neighborhood, so allow
+    // a small slope/texel tolerance instead of tracing two full-range inline rays per sloped road pixel.
+    // Stacked floors and any water-bearing neighborhood keep the strict 2 mm tolerance.
+    const float dryTol = singleLayer ? clamp(max(0.05f * units, (maxGround - minGround) * 0.5f), 0.05f * units, 0.25f * units)
+      : 0.002f * units;
+    const float heightDiff = abs(groundHeight - height);
+    if (sameGround && !wetCells && heightDiff < dryTol) {
+      return false;
+    }
+    if (sameGround && heightDiff < 0.002f * units) {
       if (wetCells == 4u && height < minWaterHeight - 0.01f * units) {
         return true;
       }
@@ -131,7 +146,14 @@ bool wetUnderwater(float3 position, float rainMapWeight, bool onMappedGround) {
   // Shore edges, stacked surfaces and positions outside the map use their actual water boundary.
   float waterHeight;
   const float reach = max(100.0f, args.puddleDetailDistance) * units;
-  return rainMapWaterAbove(position, reach, waterHeight);
+  tracedUpward = true;
+  return rainMapWaterAbove(position, reach, waterHeight, hitStaticSolid, solidDistance);
+}
+
+bool wetUnderwater(float3 position, float rainMapWeight, bool onMappedGround) {
+  bool u0, u1;
+  float u2;
+  return wetUnderwater(position, rainMapWeight, onMappedGround, u0, u1, u2);
 }
 
 bool wetUnderwater(float3 position) {
@@ -191,15 +213,28 @@ WetPuddleSample wetEvaluatePuddle(float3 position, float zNormal, float weatherW
     return result;
   }
   const bool onMappedGround = rainMapWeight > 0.5f && abs(rainMap.y - wetUpNormal(position)) < 0.5f * units;
-  if (wetUnderwater(position, rainMapWeight, onMappedGround)) {
+  bool tracedUpward, hitStaticSolid;
+  float solidDistance;
+  if (wetUnderwater(position, rainMapWeight, onMappedGround, tracedUpward, hitStaticSolid, solidDistance)) {
     return result;
   }
   result.rainExposure = 1.0f;
   if (onMappedGround) {
     result.rainExposure = 1.0f - saturate(rainMap.x);
   } else if ((needsRainExposure || args.puddleOcclusion > 0.0f) && cameraDistance < 120.0f * units) {
+    // Reuse the upward water-boundary ray when it already resolved sky or an overhead cover hit.
+    const float tMin = max(args.rainOcclusionMinHeight, 0.01f * units);
+    const float tMax = max(80.0f * units, tMin + 0.01f * units);
+    float rayExposure;
+    if (tracedUpward && !hitStaticSolid) {
+      rayExposure = 1.0f;
+    } else if (tracedUpward && hitStaticSolid && solidDistance >= tMin) {
+      rayExposure = solidDistance <= tMax ? 0.0f : 1.0f;
+    } else {
+      rayExposure = wetRainExposureRay(position);
+    }
     // A bridge deck must not inherit the street's relief or overhead cover.
-    result.rainExposure = lerp(wetRainExposureRay(position), 1.0f,
+    result.rainExposure = lerp(rayExposure, 1.0f,
       smoothstep(60.0f * units, 120.0f * units, cameraDistance));
   }
   if (!canPool || mapWeight <= 0.0f) {

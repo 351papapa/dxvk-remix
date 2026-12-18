@@ -250,13 +250,15 @@ TranslucentSurfaceMaterialInteraction translucentSurfaceMaterialInteractionCreat
   storeSamplerFeedback(translucentSurfaceMaterial.samplerFeedbackStamp, surfaceInteraction);
 #endif
 
-#ifdef ENABLE_SURFACE_WETNESS
-  if (surface.wetnessTag && cb.wetnessArgs.enabled) {
+#if defined(ENABLE_SURFACE_WETNESS) && defined(RAY_TRACING_PRIMARY_RAY)
+  if (surface.wetnessTag && cb.wetnessArgs.enabled && cb.wetnessArgs.dropStrength > 0.0f) {
     const uint wetnessTag = surface.wetnessTag;
     const uint wetClass = (wetnessTag >> 24) & 0xFFu;
-    const float zoneExposure = cb.wetnessArgs.respectNoRainZones != 0u ? wetnessExposure(surfaceInteraction.position) : 1.0f;
-    const float wetStrength = resolveWeatherWetness(wetnessTag, cb.wetnessArgs) * zoneExposure;
-    if (wetStrength > 0.0f && wetClass == 1u) {
+    const float weatherWetness = wetClass == 1u ? resolveWeatherWetness(wetnessTag, cb.wetnessArgs) : 0.0f;
+    const float zoneExposure = (weatherWetness > 0.0f && cb.wetnessArgs.respectNoRainZones != 0u)
+      ? wetnessExposure(surfaceInteraction.position) : 1.0f;
+    const float wetStrength = weatherWetness * zoneExposure;
+    if (wetStrength > 0.0f) {
 
       const vec3 right = surface.objectToWorld[0].xyz;
       const vec3 upVec = surface.objectToWorld[1].xyz;

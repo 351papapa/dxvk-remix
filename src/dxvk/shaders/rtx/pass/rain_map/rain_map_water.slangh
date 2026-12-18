@@ -36,10 +36,10 @@ bool traceWaterOrSolidBoundary(RayDesc ray, out uint surfaceIndex, out float dis
     ray.TMax = query.CommittedRayT();
   }
 
-  // Alpha-blended water can reside in the separate unordered scene.
+  // Alpha-blended water can reside in the separate unordered scene; bit 4 skips particles, decals and coronas in hardware.
   if (cb.enableSeparateUnorderedApproximations && ray.TMax > ray.TMin) {
     RayQuery<0> unorderedQuery;
-    unorderedQuery.TraceRayInline(unorderedTLAS, flags, OBJECT_MASK_UNORDERED_ALL_GEOMETRY, ray);
+    unorderedQuery.TraceRayInline(unorderedTLAS, flags, OBJECT_MASK_UNORDERED_RAIN_MAP_BOUNDARY, ray);
     while (unorderedQuery.Proceed()) {
       if (unorderedQuery.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE) {
         continue;
@@ -64,8 +64,11 @@ bool traceWaterOrSolidBoundary(RayDesc ray, out uint surfaceIndex, out float dis
 }
 
 // The nearest solid boundary blocks water above another room or a raised pool.
-bool rainMapWaterAbove(float3 position, float maxDistance, out float waterHeight) {
+// Also reports whether a static solid hit was found (and at what distance) so callers avoid a second upward ray.
+bool rainMapWaterAbove(float3 position, float maxDistance, out float waterHeight, out bool hitStaticSolid, out float solidDistance) {
   waterHeight = 0.0f;
+  hitStaticSolid = false;
+  solidDistance = 0.0f;
   const float units = max(cb.metersToWorldUnitScale, 0.0001f);
   const float epsilon = 0.001f * units;
   RayDesc ray;
@@ -75,10 +78,21 @@ bool rainMapWaterAbove(float3 position, float maxDistance, out float waterHeight
   ray.TMax = max(maxDistance, 2.0f * epsilon);
   uint surfaceIndex;
   float distance;
-  if (!traceWaterOrSolidBoundary(ray, surfaceIndex, distance) ||
-      !rainMapWaterBoundary(surfaces[nonuniformEXT(surfaceIndex)])) {
+  if (!traceWaterOrSolidBoundary(ray, surfaceIndex, distance)) {
+    return false;
+  }
+  const Surface hitSurface = surfaces[nonuniformEXT(surfaceIndex)];
+  if (!rainMapWaterBoundary(hitSurface)) {
+    hitStaticSolid = rainMapStaticGround(hitSurface);
+    solidDistance = distance;
     return false;
   }
   waterHeight = (cb.isZUp ? position.z : position.y) + distance;
   return true;
+}
+
+bool rainMapWaterAbove(float3 position, float maxDistance, out float waterHeight) {
+  bool unusedSolid;
+  float unusedDist;
+  return rainMapWaterAbove(position, maxDistance, waterHeight, unusedSolid, unusedDist);
 }
