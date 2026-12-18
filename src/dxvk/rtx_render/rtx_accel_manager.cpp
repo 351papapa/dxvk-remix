@@ -115,6 +115,12 @@ namespace dxvk {
     m_lastProcessedGeneration = UINT64_MAX;
     m_ommBindPending = false;
     m_ommRebindAll = false;
+    m_pendingOmmRebindHashes.clear();
+    m_ommRebindHashes.clear();
+    m_pendingOmmRebindBillboardHashes.clear();
+    m_ommRebindBillboardHashes.clear();
+    m_pendingOmmRebindEligibleBillboards.clear();
+    m_ommRebindEligibleBillboards.clear();
 
     // The instance, surface and TLAS buffers are reallocated on demand, so a cleared scene does not keep them.
     // The context may still bind them, so they are kept until releaseClearedBindings() unbinds the matching slots.
@@ -959,14 +965,18 @@ namespace dxvk {
     }
     if (!RtxOptions::limitOmmRebindToNewOmms() || !RtxOptions::limitOmmRebindToOmmBuckets()) {
       // Rebuild every OMM bucket (or every bucket) next frame.
-      opacityMicromapManager->takeNewlyBindableOmmHashes(m_pendingOmmRebindHashes);
+      opacityMicromapManager->takeNewlyBindableOmmHashes(
+        m_pendingOmmRebindHashes, &m_pendingOmmRebindBillboardHashes, &m_pendingOmmRebindEligibleBillboards);
       m_pendingOmmRebindHashes.clear();
+      m_pendingOmmRebindBillboardHashes.clear();
+      m_pendingOmmRebindEligibleBillboards.clear();
       m_ommBindPending = true;
       instanceManager.notifySceneChanged();
       return;
     }
     // Collected here and applied in batches at the start of mergeInstancesIntoBlas.
-    opacityMicromapManager->takeNewlyBindableOmmHashes(m_pendingOmmRebindHashes);
+    opacityMicromapManager->takeNewlyBindableOmmHashes(
+      m_pendingOmmRebindHashes, &m_pendingOmmRebindBillboardHashes, &m_pendingOmmRebindEligibleBillboards);
   }
 
   // rtx.accelIncrementalSelfCheckFrames: rebuilds the live-instance set and instance->bucket map that
@@ -1128,13 +1138,20 @@ namespace dxvk {
 
     // rtx.ommRebindIntervalFrames: apply the OMMs collected since the last rebind in one batch.
     // Must run before the unchanged-scene check below, which the rebind has to defeat.
-    if (!m_pendingOmmRebindHashes.empty() &&
+    const bool hasPendingOmmRebinds = !m_pendingOmmRebindHashes.empty() ||
+      !m_pendingOmmRebindBillboardHashes.empty() ||
+      !m_pendingOmmRebindEligibleBillboards.empty();
+    if (hasPendingOmmRebinds &&
         (currentFrame < m_lastOmmRebindFrame ||
          currentFrame - m_lastOmmRebindFrame >= RtxOptions::ommRebindIntervalFrames())) {
       m_ommRebindHashes.swap(m_pendingOmmRebindHashes);
+      m_ommRebindBillboardHashes.swap(m_pendingOmmRebindBillboardHashes);
+      m_ommRebindEligibleBillboards.swap(m_pendingOmmRebindEligibleBillboards);
       m_buildStats.ommRebindBatches++;
-      m_buildStats.ommRebindHashes += uint32_t(m_ommRebindHashes.size());
+      m_buildStats.ommRebindHashes += uint32_t(m_ommRebindHashes.size() + m_ommRebindBillboardHashes.size());
       m_pendingOmmRebindHashes.clear();
+      m_pendingOmmRebindBillboardHashes.clear();
+      m_pendingOmmRebindEligibleBillboards.clear();
       m_ommRebindPrecise = true;
       m_ommBindPending = true;
       m_lastOmmRebindFrame = currentFrame;
@@ -1297,8 +1314,11 @@ namespace dxvk {
               const bool geometryUpdated = instBlas->frameLastUpdated == currentFrame;
               const bool ommRebind = ommRebindPartial && OpacityMicromapManager::usesOpacityMicromap(*inst) &&
                 (!m_ommRebindPrecise ||
-                 OpacityMicromapManager::usesSplitBillboardOpacityMicromap(*inst) ||
-                 m_ommRebindHashes.count(OpacityMicromapManager::getOpacityMicromapHash(*inst)) != 0);
+                 (OpacityMicromapManager::usesSplitBillboardOpacityMicromap(*inst)
+                    ? ((!m_ommRebindEligibleBillboards.empty() && m_ommRebindEligibleBillboards.count(inst->getCacheIdentity()) != 0) ||
+                       (!m_ommRebindBillboardHashes.empty() && opacityMicromapManager != nullptr &&
+                        OpacityMicromapManager::matchesSplitBillboardOmmHashes(*inst, instanceManager, m_ommRebindBillboardHashes)))
+                    : m_ommRebindHashes.count(OpacityMicromapManager::getOpacityMicromapHash(*inst)) != 0));
               if (inst->isBlasDirty() || geometryUpdated || bucketKeyChanged || ommRebind) {
                 if (instBlas->frameLastInstanceToggled == currentFrame) {
                   return kHide;
@@ -1425,12 +1445,16 @@ namespace dxvk {
 
             const BlasEntry* instBlas = inst->getBlas();
             const bool geometryUpdated = instBlas->frameLastUpdated == currentFrame;
-            // With rtx.limitOmmRebindToNewOmms only instances whose own OMM was just built need
-            // their bucket rebuilt; split billboards have per-quad hashes, so they always do.
+            // With rtx.limitOmmRebindToNewOmms only instances whose own OMM was just built/evicted
+            // (or split billboards that newly became eligible or have a matching per-quad OMM hash)
+            // need their bucket rebuilt.
             const bool ommRebind = ommRebindPartial && OpacityMicromapManager::usesOpacityMicromap(*inst) &&
               (!m_ommRebindPrecise ||
-               OpacityMicromapManager::usesSplitBillboardOpacityMicromap(*inst) ||
-               m_ommRebindHashes.count(OpacityMicromapManager::getOpacityMicromapHash(*inst)) != 0);
+               (OpacityMicromapManager::usesSplitBillboardOpacityMicromap(*inst)
+                  ? ((!m_ommRebindEligibleBillboards.empty() && m_ommRebindEligibleBillboards.count(inst->getCacheIdentity()) != 0) ||
+                     (!m_ommRebindBillboardHashes.empty() && opacityMicromapManager != nullptr &&
+                      OpacityMicromapManager::matchesSplitBillboardOmmHashes(*inst, instanceManager, m_ommRebindBillboardHashes)))
+                  : m_ommRebindHashes.count(OpacityMicromapManager::getOpacityMicromapHash(*inst)) != 0));
             if (inst->isBlasDirty() || geometryUpdated || bucketKeyChanged || ommRebind) {
               // Attribute the rebuild for the [AccelMem] log. The frame stamps are set
               // during this frame's draw processing, before the BLAS build.
@@ -1475,6 +1499,8 @@ namespace dxvk {
       m_ommRebindAll = false;
     }
     m_ommRebindHashes.clear();
+    m_ommRebindBillboardHashes.clear();
+    m_ommRebindEligibleBillboards.clear();
     m_ommRebindPrecise = false;
 
     // rtx.accel.originTranslation: a clean bucket holding an instance the scene does not own was not moved by the
@@ -1790,6 +1816,7 @@ namespace dxvk {
                                       blasEntry->getLinkedInstances().size() > 1  ||       // Meshes that are used in instances multiple times should benefit from BLAS reuse
                                       blasEntry->dynamicBlas != nullptr ||                 // If we already have a dynamic BLAS, keep using it.
                                       blasPrims > maxPrimsForMergedBLAS ||                 // Avoid large meshes ending up in the merged BLAS which is built every frame.  # prims is proportional to build cost.
+                                      (blasEntry->input.newGeometryEveryFrame && blasPrims >= minPrimsInDynamicBLAS) || // Keep large per-frame generated meshes (e.g. GPU water wake foam) out of merged buckets.
                                       optMinimizeBlasMerging;                              // Option to attempt putting as many objects into dynamic BLAS as possible.
 
       // A small mesh used by many instances is copied into the merged BLAS once per instance.

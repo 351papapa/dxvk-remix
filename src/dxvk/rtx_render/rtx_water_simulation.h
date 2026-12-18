@@ -38,8 +38,8 @@ private:
   void prepareFlow(const Rc<DxvkContext>& ctx, const remixapi::water::simulation::FlowFrame& frame, bool reset);
   Rc<DxvkBuffer> m_flowState[2], m_flowPressure[2], m_flowDivergence, m_flowSources, m_flowForces, m_waterMap;
   uint32_t m_flowParity = 0, m_pressureParity = 0, m_flowReset = 0;
-  float m_flowX = 0, m_flowY = 0, m_flowBudget = 0, m_waterMin = 0, m_waterMax = 0;
-  bool m_flowActive = false, m_flowMesh = false, m_mapUploaded = false;
+  float m_flowX = 0, m_flowY = 0, m_flowBudget = 0, m_flowIdleSeconds = 0, m_waterMin = 0, m_waterMax = 0;
+  bool m_flowActive = false, m_flowHasEnergy = false, m_flowMesh = false, m_mapUploaded = false;
   std::vector<float> m_waterLevelMap;
   Rc<DxvkBuffer> m_waterLevelBuffer;
   uint32_t m_waterLevelTick = 0;

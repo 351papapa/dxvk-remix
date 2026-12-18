@@ -53,8 +53,8 @@
 #define CANDIDATE_LENGTH NEE_CACHE_ELEMENTS * 2
 #define CANDIDATE_GROUP_SIZE 16
 #define BATCH_SIZE 8
-groupshared uint2 s_candidateList[CANDIDATE_LENGTH][BATCH_SIZE];
-groupshared float s_candidateLight[CANDIDATE_LENGTH][BATCH_SIZE];
+groupshared uint2 s_candidateList[CANDIDATE_LENGTH][BATCH_SIZE + 1];
+groupshared float s_candidateLight[CANDIDATE_LENGTH][BATCH_SIZE + 1];
 groupshared int s_candidateCount[BATCH_SIZE];
 // Per-batch flag set by lane 0 in updateTriangleSample when the cell's
 // reshuffle-age counter has reached reshuffleMaxAge consecutive empty frames.
@@ -226,32 +226,38 @@ void updateTriangleTask(NEECell cell, uint2 localIndex)
   GroupMemoryBarrierWithGroupSync();
 
   // load old id to shared memory
+  uint2 oldValue = uint2(0, 0);
   if (cb.neeCacheArgs.clearCache == 0)
   {
     int taskID = localIndex.x;
-    uint2 value = cell.getSlotTaskValue(taskID);
-    int surfaceID, primitiveID;
-    uint oldRange = (value.x & ~PRIMITIVE_INDEX_MAX_VALUE);
-    value.x = convertToThisFramePrefixSumID(value.x & PRIMITIVE_INDEX_MAX_VALUE, surfaceID, primitiveID);
-    value.x |= oldRange;
-    int delta = max(value.y * cb.neeCacheArgs.learningRate, 1);
-    value.y = clamp(int(value.y) - delta, 0, 1 << 25);
-
-    // Invalidate old entries whose mapped triangle is no longer emissive.
-    if (cb.neeCacheArgs.enableReshuffleResilience && value.x != NEE_CACHE_INVALID_ID)
+    oldValue = cell.getSlotTaskValue(taskID);
+    int delta = max(oldValue.y * cb.neeCacheArgs.learningRate, 1);
+    int decayedY = clamp(int(oldValue.y) - delta, 0, 1 << 25);
+    if (decayedY > 0)
     {
-      vec3 triangleCenter, lightIntensity;
-      vec3 triangleNormal;
-      NEECacheUtils.calculateTriangleLightIntensity(surfaceID, primitiveID, triangleCenter, triangleNormal, lightIntensity);
-      if (all(lightIntensity == 0))
+      uint2 value = oldValue;
+      int surfaceID, primitiveID;
+      uint oldRange = (value.x & ~PRIMITIVE_INDEX_MAX_VALUE);
+      value.x = convertToThisFramePrefixSumID(value.x & PRIMITIVE_INDEX_MAX_VALUE, surfaceID, primitiveID);
+      value.x |= oldRange;
+      value.y = decayedY;
+
+      // Invalidate old entries whose mapped triangle is no longer emissive.
+      if (cb.neeCacheArgs.enableReshuffleResilience && value.x != NEE_CACHE_INVALID_ID)
       {
-        value.x = NEE_CACHE_INVALID_ID;
+        vec3 triangleCenter, lightIntensity;
+        vec3 triangleNormal;
+        NEECacheUtils.calculateTriangleLightIntensity(surfaceID, primitiveID, triangleCenter, triangleNormal, lightIntensity);
+        if (all(lightIntensity == 0))
+        {
+          value.x = NEE_CACHE_INVALID_ID;
+        }
       }
-    }
 
-    if (value.x != NEE_CACHE_INVALID_ID && value.y > 0)
-    {
-      insertTask(value, localIndex.y);
+      if (value.x != NEE_CACHE_INVALID_ID)
+      {
+        insertTask(value, localIndex.y);
+      }
     }
   }
 
@@ -262,13 +268,15 @@ void updateTriangleTask(NEECell cell, uint2 localIndex)
   existingCount = min(existingCount, CANDIDATE_LENGTH);
 
   // insert new task
-  for (int i = localIndex.x; i < NEE_CACHE_HASH_TASK_COUNT; i += CANDIDATE_GROUP_SIZE)
+  if (cb.neeCacheArgs.clearCache == 0)
   {
-    uint2 value = cell.getHashSlotTaskValue(i);
-    if (cb.neeCacheArgs.clearCache != 0 || cell.isLightTask(value))
+    for (int i = localIndex.x; i < NEE_CACHE_HASH_TASK_COUNT; i += CANDIDATE_GROUP_SIZE)
     {
-      continue;
-    }
+      uint2 value = cell.getHashSlotTaskValue(i);
+      if (value.y == 0 || cell.isLightTask(value))
+      {
+        continue;
+      }
     value.x &= PRIMITIVE_INDEX_MAX_VALUE;
     int surfaceID, primitiveID;
     value.x = convertToThisFramePrefixSumID(value.x, surfaceID, primitiveID);
@@ -310,25 +318,30 @@ void updateTriangleTask(NEECell cell, uint2 localIndex)
       }
     }
 
+    }
   }
 
 
   GroupMemoryBarrierWithGroupSync();
 
   // Change format. Put primitive ID to y component for sorting.
-  for (int i = localIndex.x; i < NEE_CACHE_HASH_TASK_COUNT && cb.neeCacheArgs.triangleExplorationProbability > 0; i += CANDIDATE_GROUP_SIZE)
+  const int rawCandidateCount = min(s_candidateCount[localIndex.y], CANDIDATE_LENGTH);
+  if (cb.neeCacheArgs.triangleExplorationProbability > 0 && rawCandidateCount > 0)
   {
-    uint2 data = s_candidateList[i][localIndex.y];
-    uint range = (data.x >> PRIMITIVE_INDEX_BIT_COUNT);
-    uint primitiveID = (data.x & PRIMITIVE_INDEX_MAX_VALUE);
-    uint2 newData = uint2(data.y, (primitiveID << NEE_RANGE_BITS) | range);
-    s_candidateList[i][localIndex.y] = newData;
+    for (int i = localIndex.x; i < rawCandidateCount; i += CANDIDATE_GROUP_SIZE)
+    {
+      uint2 data = s_candidateList[i][localIndex.y];
+      uint range = (data.x >> PRIMITIVE_INDEX_BIT_COUNT);
+      uint primitiveID = (data.x & PRIMITIVE_INDEX_MAX_VALUE);
+      uint2 newData = uint2(data.y, (primitiveID << NEE_RANGE_BITS) | range);
+      s_candidateList[i][localIndex.y] = newData;
+    }
   }
 
   GroupMemoryBarrierWithGroupSync();
 
   // sort task based on primitive id
-  if (localIndex.x == 0 && cb.neeCacheArgs.triangleExplorationProbability > 0)
+  if (localIndex.x == 0 && cb.neeCacheArgs.triangleExplorationProbability > 0 && rawCandidateCount > 0)
   {
     // Sort candidates based on their triangle IDs, which is in the y component.
     sortTask(localIndex.y);
@@ -396,7 +409,10 @@ void updateTriangleTask(NEECell cell, uint2 localIndex)
   // sort tasks
   if (localIndex.x == 0)
   {
-    sortTask(localIndex.y);
+    if (s_candidateCount[localIndex.y] > 1)
+    {
+      sortTask(localIndex.y);
+    }
     s_candidateCount[localIndex.y] = cb.neeCacheArgs.enable != 0 ? min(s_candidateCount[localIndex.y], NEECell.getMaxCandidateCount()) : 0;
   }
   GroupMemoryBarrierWithGroupSync();
@@ -411,12 +427,19 @@ void updateTriangleTask(NEECell cell, uint2 localIndex)
     GroupMemoryBarrierWithGroupSync();
   }
 
-  cell.setSlotTaskValue(localIndex.x, s_candidateList[localIndex.x][localIndex.y]);
+  const uint2 newTask = s_candidateList[localIndex.x][localIndex.y];
+  if (cb.neeCacheArgs.clearCache != 0 || any(newTask != oldValue))
+  {
+    cell.setSlotTaskValue(localIndex.x, newTask);
+  }
 
   if (localIndex.x == 0)
   {
     int validCount = finalizeTask(localIndex.y);
-    cell.setCandidateCount(validCount);
+    if (cb.neeCacheArgs.clearCache != 0 || validCount != 0 || cell.getCandidateCount() != 0)
+    {
+      cell.setCandidateCount(validCount);
+    }
   }
   GroupMemoryBarrierWithGroupSync();
 
@@ -465,9 +488,14 @@ void updateTriangleSample(NEECell cell, uint2 localIndex, uint3 threadIndex)
       }
       else
       {
-        uint newAge = min(cell.getReshuffleAge() + 1u, kNeeCacheReshuffleAgeMax);
-        cell.setReshuffleAge(newAge);
-        if (cb.neeCacheArgs.reshuffleMaxAge > 0 && newAge >= cb.neeCacheArgs.reshuffleMaxAge)
+        const uint oldAge = cell.getReshuffleAge();
+        const uint newAge = min(oldAge + 1u, kNeeCacheReshuffleAgeMax);
+        if (newAge != oldAge)
+        {
+          cell.setReshuffleAge(newAge);
+        }
+        // Clear cached samples once on the frame the cell crosses reshuffleMaxAge instead of rewriting empty samples every frame forever.
+        if (cb.neeCacheArgs.reshuffleMaxAge > 0 && oldAge < uint(cb.neeCacheArgs.reshuffleMaxAge) && newAge >= uint(cb.neeCacheArgs.reshuffleMaxAge))
         {
           s_reshuffleRefresh[localIndex.y] = 1;
         }
@@ -518,16 +546,22 @@ void updateLightTask(NEECell cell, uint2 localIndex)
 
   GroupMemoryBarrierWithGroupSync();
 
+  uint2 oldLightValue = uint2(0, 0);
   if (cb.neeCacheArgs.clearCache == 0)
   {
-    uint2 value = cell.getLightSlotTaskValue(localIndex.x);
-    value.x = convertLightIndex(value.x);
-    int delta = max(value.y * cb.neeCacheArgs.learningRate, 1);
-    value.y = clamp(int(value.y) - delta, 0, 1 << 25);
-
-    if (value.x != NEE_CACHE_INVALID_ID && value.y > 0)
+    oldLightValue = cell.getLightSlotTaskValue(localIndex.x);
+    int delta = max(oldLightValue.y * cb.neeCacheArgs.learningRate, 1);
+    int decayedY = clamp(int(oldLightValue.y) - delta, 0, 1 << 25);
+    if (decayedY > 0)
     {
-      insertTask(value, localIndex.y);
+      uint2 value = oldLightValue;
+      value.x = convertLightIndex(value.x);
+      value.y = decayedY;
+
+      if (value.x != NEE_CACHE_INVALID_ID)
+      {
+        insertTask(value, localIndex.y);
+      }
     }
   }
 
@@ -536,19 +570,28 @@ void updateLightTask(NEECell cell, uint2 localIndex)
   int existingCount = s_candidateCount[localIndex.y];
   existingCount = min(existingCount, CANDIDATE_LENGTH);
 
-  // insert new light task
-  for (int i = localIndex.x; i < NEE_CACHE_HASH_TASK_COUNT; i += CANDIDATE_GROUP_SIZE)
+  // insert new light task (track non-zero hash slots so we only zero-write slots that were populated)
+  uint hashNonZeroMask = 0u;
+  if (cb.neeCacheArgs.clearCache == 0)
   {
-    uint2 value = cell.getHashSlotTaskValue(i);
-    if (cb.neeCacheArgs.clearCache != 0 || !cell.isLightTask(value))
+    uint hashIter = 0u;
+    for (int i = localIndex.x; i < NEE_CACHE_HASH_TASK_COUNT; i += CANDIDATE_GROUP_SIZE, ++hashIter)
     {
-      continue;
-    }
-    value.x &= PRIMITIVE_INDEX_MAX_VALUE;
-    value.x = convertLightIndex(value.x);
-    value.y = min(maxDeltaValue, value.y);
+      uint2 value = cell.getHashSlotTaskValue(i);
+      if (any(value != 0))
+      {
+        hashNonZeroMask |= (1u << hashIter);
+      }
+      if (value.y == 0 || !cell.isLightTask(value))
+      {
+        continue;
+      }
+      value.x &= PRIMITIVE_INDEX_MAX_VALUE;
+      value.x = convertLightIndex(value.x);
+      value.y = min(maxDeltaValue, value.y);
 
-    mergeTask(value, existingCount, localIndex.y);
+      mergeTask(value, existingCount, localIndex.y);
+    }
   }
 
   GroupMemoryBarrierWithGroupSync();
@@ -556,15 +599,26 @@ void updateLightTask(NEECell cell, uint2 localIndex)
   // sort tasks
   if (localIndex.x == 0)
   {
-    sortTask(localIndex.y);
+    if (s_candidateCount[localIndex.y] > 1)
+    {
+      sortTask(localIndex.y);
+    }
     s_candidateCount[localIndex.y] = cb.neeCacheArgs.enable != 0 ? min(s_candidateCount[localIndex.y], NEECell.getMaxCandidateCount()) : 0;
   }
   GroupMemoryBarrierWithGroupSync();
 
-  cell.setLightSlotTaskValue(localIndex.x, s_candidateList[localIndex.x][localIndex.y]);
-  for (int i = localIndex.x; i < NEE_CACHE_HASH_TASK_COUNT; i += CANDIDATE_GROUP_SIZE)
+  const uint2 newLightTask = s_candidateList[localIndex.x][localIndex.y];
+  if (cb.neeCacheArgs.clearCache != 0 || any(newLightTask != oldLightValue))
   {
-    cell.setHashSlotTaskValue(i, 0);
+    cell.setLightSlotTaskValue(localIndex.x, newLightTask);
+  }
+  uint clearIter = 0u;
+  for (int i = localIndex.x; i < NEE_CACHE_HASH_TASK_COUNT; i += CANDIDATE_GROUP_SIZE, ++clearIter)
+  {
+    if (cb.neeCacheArgs.clearCache != 0 || (hashNonZeroMask & (1u << clearIter)) != 0u)
+    {
+      cell.setHashSlotTaskValue(i, 0);
+    }
   }
 
   if (localIndex.x == 0)

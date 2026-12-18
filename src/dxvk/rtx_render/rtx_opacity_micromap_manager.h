@@ -619,10 +619,27 @@ namespace dxvk {
 
     // Moves the source hashes of OMMs that became bindable since the last call (built, or
     // newly associated with an instance while already built) into `out` (rtx.limitOmmRebindToNewOmms).
-    void takeNewlyBindableOmmHashes(std::unordered_set<XXH64_hash_t>& out) {
+    void takeNewlyBindableOmmHashes(std::unordered_set<XXH64_hash_t>& out,
+                                    std::unordered_set<XXH64_hash_t>* outBillboardHashes = nullptr,
+                                    std::unordered_set<uint64_t>* outEligibleSplitBillboards = nullptr) {
       out.insert(m_newlyBindableOmmHashes.begin(), m_newlyBindableOmmHashes.end());
       m_newlyBindableOmmHashes.clear();
+      if (outBillboardHashes) {
+        outBillboardHashes->insert(m_newlyBindableBillboardOmmHashes.begin(), m_newlyBindableBillboardOmmHashes.end());
+      } else {
+        out.insert(m_newlyBindableBillboardOmmHashes.begin(), m_newlyBindableBillboardOmmHashes.end());
+      }
+      m_newlyBindableBillboardOmmHashes.clear();
+      if (outEligibleSplitBillboards) {
+        outEligibleSplitBillboards->insert(m_newlyEligibleSplitBillboards.begin(), m_newlyEligibleSplitBillboards.end());
+      }
+      m_newlyEligibleSplitBillboards.clear();
     }
+
+    // Returns true if any quad of a split-billboard instance hashes into `hashes`. Thread-safe for read-only dirty scans.
+    static bool matchesSplitBillboardOmmHashes(const RtInstance& instance,
+                                               const InstanceManager& instanceManager,
+                                               const std::unordered_set<XXH64_hash_t>& hashes);
 
     // Returns true if OMM option changes require all BLASes to be rebuilt
     // (e.g. binding or building options toggled).  Cleared after reading.
@@ -901,6 +918,11 @@ namespace dxvk {
     // Source hashes behind m_hasNewlyBuiltOmms, kept until the accel manager takes them
     // (rtx.limitOmmRebindToNewOmms). Unlike the flag, not reset at frame start.
     std::unordered_set<XXH64_hash_t> m_newlyBindableOmmHashes;
+    // Per-quad billboard OMM hashes currently tracked in m_ommCache, newly bindable/evicted
+    // billboard OMM hashes, and cache identities of split-billboard instances newly eligible for OMM.
+    std::unordered_set<XXH64_hash_t> m_billboardOmmHashes;
+    std::unordered_set<XXH64_hash_t> m_newlyBindableBillboardOmmHashes;
+    std::unordered_set<uint64_t> m_newlyEligibleSplitBillboards;
 
     // Set when OMM option changes require all BLASes to be rebuilt.
     bool m_needsBlasRebuild = false;

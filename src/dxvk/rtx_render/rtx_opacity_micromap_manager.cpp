@@ -654,9 +654,14 @@ namespace dxvk {
     // instances use this hash (rtx.limitOmmRebindToNewOmms) and they drop it; until then those
     // BLASes keep the micromap alive (PooledBlas::boundOmms).
     // Software micromaps (rtx.alphaBake.softwareOmm) are in no BLAS: the bindless slot goes, nothing is rebuilt.
+    const bool isBillboardOmm = m_billboardOmmHashes.erase(ommSrcHash) != 0;
     if (!m_software &&
         (ommCacheState == OpacityMicromapCacheState::eStep3_Built || ommCacheState == OpacityMicromapCacheState::eStep4_Ready)) {
-      m_newlyBindableOmmHashes.insert(ommSrcHash);
+      if (isBillboardOmm) {
+        m_newlyBindableBillboardOmmHashes.insert(ommSrcHash);
+      } else {
+        m_newlyBindableOmmHashes.insert(ommSrcHash);
+      }
       m_hasNewlyBuiltOmms = true;
     }
     queueSoftwareSlotRelease(ommCacheItem);
@@ -767,6 +772,9 @@ namespace dxvk {
 
     m_instanceOmmRequests.clear();
     m_newlyBindableOmmHashes.clear();
+    m_billboardOmmHashes.clear();
+    m_newlyBindableBillboardOmmHashes.clear();
+    m_newlyEligibleSplitBillboards.clear();
 
     // The candidate set holds raw instance pointers. Any path that destroys
     // instances in bulk, without removing each one individually, leaves those
@@ -971,6 +979,28 @@ namespace dxvk {
       // so leaving it at "> 0" for now
       instance.getBillboardCount() > 0 &&
       instance.getBillboardCount() <= OpacityMicromapOptions::Building::maxAllowedBillboardsPerInstanceToSplit();
+  }
+
+  bool OpacityMicromapManager::matchesSplitBillboardOmmHashes(const RtInstance& instance,
+                                                              const InstanceManager& instanceManager,
+                                                              const std::unordered_set<XXH64_hash_t>& hashes) {
+    if (hashes.empty()) {
+      return false;
+    }
+    const uint32_t first = instance.getFirstBillboardIndex();
+    const uint32_t count = instance.getBillboardCount();
+    const size_t total = instanceManager.getBillboards().size();
+    if (first >= total) {
+      return false;
+    }
+    const uint32_t end = std::min<uint32_t>(count, uint32_t(total - first));
+    for (uint32_t q = 0; q < end; ++q) {
+      const OmmRequest req(instance, instanceManager, q);
+      if (hashes.count(req.ommSrcHash) != 0) {
+        return true;
+      }
+    }
+    return false;
   }
 
   bool OpacityMicromapManager::useStagingNumTexelsPerMicroTriangleObject(const RtInstance& instance) {
@@ -1503,7 +1533,11 @@ namespace dxvk {
       if (cacheIter != m_ommCache.end() &&
           (cacheIter->second.cacheState == OpacityMicromapCacheState::eStep3_Built ||
            cacheIter->second.cacheState == OpacityMicromapCacheState::eStep4_Ready)) {
-        m_newlyBindableOmmHashes.insert(ommSrcHash);
+        if (usesSplitBillboardOpacityMicromap(instance) || m_billboardOmmHashes.count(ommSrcHash) != 0) {
+          m_newlyBindableBillboardOmmHashes.insert(ommSrcHash);
+        } else {
+          m_newlyBindableOmmHashes.insert(ommSrcHash);
+        }
         m_hasNewlyBuiltOmms = true;
       }
     }
@@ -1610,6 +1644,9 @@ namespace dxvk {
       std::forward_as_tuple(*m_device, OpacityMicromapCacheState::eStep0_Unprocessed, OpacityMicromapOptions::Building::subdivisionLevel(), 
                             OpacityMicromapOptions::Building::enableVertexAndTextureOperations(), m_tracedFrameIndex,
                             lastElementIterator, cacheStateListIter, ommRequest, m_software));
+    if (ommRequest.isBillboardOmmRequest()) {
+      m_billboardOmmHashes.insert(ommSrcHash);
+    }
 
     return true;
   }
@@ -1980,7 +2017,7 @@ namespace dxvk {
         // as an OMM user. An instance in a clean cached bucket is routed again only for a newly bindable hash, so its
         // hash is reported as one.
         if (usesSplitBillboardOpacityMicromap(*inst)) {
-          m_newlyBindableOmmHashes.insert(getOpacityMicromapHash(*inst));
+          m_newlyEligibleSplitBillboards.insert(inst->getCacheIdentity());
           m_hasNewlyBuiltOmms = true;
         }
       }
@@ -2066,6 +2103,18 @@ namespace dxvk {
 
       noteGate(inst, allRegistersSucceeded ? D3d9Alpha::OmmGate::Registered : D3d9Alpha::OmmGate::RegisterFailed);
       if (allRegistersSucceeded) {
+        if (!m_software && usesSplitBillboardOpacityMicromap(*inst)) {
+          for (const auto& ommRequest : ommRequests.ommRequests) {
+            auto cacheIter = m_ommCache.find(ommRequest.ommSrcHash);
+            if (cacheIter != m_ommCache.end() &&
+                (cacheIter->second.cacheState == OpacityMicromapCacheState::eStep3_Built ||
+                 cacheIter->second.cacheState == OpacityMicromapCacheState::eStep4_Ready)) {
+              m_newlyEligibleSplitBillboards.insert(inst->getCacheIdentity());
+              m_hasNewlyBuiltOmms = true;
+              break;
+            }
+          }
+        }
         ommInstanceData.ommBuildRequested = true;
         ommInstanceData.ommRegistrationGeneration = m_ommGeneration;
         m_ommCandidates.erase(inst);
@@ -3269,7 +3318,11 @@ namespace dxvk {
       if (result == OmmResult::Success) {
         ommCacheItem.cacheState = OpacityMicromapCacheState::eStep3_Built;
         m_hasNewlyBuiltOmms = true;
-        m_newlyBindableOmmHashes.insert(ommSrcHash);
+        if (m_billboardOmmHashes.count(ommSrcHash) != 0) {
+          m_newlyBindableBillboardOmmHashes.insert(ommSrcHash);
+        } else {
+          m_newlyBindableOmmHashes.insert(ommSrcHash);
+        }
         // Move the item from the baked list to the end of the built list
         auto ommSrcHashIterToMove = ommSrcHashIter++;
         m_builtList.splice(m_builtList.end(), m_bakedList, ommSrcHashIterToMove);

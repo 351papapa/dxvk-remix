@@ -516,6 +516,8 @@ void WaterGpuSimulation::prepareFlow(const Rc<DxvkContext>& ctx, const sim::Flow
     m_flowSourceEvents += frame.sourceCount;
     m_flowForceEvents += frame.forceCount;
     m_flowActive = true;
+    m_flowHasEnergy = false;
+    m_flowIdleSeconds = 0.0f;
     m_flowReset = frame.resetSerial;
     m_flowX = frame.originX;
     m_flowY = frame.originY;
@@ -523,7 +525,45 @@ void WaterGpuSimulation::prepareFlow(const Rc<DxvkContext>& ctx, const sim::Flow
     return;
   }
 
-  if (reset || !m_flowActive || frame.resetSerial!=m_flowReset) {
+  const bool resetFlow = reset || !m_flowActive || frame.resetSerial != m_flowReset;
+  const bool flowDiag = WaterSystem::localFlowDiagnostics();
+  if (resetFlow) {
+    m_flowHasEnergy = false;
+    m_flowIdleSeconds = 0.0f;
+  }
+  if (frame.sourceCount || frame.forceCount) {
+    m_flowHasEnergy = true;
+    m_flowIdleSeconds = 0.0f;
+  } else if (m_flowHasEnergy && !flowDiag) {
+    // Foam decays from at most 1.6 by exp(-3*dt/max(lifetime,0.5)) and is zeroed below 1e-5 (~4.0*lifetime);
+    // velocity decays by exp(-drag*dt). Once elapsed with no new sources or forces, the entire field is zero.
+    const float calmSeconds = (std::max)(4.5f * (std::max)(frame.lifetime, 0.5f), 12.0f);
+    m_flowIdleSeconds += frame.dt;
+    if (m_flowIdleSeconds > calmSeconds) {
+      dispatch(0);
+      m_flowHasEnergy = false;
+      m_flowIdleSeconds = 0.0f;
+    }
+  }
+  if (!m_flowHasEnergy && !flowDiag) {
+    if (resetFlow) {
+      dispatch(0);
+      m_flowBudget = 0.0f;
+    } else {
+      m_flowBudget = (std::min)(m_flowBudget + frame.dt, .15f);
+      while (m_flowBudget >= 1.f / 30) { m_flowBudget -= 1.f / 30; }
+    }
+    m_vertexCount = 0;
+    m_indexCount = 0;
+    m_flowMesh = true;
+    m_flowActive = true;
+    m_flowReset = frame.resetSerial;
+    m_flowX = frame.originX;
+    m_flowY = frame.originY;
+    return;
+  }
+
+  if (resetFlow) {
     dispatch(0); m_flowBudget=0;
     Logger::info("[Water Local Flow] GPU MAC velocity, pressure projection and foam transport active; no production readback");
   } else {
@@ -601,6 +641,7 @@ void WaterGpuSimulation::submitFoam(const Rc<DxvkContext>& ctx, const Rc<DxvkBuf
   }
   auto state=std::make_unique<ExternalDrawState>();
   state->drawCall.cameraType=CameraType::Main;
+  state->drawCall.newGeometryEveryFrame=true;
   state->drawCall.modifyTransformData().objectToWorld=Matrix4();
   state->drawCall.modifyTransformData().texgenMode=TexGenMode::None;
   state->drawCall.modifyCategoryFlags().set(InstanceCategories::IgnoreAntiCulling);

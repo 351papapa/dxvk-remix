@@ -519,6 +519,10 @@ private:
   // this frame's dirty scan. m_ommRebindPrecise marks that scan as limited to the batch.
   std::unordered_set<XXH64_hash_t> m_pendingOmmRebindHashes;
   std::unordered_set<XXH64_hash_t> m_ommRebindHashes;
+  std::unordered_set<XXH64_hash_t> m_pendingOmmRebindBillboardHashes;
+  std::unordered_set<XXH64_hash_t> m_ommRebindBillboardHashes;
+  std::unordered_set<uint64_t> m_pendingOmmRebindEligibleBillboards;
+  std::unordered_set<uint64_t> m_ommRebindEligibleBillboards;
   bool m_ommRebindPrecise = false;
   uint32_t m_lastOmmRebindFrame = 0;
   void noteNewlyBuiltOmms(OpacityMicromapManager* opacityMicromapManager, InstanceManager& instanceManager);

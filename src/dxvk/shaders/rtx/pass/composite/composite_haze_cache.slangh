@@ -17,6 +17,31 @@ static uint previousBeamEnd;
 static float3 previousBeamAirlight;
 static bool hasPreviousBeamAirlight = false;
 
+static const uint kMaxCachedFiniteBeams = 64u;
+groupshared uint s_v3FiniteBeamCount;
+groupshared uint s_v3FiniteBeamIndices[kMaxCachedFiniteBeams];
+
+// Cooperatively collects the indices of finite-beam local lights (padLight2 > 0) once per
+// workgroup so v3 compositeBeforeHandoffBeams does not linearly scan all apLocalLightCount
+// entries on every pixel. Must be called under a dispatch-uniform branch before any return.
+void compositeInitV3FiniteBeams(StructuredBuffer<AerialPerspectiveLight> lights, uint lightCount,
+                                uint flatLocalIndex, uint groupSize) {
+  if (flatLocalIndex == 0u) {
+    s_v3FiniteBeamCount = 0u;
+  }
+  GroupMemoryBarrierWithGroupSync();
+  for (uint i = flatLocalIndex; i < lightCount; i += groupSize) {
+    if (lights[i].padLight2 > 0.0f) {
+      uint slot = 0u;
+      InterlockedAdd(s_v3FiniteBeamCount, 1u, slot);
+      if (slot < kMaxCachedFiniteBeams) {
+        s_v3FiniteBeamIndices[slot] = i;
+      }
+    }
+  }
+  GroupMemoryBarrierWithGroupSync();
+}
+
 float3 compositeLocalLightAirlight(StructuredBuffer<AerialPerspectiveLight> lights, StructuredBuffer<uint> clusters,
                                    Texture3D<float4> froxelAux, SamplerState volumeSampler, AtmosphereArgs args,
                                    float2 screenUv, float3 direction, float forwardPerDistance,
@@ -48,6 +73,15 @@ float3 compositeBeforeHandoffBeams(StructuredBuffer<AerialPerspectiveLight> ligh
     return previousBeamAirlight;
   }
 
+  const bool useCachedV3Beams = v3Mode && s_v3FiniteBeamCount <= kMaxCachedFiniteBeams;
+  const uint v3Limit = useCachedV3Beams ? s_v3FiniteBeamCount : args.apLocalLightCount;
+  if (v3Mode && v3Limit == 0u) {
+    previousBeamAirlight = float3(0.0f);
+    previousBeamEnd = endBits;
+    hasPreviousBeamAirlight = true;
+    return float3(0.0f);
+  }
+
   const uint2 tile = min(uint2(screenUv * vec2(args.apFroxelSizeX, args.apFroxelSizeY)) / AERIAL_PERSPECTIVE_LIGHT_TILE_SIZE,
                          uint2(args.apLocalLightTilesX, args.apLocalLightTilesY) - 1u);
   const uint offset = apLightTileOffset(tile, args);
@@ -60,9 +94,9 @@ float3 compositeBeforeHandoffBeams(StructuredBuffer<AerialPerspectiveLight> ligh
   uint v3Index = 0u;
   uint lightIndex = 0u;
   [loop]
-  while (v3Mode ? (v3Index < args.apLocalLightCount) : apHazeNextLight(clusters, lightIterator, lightIndex)) {
+  while (v3Mode ? (v3Index < v3Limit) : apHazeNextLight(clusters, lightIterator, lightIndex)) {
     if (v3Mode) {
-      lightIndex = v3Index++;
+      lightIndex = useCachedV3Beams ? s_v3FiniteBeamIndices[v3Index++] : v3Index++;
     }
     const AerialPerspectiveLight light = lights[lightIndex];
     // The host packer reserves +/-2 for opted-in club beams; V3 renders all finite beams (padLight2 > 0, incl. lighthouse).

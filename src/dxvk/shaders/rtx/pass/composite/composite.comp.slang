@@ -951,6 +951,27 @@ void storeHazeDebugView(uint2 pixelCoordinate, vec3 inScatter, vec3 transmittanc
 // Evaluates aerial perspective once for a pixel ray/distance and applies it to radianceOutput and,
 // when applyLayer is set, to radianceLayer. Sharing one evaluation avoids duplicating both the GPU
 // work and inlined SPIR-V across paired output/layer passes.
+#if COMPOSITE_SKY_PROVIDER
+static uint s_previousGlowEnd = 0u;
+static vec3 s_previousGlow = vec3(0.0f);
+static bool s_hasPreviousGlow = false;
+
+vec3 compositeHazeGlow(vec2 screenUV, vec3 dirWorld, vec3 dirYUp, float forwardPerDistance, float endWorld)
+{
+  const uint endBits = asuint(endWorld);
+  if (s_hasPreviousGlow && endBits == s_previousGlowEnd)
+  {
+    return s_previousGlow;
+  }
+  s_previousGlow = hazeGlow(SkyApLights, SkyApLightClusters, SkyHazeShapingAtlas, SkyHazeShapingSampler,
+                            SkyApNearScatter, SkyApFroxelAux, skyArgs.hazeLocalShadow != 0u, SkyApSampler,
+                            skyArgs, screenUV, dirWorld, dirYUp, forwardPerDistance, endWorld);
+  s_previousGlowEnd = endBits;
+  s_hasPreviousGlow = true;
+  return s_previousGlow;
+}
+#endif
+
 vec3 applyAerialPerspectivePair(
   uint2 pixelCoordinate,
   bool primaryMiss,
@@ -967,6 +988,12 @@ vec3 applyAerialPerspectivePair(
 #if COMPOSITE_SKY_PROVIDER
   if (cb.skyProviderActive == 0 || cb.skyCameraInMedium != 0 ||
       cb.skyHostSkyOverride != 0 || skyArgs.apFroxelSizeX == 0u)
+  {
+    return vec3(1.0f);
+  }
+  if (!isPrimaryLayer && skyArgs.apDebugView == kApDebugViewOff &&
+      all(radianceOutput == vec3(0.0f)) && (!applyLayer || all(radianceLayer == vec3(0.0f))) &&
+      all(radianceThroughput == vec3(0.0f)) && all(cloudOverPixel.rgb == vec3(0.0f)))
   {
     return vec3(1.0f);
   }
@@ -987,10 +1014,8 @@ vec3 applyAerialPerspectivePair(
     const float rangeDistance = skyArgs.apFroxelRange / forwardPerDistance;
     const vec3 dirWorld = normalize(ray.worldDirection);
     const vec3 dirYUp = normalize(worldToAtmosphereYUp(dirWorld, skyArgs.isZUp != 0u, skyArgs.flipUpAxis != 0u));
-    const vec3 glow = hazeGlow(SkyApLights, SkyApLightClusters, SkyHazeShapingAtlas, SkyHazeShapingSampler,
-                               SkyApNearScatter, SkyApFroxelAux, skyArgs.hazeLocalShadow != 0u, SkyApSampler,
-                               skyArgs, screenUV, dirWorld, dirYUp,
-                               forwardPerDistance, primaryMiss ? rangeDistance : min(viewDistance, rangeDistance));
+    const vec3 glow = compositeHazeGlow(screenUV, dirWorld, dirYUp, forwardPerDistance,
+                                        primaryMiss ? rangeDistance : min(viewDistance, rangeDistance));
     vec3 v3NearInScatter;
     const NumosAirComposite c = numosEvaluateHaze(cb.camera, skyArgs, SkyApNearScatter, SkyHazeReference,
                                                   isPrimaryLayer, SkyApFarScatter,
@@ -1701,6 +1726,12 @@ vec4 compositeResult(
     const uint cloudPassCount = trackSkyLayer ? 2u : 1u;
     [loop]
     for (uint cloudPass = 0u; cloudPass < cloudPassCount; ++cloudPass) {
+      // radianceLayer/alphaBlendLayer start at 0, and performedPSR leaves alpha/foreground untouched,
+      // so pass 1 matches pass 0's cloudOverPixel / skyRadianceScale without rerunning cloud fog evaluation.
+      if (cloudPass == 1u && ((!alphaBlendSurfaceValid && !separateForeground) || performedPSR)) {
+        radianceLayer = any(cloudOverPixel.rgb != vec3(0.0f)) ? (cloudOverPixel.rgb / cb.skyRadianceScale) : vec3(0.0f);
+        break;
+      }
       vec3 passRadiance = cloudPass == 0u ? radianceOutput : radianceLayer;
       vec3 passAlphaBlend = cloudPass == 0u ? alphaBlendOutput : alphaBlendLayer;
       vec3 passForeground = cloudPass == 0u ? foregroundRadiance : foregroundLayer;
@@ -1978,6 +2009,17 @@ vec4 compositeResult(
 [numthreads(COMPOSITE_THREAD_GROUP_WIDTH, COMPOSITE_THREAD_GROUP_HEIGHT, 1)]
 void main(uint2 threadIndex : SV_DispatchThreadID, uint2 localIndex : SV_GroupThreadID)
 {
+#if COMPOSITE_SKY_PROVIDER
+  if (cb.skyProviderActive != 0 && cb.skyCameraInMedium == 0 &&
+      cb.skyHostSkyOverride == 0 && skyArgs.apFroxelSizeX != 0u &&
+      skyArgs.apHazeMode != kHazeModeLegacy && skyArgs.padCirrus2 > 0.0f &&
+      skyArgs.apLocalLightCount > 0u)
+  {
+    const uint flatLocal = localIndex.y * COMPOSITE_THREAD_GROUP_WIDTH + localIndex.x;
+    compositeInitV3FiniteBeams(SkyApLights, skyArgs.apLocalLightCount, flatLocal,
+                               COMPOSITE_THREAD_GROUP_WIDTH * COMPOSITE_THREAD_GROUP_HEIGHT);
+  }
+#endif
   if (any(threadIndex >= cb.camera.resolution))
   {
     return;
