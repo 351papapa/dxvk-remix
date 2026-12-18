@@ -27,7 +27,7 @@ from numos_scene_shaders import fnv1a, optimize_scene_shader, replace_once, spec
 SOURCE_HASHES = {
     'lib/aerial_perspective_lights.slangh': '72ec311b000fefccccf5db2e4a9bb8e62afe79a167f8479eb316a96d2e8ae21c',
     'passes/aerial_perspective_light_cull.comp.slang': '8c70fcf9b5b8769908f1887684a6dabcda8671a8d0c06313fa9e10359cae7e1f',
-    'passes/aerial_perspective_froxel_lighting.comp.slang': '0b5466468e39944f93a8b9bb40a2b88d30d43aa6aa213c3c67741a6b7a890d7f',
+    'passes/aerial_perspective_froxel_lighting.comp.slang': '85f2f7eedc13455eada540ac1abf64a77fa5894096728802f675a8d084f2b61c',
 }
 LAYOUT_VERSION = 1
 NOTICE = ('// Modified by Remix Plus (2026): complete grouped bitset light lists, shared dual-format\n'

@@ -1,4 +1,4 @@
-base-sha256 d13a6cc1525ccc4fd4dd6b2363dc268cbb97a8e557f7522057a3b1092e0093e2
+base-sha256 44694540e17acb86a3964afe49e5b66e15ede9ca6cb52b1e73f4397df16c86bb
 --- a/include/numos/renderer.h
 +++ b/include/numos/renderer.h
 @@ -1,0 +2 @@
@@ -7,6 +7,6 @@ base-sha256 d13a6cc1525ccc4fd4dd6b2363dc268cbb97a8e557f7522057a3b1092e0093e2
 +  // Optional finite reach and minimum local in-scattering in inverse km.
 +  float   beamReach = 0.0f;
 +  float   beamScatteringFloor = 0.0f;
-@@ -347,0 +352,2 @@
+@@ -367,0 +372,2 @@
 +  // Set before beginFrame. A continuous blend can reuse nearby cloud bakes.
 +  void setWeatherBlending(bool blending);

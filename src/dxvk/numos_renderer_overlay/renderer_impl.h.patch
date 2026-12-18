@@ -1,23 +1,23 @@
-base-sha256 cc711fb0229180ee76dcc55527f844acfe270dec9b6d6e42c9d5f3428413e8c7
+base-sha256 4a6562122ab8a0e9ffc7e3ecfbc11d68a1126a7e2a814a82b51682b460e937c6
 --- a/src/renderer_impl.h
 +++ b/src/renderer_impl.h
 @@ -1,0 +2 @@
 +// Modified by Remix Plus for weather-transition cloud scheduling.
-@@ -253 +254 @@
+@@ -276 +277 @@
 -  void resolveCloudInterleave(bool cloudInputsChanged);
 +  void resolveCloudInterleave(bool cloudInputsChanged, bool cloudTopologyChanged);
-@@ -374,0 +376,2 @@
+@@ -407,0 +409,2 @@
 +  bool     m_apHasBeforeHandoffBeams = false;
 +  bool     m_apHasFiniteBeams = false;
-@@ -433,0 +436,2 @@
+@@ -466,0 +470,2 @@
 +    uint32_t nextSlabCascade = 0;
 +    uint32_t slabRefreshRemaining = 0;
-@@ -491,0 +496,4 @@
+@@ -524,0 +530,4 @@
 +  bool     m_weatherBlending = false;
 +  bool     m_cloudDomeWasBlending = false;
 +  uint32_t m_cloudDomeTopology = 0;
 +  uint32_t m_cloudDomeNvdf = 0;
-@@ -497,0 +506,3 @@
+@@ -530,0 +540,3 @@
 +  uint32_t m_cloudWeatherBlendFrames = 0u;
 +  uint32_t m_cloudWeatherFlashFrames = 0u;
 +  uint32_t m_cloudWeatherSettleFrames = 0u;
