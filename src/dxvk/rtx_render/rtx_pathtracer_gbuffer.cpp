@@ -27,6 +27,7 @@
 #include "rtx_shader_manager.h"
 #include "rtx_wetness_shaders.h"
 #include "rtx_global_volumetrics.h"
+#include "rtx_dlfg.h"
 #include <rtx_shaders/gbuffer_rayquery_psr_inline_stochastic_alpha_nrc_wboit_lean_particle_sky.h>
 #include <rtx_shaders/gbuffer_rayquery_psr_inline_stochastic_alpha_nrc_wboit_lean_wetness.h>
 #include <rtx_shaders/gbuffer_rayquery_psr_inline_stochastic_alpha_nrc_wboit_lean_wetness_particle_sky.h>
@@ -1101,6 +1102,8 @@ namespace dxvk {
         RW_TEXTURE2D(GBUFFER_BINDING_PRIMARY_LAYERS_OUTPUT)
         RW_TEXTURE2D(GBUFFER_BINDING_SECONDARY_LAYERS_OUTPUT)
         RW_TEXTURE2D(GBUFFER_BINDING_SECONDARY_LAYER_SURFACE_OUTPUT)
+        RW_TEXTURE2D(GBUFFER_BINDING_DLFG_SCREEN_SPACE_MOTION_OUTPUT)
+        RW_TEXTURE2D(GBUFFER_BINDING_DLFG_DEPTH_OUTPUT)
 
       END_PARAMETER()
     };
@@ -1924,6 +1927,9 @@ namespace dxvk {
     ctx->bindResourceView(GBUFFER_BINDING_PRIMARY_LAYERS_OUTPUT, rtOutput.m_primaryLayers.isValid() ? rtOutput.m_primaryLayers.view : nullptr, nullptr);
     ctx->bindResourceView(GBUFFER_BINDING_SECONDARY_LAYERS_OUTPUT, rtOutput.m_secondaryLayers.isValid() ? rtOutput.m_secondaryLayers.view : nullptr, nullptr);
     ctx->bindResourceView(GBUFFER_BINDING_SECONDARY_LAYER_SURFACE_OUTPUT, rtOutput.m_secondaryLayerSurface.isValid() ? rtOutput.m_secondaryLayerSurface.view : nullptr, nullptr);
+    const bool dlfgMotionValid = rtOutput.m_dlfgScreenSpaceMotionVector.isValid() && rtOutput.m_dlfgDepth.isValid();
+    ctx->bindResourceView(GBUFFER_BINDING_DLFG_SCREEN_SPACE_MOTION_OUTPUT, dlfgMotionValid ? rtOutput.m_dlfgScreenSpaceMotionVector.view : nullptr, nullptr);
+    ctx->bindResourceView(GBUFFER_BINDING_DLFG_DEPTH_OUTPUT, dlfgMotionValid ? rtOutput.m_dlfgDepth.view : nullptr, nullptr);
 
     ctx->bindResourceView(GBUFFER_BINDING_SECONDARY_ATTENUATION_OUTPUT, rtOutput.m_secondaryAttenuation.view, nullptr);
     ctx->bindResourceView(GBUFFER_BINDING_SECONDARY_WORLD_SHADING_NORMAL_OUTPUT, rtOutput.m_secondaryWorldShadingNormal.view, nullptr);
@@ -2096,12 +2102,21 @@ namespace dxvk {
     pushArgs.isTransmissionPSR = 0;
     pushArgs.usePSRPrepare = usePSRPrepare;
     pushArgs.deferUnorderedParticles = deferParticles ? 1u : 0u;
+    pushArgs.enableDlfgMotionOutput = dlfgMotionValid ? 1u : 0u;
     if (compactPsrActive) {
       pushArgs.compactPsrFlags = GBUFFER_COMPACT_PSR_FLAG_APPEND;
       pushArgs.compactPsrCapacity = m_compactPsrCapacity;
     }
     ctx->setPushConstantBank(DxvkPushConstantBank::RTX);
     ctx->pushConstants(0, sizeof(pushArgs), &pushArgs);
+
+    const bool keepFirstHitForDlfg = dlfgMotionValid && DxvkDLFG::useFirstHitMotionAndDepth();
+    auto beginPsrPushConstants = [&]() {
+      if (keepFirstHitForDlfg && pushArgs.enableDlfgMotionOutput != 0u) {
+        pushArgs.enableDlfgMotionOutput = 0u;
+        ctx->pushConstants(0, sizeof(pushArgs), &pushArgs);
+      }
+    };
 
     // rtx.profile.splitGBufferStages -- per-sub-pass [PerfGpu] stamps.
     const bool splitStages = RtxPerfLog::splitGBufferStages();
@@ -2199,6 +2214,7 @@ namespace dxvk {
       stamp("GBufferPrimaryRays");
       dispatchDeferredDecals();
       dispatchPSRPrepare();
+      beginPsrPushConstants();
 
       {
         // Warning: do not change the order of Reflection and Transmission PSR, that will break
@@ -2248,6 +2264,7 @@ namespace dxvk {
       stamp("GBufferPrimaryRays");
       dispatchDeferredDecals();
       dispatchPSRPrepare();
+      beginPsrPushConstants();
 
       {
         // Warning: do not change the order of Reflection and Transmission PSR, that will break
@@ -2279,6 +2296,7 @@ namespace dxvk {
       stamp("GBufferPrimaryRays");
       dispatchDeferredDecals();
       dispatchPSRPrepare();
+      beginPsrPushConstants();
 
       {
         // Warning: do not change the order of Reflection and Transmission PSR, that will break
@@ -2302,6 +2320,11 @@ namespace dxvk {
       case RaytraceMode::Count:
         assert(false && "Invalid RaytraceMode in DxvkPathtracerGbuffer::dispatch");
       break;
+    }
+
+    if (dlfgMotionValid) {
+      ctx->bindResourceView(GBUFFER_BINDING_DLFG_SCREEN_SPACE_MOTION_OUTPUT, nullptr, nullptr);
+      ctx->bindResourceView(GBUFFER_BINDING_DLFG_DEPTH_OUTPUT, nullptr, nullptr);
     }
 
     // A Full entry chosen by the table names its expected case, or none for a coverage gap.

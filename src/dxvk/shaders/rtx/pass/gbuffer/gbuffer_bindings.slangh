@@ -237,6 +237,14 @@ RWStructuredBuffer<RTXDI_PackedReservoir> TransmissionPSRData;
 layout(r32ui, binding = GBUFFER_BINDING_PRIMARY_OBJECT_PICKING_OUTPUT)
 RWTexture2D<uint> PrimaryObjectPicking;
 
+// Dedicated frame-generation motion vector and depth guides (REMIX-6507).
+// Written only while push.enableDlfgMotionOutput != 0; PSR passes skip them when rtx.dlfg.useFirstHitMotionAndDepth is on.
+layout(rg16f, binding = GBUFFER_BINDING_DLFG_SCREEN_SPACE_MOTION_OUTPUT)
+RWTexture2D<float2> DlfgScreenSpaceMotionVector;
+
+layout(r32f, binding = GBUFFER_BINDING_DLFG_DEPTH_OUTPUT)
+RWTexture2D<float> DlfgDepth;
+
 // OPAQUE_MATERIAL_BSDF_LAYERS is 1 unless a //!twin line sets it (shared_constants.h, which may come later), so the
 // twinned bases declare no layer image.
 #if !defined(OPAQUE_MATERIAL_BSDF_LAYERS) || OPAQUE_MATERIAL_BSDF_LAYERS

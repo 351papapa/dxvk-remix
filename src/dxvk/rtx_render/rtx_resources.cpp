@@ -474,12 +474,25 @@ namespace dxvk {
   void Resources::selectFrameGenerationGuides(Rc<DxvkContext>& ctx) {
     auto& output = m_raytracingOutput;
     output.m_dlfgGuideRead = nullptr;
+    output.m_dlfgDepth.reset();
+    output.m_dlfgScreenSpaceMotionVector.reset();
 
-    const auto allocate = [&](const char* name, VkFormat format, bool dlfg) {
+    // Pixels that are never written read as a ray miss, so that frame generation does not interpolate garbage.
+    const VkClearColorValue missDepth = { ctx->getCommonObjects()->getSceneManager().getGlobals().clearColorDepth, 0.0f, 0.0f, 0.0f };
+    const auto allocate = [&](const char* name, VkFormat format, bool dlfg, const VkClearColorValue& clearValue = {}) {
       return createImageResource(ctx, name, m_downscaledExtent, format, 1, VK_IMAGE_TYPE_2D,
-        VK_IMAGE_VIEW_TYPE_2D, 0, VK_IMAGE_USAGE_STORAGE_BIT, {}, 1, dlfg);
+        VK_IMAGE_VIEW_TYPE_2D, 0, VK_IMAGE_USAGE_STORAGE_BIT, clearValue, 1, dlfg);
     };
     if (ctx->isDLFGEnabled()) {
+      if (m_fsrGuideQueueAllocated) {
+        m_fsrGuideQueueAllocated = false;
+        for (uint32_t i = 0; i < kDLFGMaxGPUFramesInFlight; ++i) {
+          output.m_primaryDepthQueue[i].reset();
+          output.m_primaryScreenSpaceMotionVectorQueue[i].reset();
+        }
+        output.m_primaryDepthQueue.rewind();
+        output.m_primaryScreenSpaceMotionVectorQueue.rewind();
+      }
       if (!m_dlfgGuides.empty() && m_dlfgGuides.front().depth.image->info().extent != m_downscaledExtent) {
         m_dlfgGuides.clear();
       }
@@ -499,8 +512,8 @@ namespace dxvk {
       }
       if (slot == m_dlfgGuides.end()) {
         m_dlfgGuides.push_back({
-          allocate("DLSS-G primary depth", VK_FORMAT_R32_SFLOAT, true),
-          allocate("DLSS-G primary screen space motion vector", VK_FORMAT_R16G16_SFLOAT, true),
+          allocate("DLSS-G depth", VK_FORMAT_R32_SFLOAT, true, missDepth),
+          allocate("DLSS-G screen space motion vector", VK_FORMAT_R16G16_SFLOAT, true),
           nullptr
         });
         slot = m_dlfgGuides.end() - 1;
@@ -513,23 +526,23 @@ namespace dxvk {
       }
       slot->read = new DlfgGuideRead;
       output.m_dlfgGuideRead = slot->read;
-      output.m_primaryDepth = slot->depth;
-      output.m_primaryScreenSpaceMotionVector = slot->motionVectors;
+      output.m_dlfgDepth = slot->depth;
+      output.m_dlfgScreenSpaceMotionVector = slot->motionVectors;
       return;
     }
 
     m_dlfgGuides.clear();
     const bool fsr = ctx->isFSRFGEnabled();
     const Resource& firstDepth = output.m_primaryDepthQueue[0];
-    if (fsr != m_fsrGuideQueueAllocated || !firstDepth.isValid() ||
-        firstDepth.image->info().extent != m_downscaledExtent) {
+    if (fsr != m_fsrGuideQueueAllocated || (fsr && (!firstDepth.isValid() ||
+        firstDepth.image->info().extent != m_downscaledExtent))) {
       m_fsrGuideQueueAllocated = fsr;
       for (uint32_t i = 0; i < kDLFGMaxGPUFramesInFlight; ++i) {
         auto& depth = output.m_primaryDepthQueue[i];
         auto& motion = output.m_primaryScreenSpaceMotionVectorQueue[i];
-        if (i == 0 || fsr) {
-          depth = allocate("primary depth", VK_FORMAT_R32_SFLOAT, false);
-          motion = allocate("primary screen space motion vector", VK_FORMAT_R16G16_SFLOAT, false);
+        if (fsr) {
+          depth = allocate("FSR-FG depth", VK_FORMAT_R32_SFLOAT, false, missDepth);
+          motion = allocate("FSR-FG screen space motion vector", VK_FORMAT_R16G16_SFLOAT, false);
         } else {
           depth.reset();
           motion.reset();
@@ -542,9 +555,9 @@ namespace dxvk {
     if (fsr) {
       output.m_primaryDepthQueue.next();
       output.m_primaryScreenSpaceMotionVectorQueue.next();
+      output.m_dlfgDepth = output.m_primaryDepthQueue.get();
+      output.m_dlfgScreenSpaceMotionVector = output.m_primaryScreenSpaceMotionVectorQueue.get();
     }
-    output.m_primaryDepth = output.m_primaryDepthQueue.get();
-    output.m_primaryScreenSpaceMotionVector = output.m_primaryScreenSpaceMotionVectorQueue.get();
   }
 
   // Tracks the denoiser at frame granularity rather than through a resolution reset, so toggling the denoiser
@@ -1246,6 +1259,8 @@ namespace dxvk {
     m_raytracingOutput.m_primaryWorldShadingNormal = createImageResource(ctx, "primary world shading normal", m_downscaledExtent, VK_FORMAT_R32_UINT);
     m_raytracingOutput.m_primaryPerceptualRoughness = createImageResource(ctx, "primary perceptual roughness", m_downscaledExtent, VK_FORMAT_R8_UNORM);
     m_raytracingOutput.m_primaryLinearViewZ = createImageResource(ctx, "primary linear view Z", m_downscaledExtent, VK_FORMAT_R32_SFLOAT);
+    m_raytracingOutput.m_primaryDepth = createImageResource(ctx, "primary depth", m_downscaledExtent, VK_FORMAT_R32_SFLOAT);
+    m_raytracingOutput.m_primaryScreenSpaceMotionVector = createImageResource(ctx, "primary screen space motion vector", m_downscaledExtent, VK_FORMAT_R16G16_SFLOAT);
     // The albedos and specular albedos are fp16 because DLSS-RR uses them as its albedo guides and reproduces the
     // steps of a quantized guide as bands. 10-bit UNORM gives a dark albedo (sRGB 20/255) only about 7 levels.
     m_raytracingOutput.m_primaryAlbedo = createImageResource(ctx, "primary albedo", m_downscaledExtent, VK_FORMAT_R16G16B16A16_SFLOAT);

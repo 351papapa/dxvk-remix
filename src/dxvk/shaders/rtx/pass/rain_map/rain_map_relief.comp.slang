@@ -74,7 +74,7 @@ float2 rainMapComputeRawRelief(int2 texel, float units, float texelSize, int r1,
 static const int kGroupSize = 8;
 static const int kMaxRadius = 12;
 static const int kMaxTileWidth = kGroupSize + 2 * kMaxRadius;
-static const int kMaxReliefBlurRadius = 3;
+static const int kMaxReliefBlurRadius = 2;
 static const int kMaxReliefTileWidth = kGroupSize + 2 * kMaxReliefBlurRadius;
 groupshared float s_cover[kMaxTileWidth * kMaxTileWidth];
 groupshared float2 s_relief[kMaxReliefTileWidth * kMaxReliefTileWidth];
@@ -118,13 +118,14 @@ void main(uint2 threadId : SV_DispatchThreadID, uint2 localId : SV_GroupThreadID
     GroupMemoryBarrierWithGroupSync();
   }
 
-  // Smooth depression and slope across ~0.75 m (up to 7x7) so axis-aligned rain-map texel
-  // staircases along tilted curbs do not turn into jagged/scalloped puddle edges.
+  // Smooth depression and slope across ~1.25 m (up to 5x5) so axis-aligned rain-map texel
+  // staircases along tilted curbs do not turn into jagged/scalloped puddle edges, while
+  // keeping shared-memory halo recomputation low (12x12 vs 14x14).
   const int r1 = max(1, int(round(1.5f * units / args.rainMapTexel)));
   const int r2 = max(r1 + 1, int(round(3.0f * units / args.rainMapTexel)));
   const int d1 = max(1, int(round(float(r1) * 0.7071f)));
   const int d2 = max(d1 + 1, int(round(float(r2) * 0.7071f)));
-  const int blurR = clamp(int(round(0.75f * units / args.rainMapTexel)), 1, kMaxReliefBlurRadius);
+  const int blurR = clamp(int(round(0.55f * units / args.rainMapTexel)), 1, kMaxReliefBlurRadius);
   const int reliefWidth = kGroupSize + 2 * blurR;
   const int2 reliefCenter = int2(localId) + blurR;
 
@@ -145,15 +146,23 @@ void main(uint2 threadId : SV_DispatchThreadID, uint2 localId : SV_GroupThreadID
     return;
   }
 
-  const float sigma = max(0.9f, float(blurR) * (1.6f / 3.0f));
+  const float sigma = max(0.85f, float(blurR) * 0.625f);
   const float invTwoSigmaSq = 0.5f / (sigma * sigma);
+  float w1d[kMaxReliefBlurRadius + 1];
+  w1d[0] = 1.0f;
+  [unroll]
+  for (int k = 1; k <= kMaxReliefBlurRadius; ++k) {
+    w1d[k] = exp(-float(k * k) * invTwoSigmaSq);
+  }
   float2 reliefSum = float2(0.0f, 0.0f);
   float reliefWeight = 0.0f;
   for (int dy = -blurR; dy <= blurR; ++dy) {
+    const float wy = w1d[abs(dy)];
+    const int rowOffset = (reliefCenter.y + dy) * reliefWidth + reliefCenter.x;
     for (int dx = -blurR; dx <= blurR; ++dx) {
-      const float2 rel = s_relief[(reliefCenter.y + dy) * reliefWidth + (reliefCenter.x + dx)];
+      const float2 rel = s_relief[rowOffset + dx];
       if (rel.y >= 0.0f) {
-        const float w = exp(-float(dx * dx + dy * dy) * invTwoSigmaSq);
+        const float w = wy * w1d[abs(dx)];
         reliefSum += rel * w;
         reliefWeight += w;
       }

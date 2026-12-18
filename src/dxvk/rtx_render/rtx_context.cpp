@@ -989,8 +989,8 @@ namespace dxvk {
             takeScreenshot("linearZ", rtOutput.m_primaryLinearViewZ.image);
 
             if (isDLFGEnabled() && m_common->metaDebugView().debugViewIdx() == DEBUG_VIEW_DISABLED) {
-              const auto& motion = rtOutput.m_primaryScreenSpaceMotionVector.image;
-              const auto& depth = rtOutput.m_primaryDepth.image;
+              const auto& motion = rtOutput.m_dlfgScreenSpaceMotionVector.image;
+              const auto& depth = rtOutput.m_dlfgDepth.image;
               const auto color = rtOutput.m_finalOutput.resource(Resources::AccessType::Read).image;
               const auto canDump = [](const Rc<DxvkImage>& image, VkFormat format) {
                 return image != nullptr && image->info().format == format
@@ -3471,13 +3471,20 @@ namespace dxvk {
 
     Resources::RaytracingOutput& rtOutput = getResourceManager().getRaytracingOutput();
 
+    const Resources::Resource& motionVector = rtOutput.m_dlfgScreenSpaceMotionVector;
+    const Resources::Resource& depth = rtOutput.m_dlfgDepth;
+    // Frame generation can turn on after the guides are selected at frame begin.
+    if (!motionVector.isValid() || !depth.isValid()) {
+      return;
+    }
+
     DxvkFrameInterpolationInfo dlfgInfo = {
       m_device->getCurrentFrameId(),
       m_device->getCommon()->getSceneManager().getCamera(),
-      rtOutput.m_primaryScreenSpaceMotionVector.view,
-      rtOutput.m_primaryScreenSpaceMotionVector.image->info().layout,
-      rtOutput.m_primaryDepth.view,
-      rtOutput.m_primaryDepth.image->info().layout,
+      motionVector.view,
+      motionVector.image->info().layout,
+      depth.view,
+      depth.image->info().layout,
       // Camera cuts and resets reach DLSS-G as they reach the upscalers and FSR frame generation.
       m_resetHistory,
       dlfg ? m_common->metaDLFG().getInterpolatedFrameCount() : 1,

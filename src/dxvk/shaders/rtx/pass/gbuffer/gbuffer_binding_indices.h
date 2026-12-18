@@ -128,6 +128,9 @@
 // The secondary surface of a split coat PSR pixel (R32G32_UINT: its material data 0 and surface index), allocated while
 // rtx.opaqueMaterial.energyConservingBsdf.enableSplitCoatPsr is on (documentation/EnergyConservingBsdf.md, "Split coat PSR").
 #define GBUFFER_BINDING_SECONDARY_LAYER_SURFACE_OUTPUT                          157
+// Motion vector and depth dedicated to frame generation (REMIX-6507). Bound only while frame generation is active.
+#define GBUFFER_BINDING_DLFG_SCREEN_SPACE_MOTION_OUTPUT                         158
+#define GBUFFER_BINDING_DLFG_DEPTH_OUTPUT                                       159
 
 
 #define GBUFFER_MIN_BINDING                         GBUFFER_BINDING_LINEAR_WRAP_SAMPLER
@@ -157,4 +160,7 @@ struct GbufferPushConstants
   // When nonzero, the primary loop skips its unordered particle walk,
   // and the deferred decal kernel (gbuffer_decal_prepare_particles_* variants) resolves the particles once per pixel instead.
   uint deferUnorderedParticles;
+  // Nonzero while the current GBuffer pass writes frame-generation motion/depth guides.
+  // Cleared before PSR passes when rtx.dlfg.useFirstHitMotionAndDepth is enabled.
+  uint enableDlfgMotionOutput;
 };

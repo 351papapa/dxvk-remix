@@ -189,6 +189,14 @@ namespace dxvk {
         g_dlfgPresetCombo.getKey(&DxvkDLFG::litePresetObject());
       }
 
+      if (RtxOptions::frameGenerationType() != FrameGenerationType::None) {
+        RemixGui::Checkbox("Use First Hit Motion and Depth", &DxvkDLFG::useFirstHitMotionAndDepthObject());
+        RemixGui::SetTooltipToLastWidgetOnHover(
+          "Gives frame generation the first-hit motion vector and depth on reflective/glass PSR surfaces "
+          "(such as glossy vehicle paint and windows) to prevent high-speed ghosting. "
+          "Ray reconstruction and denoisers continue to use PSR motion and depth.");
+      }
+
       if (RtxOptions::frameGenerationType() == FrameGenerationType::FSR) {
         RemixGui::Checkbox("Interpolate HUD", &DxvkFSRFrameGen::interpolateHudObject());
         RemixGui::SetTooltipToLastWidgetOnHover(

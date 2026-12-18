@@ -156,6 +156,19 @@ vec2 calcMotionVectorForRayMiss(const uvec2 pixelCoordinate)
   return cameraCalcMotionVectorPixel(cb.camera, ndc, prevNDC.xy);
 }
 
+// Stores the motion vector and depth that frame generation reads (REMIX-6507).
+// The host clears push.enableDlfgMotionOutput before PSR passes when rtx.dlfg.useFirstHitMotionAndDepth is on.
+void geometryResolverOutputDlfgMotion(uvec2 pixelCoordinate, vec2 screenSpaceMotion, float depth)
+{
+  if (push.enableDlfgMotionOutput == 0u)
+  {
+    return;
+  }
+
+  DlfgScreenSpaceMotionVector[pixelCoordinate] = screenSpaceMotion;
+  DlfgDepth[pixelCoordinate] = depth;
+}
+
 void geometryResolverStoreDlssNrControlMask(
   uvec2 pixelCoordinate,
   vec4 dlssControlMask)
@@ -201,11 +214,13 @@ void geometryResolverOutputMiss<
 
   if (PRIMARY_SURFACE)
   {
+    const vec2 missMotion = calcMotionVectorForRayMiss(pixelCoordinate);
     PrimaryHitDistance[pixelCoordinate] = missHitDistance;
-    PrimaryScreenSpaceMotionVector[pixelCoordinate] = calcMotionVectorForRayMiss(pixelCoordinate);
+    PrimaryScreenSpaceMotionVector[pixelCoordinate] = missMotion;
     PrimarySurfaceFlags[pixelCoordinate] = 0;
     PrimaryDisocclusionThresholdMix[pixelCoordinate] = 0;
     PrimaryDepth[pixelCoordinate] = cb.clearColorDepth;
+    geometryResolverOutputDlfgMotion(pixelCoordinate, missMotion, cb.clearColorDepth);
 
     if (cb.enableDlssNrControlMask)
     {
@@ -413,6 +428,7 @@ void geometryResolverOutputSurface<
 
     // Write out screen-space motion.
     PrimaryScreenSpaceMotionVector[pixelCoordinate] = motionVectorPixel;
+    geometryResolverOutputDlfgMotion(pixelCoordinate, motionVectorPixel, primaryDepth);
 
     const float luminance = calcBt709Luminance(radiance);
     const bool isRadianceOutput = luminance > 0.0f;
@@ -2698,6 +2714,29 @@ void geometryResolverVertex(
       geometryResolverState.useAlternateDisocclusionThreshold,
       geometryResolverState.isViewModelSurface, geometryResolverState.alphaBlendSurfaceStored);
     geometryResolverState.alphaBlendSurfaceStored = true;
+  }
+
+  // PSR pixels that skip the PSR prepare pass store their first-hit motion and depth for frame generation here.
+  // The surface outputs above store them for every other pixel.
+  if (push.enableDlfgMotionOutput != 0u && geometryResolverState.performedAnyPSR() && !writeFirstHitForPSRPrepare)
+  {
+    const Ray originalCameraRay = rayCreatePrimaryFromPixel(cb.camera, geometryResolverState.pixelCoordinate, false);
+    const vec3 virtualHitPosition = rayEvaluate(originalCameraRay, geometryResolverDepthHitDistance(geometryResolverState.accumulatedHitDistance, surfaceInteraction));
+    const float4 projectionSpacePosition = mul(cb.camera.worldToProjectionJittered, float4(virtualHitPosition, 1.f));
+    const float firstHitDepth = projectionSpacePosition.z / projectionSpacePosition.w;
+    const vec2 ndc = cameraPixelCoordinateToNDC(cb.camera, geometryResolverState.pixelCoordinate);
+    vec2 firstHitMotion;
+    if (cb.forceStaticSceneMotionVectors)
+    {
+      firstHitMotion = cameraCalcStaticSceneMotionVectorPixel(cb.camera, ndc, firstHitDepth);
+    }
+    else
+    {
+      const vec3 virtualMotion = quaternionTransformVector(geometryResolverState.accumulatedRotation, surfaceInteraction.motion, true);
+      const vec2 prevNDC = cameraWorldPosToPrevNDC(cb.camera, virtualHitPosition + virtualMotion);
+      firstHitMotion = cameraCalcMotionVectorPixel(cb.camera, ndc, prevNDC);
+    }
+    geometryResolverOutputDlfgMotion(geometryResolverState.pixelCoordinate, firstHitMotion, firstHitDepth);
   }
 
   if (GBUFFER_FEATURE_INLINE_PSR_SAMPLING && !push.usePSRPrepare && geometryResolverState.performedAnyPSR())

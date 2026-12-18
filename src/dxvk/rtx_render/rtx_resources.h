@@ -278,6 +278,9 @@ namespace dxvk
       Resource m_primaryLinearViewZ;
       ResourceQueue m_primaryDepthQueue;
       Resource m_primaryDepth;
+      // Frame generation reads these one frame late, so they are queued/pooled separately from m_primary*.
+      // PSR passes overwrite them only when rtx.dlfg.useFirstHitMotionAndDepth is off.
+      Resource m_dlfgDepth;
       Rc<DlfgGuideRead> m_dlfgGuideRead;
       Resource m_primaryAlbedo;
       AliasedResource m_primaryBaseReflectivity;
@@ -285,6 +288,7 @@ namespace dxvk
       AliasedResource m_primaryVirtualMotionVector;
       ResourceQueue m_primaryScreenSpaceMotionVectorQueue;
       Resource m_primaryScreenSpaceMotionVector;
+      Resource m_dlfgScreenSpaceMotionVector;
       Resource m_primaryVirtualWorldShadingNormalPerceptualRoughness;
       AliasedResource m_primaryVirtualWorldShadingNormalPerceptualRoughnessDenoising;
       Resource m_primaryHitDistance;

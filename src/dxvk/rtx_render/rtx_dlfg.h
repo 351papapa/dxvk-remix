@@ -346,6 +346,10 @@ namespace dxvk {
                     args.flags = RtxOptionFlags::UserSetting,
                     args.onChangeCallback = &onPresetChanged);
     RTX_OPTION("rtx.dlfg", bool, enablePresentMetering, true, "Use hardware present metering for DLSS 4.0 frame generation instead of CPU pacing.");
+    RTX_OPTION("rtx.dlfg", bool, useFirstHitMotionAndDepth, true,
+               "Gives frame generation the motion vector and depth of the first hit for pixels resolved by primary surface replacement (PSR).\n"
+               "Frame generation takes one vector and depth per pixel, and the PSR resolve leaves those of the last hit it reaches (such as reflections or what is behind glass).\n"
+               "With this option enabled, glossy vehicle paint and glass keep the surface's own motion and depth instead, eliminating high-speed PSR ghosting. The denoiser and ray reconstruction keep PSR values.");
 
   private:
     std::unique_ptr<NGXDLFGContext> m_dlfgContext = nullptr;
