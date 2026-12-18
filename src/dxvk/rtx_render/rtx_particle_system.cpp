@@ -105,6 +105,7 @@ namespace dxvk {
     };
 
     PREWARM_SHADER_PIPELINE(ParticleSystemSpawn);
+    PREWARM_SHADER_PIPELINE(ParticleSystemSpawnContact);
 
     class ParticleSystemEvolve : public ManagedShader {
       WETNESS_SHADER_SOURCE(ParticleSystemEvolve, VK_SHADER_STAGE_COMPUTE_BIT, particle_system_evolve)
@@ -640,6 +641,13 @@ namespace dxvk {
       // Not time for a new burst yet
       if (elapsedMs < burstMs) {
         return 0;
+      }
+
+      // If the system only stayed alive due to the idle retention grace window,
+      // treat the new spawn as a fresh single burst instead of catching up 4x.
+      const uint64_t activeLifetimeMs = (uint64_t)((burstSeconds + desc.maxTimeToLive) * 1000.0f);
+      if (elapsedMs > activeLifetimeMs) {
+        elapsedMs = burstMs;
       }
 
       float elapsedSecs = elapsedMs * 0.001f;
@@ -1367,7 +1375,15 @@ namespace dxvk {
       ParticleSystem& particleSystem = *keyPairIt->second.get();
 
       auto now = GlobalTime::get().absoluteTimeMs();
-      const uint64_t maxTimeBetweenSpawnEventsMs = (uint64_t)((particleSystem.context.desc.spawnBurstDuration + particleSystem.context.desc.maxTimeToLive) * 1000);
+      const bool isNumParticlesConstant = particleSystem.context.desc.spawnRatePerSecond >= particleSystem.context.desc.maxNumParticles;
+      uint64_t maxTimeBetweenSpawnEventsMs = (uint64_t)((particleSystem.context.desc.spawnBurstDuration + particleSystem.context.desc.maxTimeToLive) * 1000);
+      if (!isNumParticlesConstant && m_particleSystems.size() <= 64) {
+        // Keep short-TTL GPU particle buffers warm across brief tap-fire/burst gaps so
+        // allocStaticBuffers() does not destroy and recreate 6 buffers + curve LUT every burst.
+        // Idle systems with particleCount == 0 skip both simulation dispatch and draw submission.
+        constexpr uint64_t kIdleRetentionMs = 20000;
+        maxTimeBetweenSpawnEventsMs = std::max(maxTimeBetweenSpawnEventsMs, kIdleRetentionMs);
+      }
       if ((particleSystem.lastSpawnTimeMs + maxTimeBetweenSpawnEventsMs) < now) {
         keyPairIt = m_particleSystems.erase(keyPairIt);
         continue;

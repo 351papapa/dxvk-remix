@@ -533,7 +533,8 @@ namespace dxvk {
     compositeArgs.fogApplyToSky = fogApplyToSky() && !skyAuthored;
     // A submerged camera (any start-in medium): no aerial perspective, see composite_args.h.
     compositeArgs.skyCameraInMedium =
-      rtOutput.m_raytraceArgs.startInMediumMaterialIndex != SURFACE_INDEX_INVALID ? 1u : 0u;
+      (rtOutput.m_raytraceArgs.startInMediumMaterialIndex != SURFACE_INDEX_INVALID ||
+       rtOutput.m_raytraceArgs.cameraWaterVolumeActive != 0u) ? 1u : 0u;
     // The upscaler's bias mask: NUMOS's layer share, and the unordered-emissive bits only where the
     // active upscaler's anti-ghost option asks for them (DLSS and ray reconstruction only).
     compositeArgs.skyWriteBiasMask = ctx->getCommonObjects()->metaNumos().writesUpscalerBiasMask() ? 1u : 0u;

@@ -864,7 +864,17 @@ namespace dxvk {
     volumeArgs.atmosphereHeight = atmosphereHeight;
     volumeArgs.planetCenter = planetCenter;
     volumeArgs.atmosphereRadiusSquared = atmosphereRadius * atmosphereRadius;
-    volumeArgs.maxAttenuationDistanceForNoAtmosphere = transmittanceMeasurementDistance * 5;
+    float maxAttenuationDistance = transmittanceMeasurementDistance * 5.0f;
+    if (water.active) {
+      // Water transmittanceMeasurementDistance is typically ~1.25 m (5x = 6.25 m), which stops
+      // Beer-Lambert absorption far too early and leaks bright daylight sky through distant
+      // underwater horizon misses. Let underwater rays attenuate up to the configured distance.
+      const float configuredMax = WaterSystem::underwaterMaxAttenuationDistanceMeters() * RtxOptions::getMeterToWorldUnitScale();
+      if (std::isfinite(configuredMax) && configuredMax > maxAttenuationDistance) {
+        maxAttenuationDistance = configuredMax;
+      }
+    }
+    volumeArgs.maxAttenuationDistanceForNoAtmosphere = maxAttenuationDistance;
 
     volumeArgs.cameras[froxelVolumeMain] = mainCamera.getVolumeShaderConstants(volumeArgs.froxelMaxDistance);
     if (enablePortalVolumes) {

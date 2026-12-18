@@ -67,7 +67,10 @@ namespace dxvk {
       m_localStarMask = {};
       const auto asset = AssetDataManager::get().findAsset(WaterSystem::resolveAssetPath(m_localStarPath));
       if (asset != nullptr) {
-        m_localStarMask = TextureRef(ctx->getCommonObjects()->getTextureManager().preloadTextureAsset(asset, ColorSpace::AUTO, true));
+        // Legacy DX9-header 8-bit DDS masks lack a DX10 SRGB tag; decode 8-bit UNORM/BC
+        // masks as sRGB before adding into linear display-referred m_finalOutput (prior to
+        // SRGBDither) to prevent gamma-stretched concentric banding. Float formats are unchanged.
+        m_localStarMask = TextureRef(ctx->getCommonObjects()->getTextureManager().preloadTextureAsset(asset, ColorSpace::FORCE_BC_SRGB, true));
       }
       if (m_localStarMask.isImageEmpty()) {
         Logger::warn("[Starbursts] Cannot load mask: " + m_localStarPath);

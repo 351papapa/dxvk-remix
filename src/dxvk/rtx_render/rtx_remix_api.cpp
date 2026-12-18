@@ -3249,8 +3249,29 @@ namespace {
     const std::string_view keyView(key);
     // These frame snapshots have no ownership reply. The config command delivers them in
     // bridge order without draining the bridge for an acknowledgment on the game thread.
-    if (keyView == "__vegetation.pushers_v1" || keyView == "__lensRain.motion_v1") {
+    if (keyView == "__vegetation.pushers_v1" || keyView == "__lensRain.motion_v1" ||
+        keyView == "__postfx.tint_v1" ||
+        keyView == "__window.hour" || keyView == "__window.day" || keyView == "__window.badweather" ||
+        keyView == "__vc.skyboxSunset.v1" || keyView == "__vc.sunCoronaColor.v1" ||
+        keyView == "__wetness.rain_ending" || keyView == "__wetness.norain_zones_v1" ||
+        keyView == "__numos.gameMoon0.diskScale") {
       dxvk::fork_game_state::GameStateStore::get().set(std::string(keyView), std::string(value));
+      return REMIXAPI_ERROR_CODE_SUCCESS;
+    }
+    if (keyView == "__vc.wetness.globalStrength") {
+      const std::string_view strength(value);
+      uint32_t amount = 0;
+      const auto end = strength.data() + strength.size();
+      const auto parsed = std::from_chars(strength.data(), end, amount);
+      if (parsed.ec != std::errc() || parsed.ptr != end || amount > 255) {
+        return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+      }
+      auto* device = tryAsDxvk();
+      if (!device) { return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED; }
+      auto lock = device->LockDevice();
+      device->EmitCs([amount](dxvk::DxvkContext*) {
+        dxvk::fork_game_state::GameStateStore::get().set("__vc.wetness.globalStrength", std::to_string(amount));
+      });
       return REMIXAPI_ERROR_CODE_SUCCESS;
     }
     if (keyView == dxvk::kScreenLensDropFrameKey) {
@@ -5365,6 +5386,7 @@ extern "C"
         | (dxvk::DxvkPostFx::gameBloodDropsEnable() ? 2u : 0u)) : 0u;
       value = dxvk::str::format("1 ", mask, " ", stamp.frame, " ", stamp.token);
     } else if (std::strcmp(key, "__vc.queuedFrameState.version") == 0
+        || std::strcmp(key, "__vc.queuedGameValues.version") == 0
         || std::strcmp(key, "__vc.queuedLensDrops.version") == 0) {
       value = "1";
     } else if (std::strcmp(key, "__numos.gameMoon0.aimTarget") == 0) {

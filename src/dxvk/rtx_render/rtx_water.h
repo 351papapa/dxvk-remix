@@ -144,6 +144,9 @@ private:
   RTX_OPTION("rtx.water", std::string, cameraMediumMaterialHash, "", "Hexadecimal source material hash supplied by SetCameraMediumMaterial for water. Empty disables water classification; unrelated glass media remain unchanged.");
   RTX_OPTION("rtx.water", float, underwaterScattering, 0.0f, "Scattering fraction of neutral water extinction, 0 to 1: the weakest authored RGB extinction plus added particle extinction. The remaining fraction absorbs light. Water color follows shared transmittance and scene lighting; zero gives absorption only.");
   RTX_OPTION("rtx.water", float, underwaterAnisotropy, 0.0f, "Forward scattering of the water medium, 0 to 0.8. Native volumetric lighting supplies sun shafts and local light scattering.");
+  RTX_OPTION_ARGS("rtx.water", float, underwaterMaxAttenuationDistanceMeters, 150.0f,
+                  "Maximum distance in meters over which underwater Beer-Lambert attenuation continues to darken distant rays and open-water horizon misses. Set 0 to keep the legacy 5x transmittance-distance cap.",
+                  args.minValue = 0.0f, args.maxValue = 1000.0f);
   RTX_OPTION_ARGS("rtx.water", float, underwaterSunBloom, 0.0f,
                   "Extra solar disk radiance through the water surface for HDR Bloom. Zero disables the boost. A value of 1 adds one disk's worth of radiance before water attenuation.",
                   args.minValue = 0.0f, args.maxValue = 8.0f);

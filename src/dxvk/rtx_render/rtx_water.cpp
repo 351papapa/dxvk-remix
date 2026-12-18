@@ -604,6 +604,7 @@ void WaterSystem::showImguiSettings() {
     RemixGui::SliderFloat("Additional rain extinction / m", &CameraWaterParticleOptions::underwaterRainParticleExtinctionPerMeterObject(), 0.0f, 1.0f, "%.3f", flags);
     RemixGui::SliderFloat("Additional storm extinction / m", &CameraWaterParticleOptions::underwaterStormParticleExtinctionPerMeterObject(), 0.0f, 1.0f, "%.3f", flags);
     RemixGui::SliderFloat("Water forward scattering", &underwaterAnisotropyObject(), 0.0f, 0.8f, "%.2f", flags);
+    RemixGui::SliderFloat("Underwater max attenuation distance", &underwaterMaxAttenuationDistanceMetersObject(), 0.0f, 500.0f, "%.0f m", flags);
     RemixGui::Checkbox("Reflected caustics above water", &reflectedCausticsEnabledObject());
     RemixGui::SliderFloat("Reflected caustic strength", &reflectedCausticsStrengthObject(), 0.0f, 8.0f, "%.2f", flags);
     ImGui::TextWrapped("Caustic scale and speed also control underwater shafts and reflected caustics.");

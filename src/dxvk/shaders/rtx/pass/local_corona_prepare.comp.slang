@@ -9,11 +9,13 @@ layout(push_constant) ConstantBuffer<LocalCoronaArgs> args;
 layout(binding = CORONA_INPUT) StructuredBuffer<LocalCoronaInput> sources;
 layout(binding = CORONA_SPRITES) RWStructuredBuffer<LocalCoronaSprite> sprites;
 
-// Street and vehicle lamp sources may lie inside their replacement bulb. Use its
-// visible surface as the endpoint only when the geometry on both sides of the
-// source belongs to the same emitting shell. Keep regular visibility up to that face.
+// Street and vehicle lamp sources may lie inside their replacement bulb or
+// recessed just behind a downward-facing emissive lens inside an opaque hood.
+// Stop regular visibility just in front of the nearest visible emitting face
+// within the fixture radius; rays from behind a hood or building still hit the
+// non-emitting occluder first and remain blocked.
 bool nearestFixtureFace(Ray ray, float tMin, float tMax, uint8_t mask,
-                        out RayHitInfo hit, out uint instanceIndex) {
+                        out RayHitInfo hit) {
   RayDesc segment = rayToRayDesc(ray);
   segment.TMin = tMin;
   segment.TMax = tMax;
@@ -22,32 +24,27 @@ bool nearestFixtureFace(Ray ray, float tMin, float tMax, uint8_t mask,
   while (query.Proceed()) {}
   if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
     hit = (RayHitInfo)0;
-    instanceIndex = 0;
     return false;
   }
   RAY_HIT_INFO_CREATE_RAY_QUERY_COMMITTED(face, query)
   hit = face;
-  instanceIndex = query.CommittedInstanceIndex();
   return true;
 }
 
-float fixtureVisibilityEnd(Ray ray, float distance, uint8_t mask) {
-  const float radius = min(0.3f * cb.metersToWorldUnitScale, distance * 0.25f);
+float fixtureVisibilityEnd(Ray ray, float distance, uint8_t mask, float maxRadiusMeters) {
+  const float radius = min(maxRadiusMeters * cb.metersToWorldUnitScale, distance * 0.25f);
   if (radius <= distance - ray.tMax) {
     return ray.tMax;
   }
-  RayHitInfo nearFace, farFace;
-  uint nearInstance, farInstance;
-  if (!nearestFixtureFace(ray, distance - radius, ray.tMax, mask, nearFace, nearInstance) ||
+  RayHitInfo nearFace;
+  if (!nearestFixtureFace(ray, distance - radius, ray.tMax, mask, nearFace) ||
+      !nearFace.frontHit ||
       calculateMaterialType(nearFace) != surfaceMaterialTypeOpaque) {
     return ray.tMax;
   }
   const RayInteraction intersection = rayInteractionCreate(ray, nearFace);
   const OpaqueSurfaceMaterial material = opaqueSurfaceMaterialCreate(surfaceMaterials[intersection.surfaceIndex]);
-  if (!(material.emissiveIntensity > 0) ||
-      !nearestFixtureFace(ray, distance, distance + radius, mask, farFace, farInstance) ||
-      nearInstance != farInstance || nearFace.geometryIndex != farFace.geometryIndex ||
-      nearFace.frontHit == farFace.frontHit) {
+  if (!(material.emissiveIntensity > 0)) {
     return ray.tMax;
   }
   const Surface surface = surfaces[intersection.surfaceIndex];
@@ -94,8 +91,10 @@ void main(uint i : SV_DispatchThreadID) {
   ray.spreadAngle = 0;
   const uint8_t mask = uint8_t(OBJECT_MASK_OPAQUE | OBJECT_MASK_ALPHA_BLEND | OBJECT_MASK_TRANSLUCENT);
   // Street fixtures, headlights and vehicle signal bulbs can each sit behind an emissive lens.
+  // Replacement streetlamp globes (e.g. Streetlamp1) reach ~0.37 m off-center, so allow 0.50 m
+  // for street fixtures while keeping vehicle lamps tighter at 0.30 m.
   if (source.kind == 1u || source.kind == 2u || source.kind == 3u) {
-    ray.tMax = fixtureVisibilityEnd(ray, distance, mask);
+    ray.tMax = fixtureVisibilityEnd(ray, distance, mask, source.kind == 1u ? 0.50f : 0.30f);
   }
   const VisibilityResult visibility = traceVisibilityRay<visibilityModeDisableCulling
     | visibilityModeEnableTranslucentMaterials>(ray, mask, invalidRayPortalIndex, PORTAL_SPACE_NONE);
