@@ -1189,7 +1189,8 @@ namespace dxvk
                                                           Vector2 motionVectorScale,
                                                           uint32_t interpolatedFrameIndex,
                                                           uint32_t interpolatedFrameCount,
-                                                          bool resetHistory) {
+                                                          bool resetHistory,
+                                                          Rc<DxvkImageView> hudLessColor) {
     ScopedCpuProfileZone();
 
     if (m_feature == nullptr || m_parameters == nullptr || clientCommandList == VK_NULL_HANDLE
@@ -1201,12 +1202,32 @@ namespace dxvk
     auto ngxMVec = ViewToResourceVK(motionVectors, false);
     auto ngxDepth = ViewToResourceVK(depth, false);
     auto ngxOutput = ViewToResourceVK(interpolatedOutput, true);
+    NVSDK_NGX_Resource_VK ngxHudLess = {};
 
     NVSDK_NGX_VK_DLSSG_Eval_Params evalParams = {};
     evalParams.pBackbuffer = &ngxColorBuffer;
     evalParams.pMVecs = &ngxMVec;
     evalParams.pDepth = &ngxDepth;
     evalParams.pOutputInterpFrame = &ngxOutput;
+    if (hudLessColor != nullptr) {
+      ngxHudLess = ViewToResourceVK(hudLessColor, false);
+      evalParams.pHudless = &ngxHudLess;
+    }
+
+    {
+      static int s_lastHudLessState = -1;
+      const int curHudLessState = (hudLessColor != nullptr) ? 1 : 0;
+      if (curHudLessState != s_lastHudLessState) {
+        s_lastHudLessState = curHudLessState;
+        if (hudLessColor != nullptr) {
+          const auto& hi = hudLessColor->imageInfo();
+          Logger::info(str::format("[DLFG] HUD-less input: active (", hi.extent.width, "x", hi.extent.height,
+            " fmt=", static_cast<int>(hi.format), ")"));
+        } else {
+          Logger::info("[DLFG] HUD-less input: inactive");
+        }
+      }
+    }
 
     const Matrix4d& viewToProjectionD = camera.getViewToProjection();
     const Matrix4d& viewToWorldD = camera.getViewToWorld();

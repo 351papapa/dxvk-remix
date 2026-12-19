@@ -23,7 +23,9 @@
 #include <cstdint>
 
 #include "dxvk_device.h"
+#include "rtx_context.h"
 #include "rtx_dlfg.h"
+#include "rtx_dlfg_ui_composite_spv.inl"
 #include "rtx_nsight_capture.h"
 
 namespace {
@@ -48,7 +50,270 @@ namespace dxvk {
         "Allow VK_NV_present_metering on non-exclusive (windowed/borderless) swapchains. "
         "Disabled by default because NVIDIA Vulkan WSI present metering does not pace borderless IMMEDIATE presents reliably, "
         "falling back to the CPU frame pacer instead.");
+      RTX_OPTION("rtx.dlfg", bool, uiRecompositePass, true,
+        "Feed the HUD-less Remix output directly to DLSS-G and composite exact 2D UI/HUD pixels on top after interpolation. "
+        "Eliminates UI text smearing, icon doubling, and warping in both Preset A and Preset C. "
+        "When false, passes HUD-less via NVIDIA's native DLSSG.HUDLess hint instead.");
     };
+
+    class DlfgUiCompositor {
+    public:
+      explicit DlfgUiCompositor(DxvkDevice* device)
+        : m_device(device) {
+        const auto& coreFeatures = m_device->features().core.features;
+        if (!coreFeatures.shaderStorageImageReadWithoutFormat ||
+            !coreFeatures.shaderStorageImageWriteWithoutFormat) {
+          Logger::warn("[DLFG] Post-DLFG UI composite disabled: device lacks shaderStorageImageRead/WriteWithoutFormat");
+          return;
+        }
+
+        const auto& vkd = m_device->vkd();
+        VkDevice dev = m_device->handle();
+
+        VkSamplerCreateInfo samplerInfo = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+        samplerInfo.magFilter = VK_FILTER_NEAREST;
+        samplerInfo.minFilter = VK_FILTER_NEAREST;
+        samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        if (vkd->vkCreateSampler(dev, &samplerInfo, nullptr, &m_sampler) != VK_SUCCESS) {
+          destroy();
+          return;
+        }
+
+        VkDescriptorSetLayoutBinding bindings[3] = {};
+        bindings[0].binding = 0;
+        bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        bindings[0].descriptorCount = 1;
+        bindings[0].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        bindings[0].pImmutableSamplers = &m_sampler;
+
+        bindings[1].binding = 1;
+        bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        bindings[1].descriptorCount = 1;
+        bindings[1].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        bindings[1].pImmutableSamplers = &m_sampler;
+
+        bindings[2].binding = 2;
+        bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        bindings[2].descriptorCount = 1;
+        bindings[2].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+
+        VkDescriptorSetLayoutCreateInfo dslInfo = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+        dslInfo.bindingCount = 3;
+        dslInfo.pBindings = bindings;
+        if (vkd->vkCreateDescriptorSetLayout(dev, &dslInfo, nullptr, &m_dsLayout) != VK_SUCCESS) {
+          destroy();
+          return;
+        }
+
+        VkPushConstantRange pcRange = {};
+        pcRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        pcRange.offset = 0;
+        pcRange.size = sizeof(PushConstants);
+
+        VkPipelineLayoutCreateInfo plInfo = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+        plInfo.setLayoutCount = 1;
+        plInfo.pSetLayouts = &m_dsLayout;
+        plInfo.pushConstantRangeCount = 1;
+        plInfo.pPushConstantRanges = &pcRange;
+        if (vkd->vkCreatePipelineLayout(dev, &plInfo, nullptr, &m_pipelineLayout) != VK_SUCCESS) {
+          destroy();
+          return;
+        }
+
+        VkShaderModuleCreateInfo smInfo = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+        smInfo.codeSize = sizeof(kDlfgUiCompositeSpv);
+        smInfo.pCode = kDlfgUiCompositeSpv;
+        VkShaderModule shaderModule = VK_NULL_HANDLE;
+        if (vkd->vkCreateShaderModule(dev, &smInfo, nullptr, &shaderModule) != VK_SUCCESS) {
+          destroy();
+          return;
+        }
+
+        VkComputePipelineCreateInfo pipeInfo = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+        pipeInfo.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        pipeInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        pipeInfo.stage.module = shaderModule;
+        pipeInfo.stage.pName = "main";
+        pipeInfo.layout = m_pipelineLayout;
+        const VkResult pipeRes = vkd->vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &pipeInfo, nullptr, &m_pipeline);
+        vkd->vkDestroyShaderModule(dev, shaderModule, nullptr);
+        if (pipeRes != VK_SUCCESS) {
+          destroy();
+          return;
+        }
+
+        VkDescriptorPoolSize poolSizes[2] = {};
+        poolSizes[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        poolSizes[0].descriptorCount = kRingSize * 2;
+        poolSizes[1].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        poolSizes[1].descriptorCount = kRingSize;
+
+        VkDescriptorPoolCreateInfo poolInfo = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+        poolInfo.maxSets = kRingSize;
+        poolInfo.poolSizeCount = 2;
+        poolInfo.pPoolSizes = poolSizes;
+        if (vkd->vkCreateDescriptorPool(dev, &poolInfo, nullptr, &m_dsPool) != VK_SUCCESS) {
+          destroy();
+          return;
+        }
+
+        std::array<VkDescriptorSetLayout, kRingSize> layouts;
+        layouts.fill(m_dsLayout);
+        VkDescriptorSetAllocateInfo allocInfo = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+        allocInfo.descriptorPool = m_dsPool;
+        allocInfo.descriptorSetCount = kRingSize;
+        allocInfo.pSetLayouts = layouts.data();
+        if (vkd->vkAllocateDescriptorSets(dev, &allocInfo, m_dsRing.data()) != VK_SUCCESS) {
+          destroy();
+          return;
+        }
+
+        m_valid = true;
+      }
+
+      ~DlfgUiCompositor() {
+        destroy();
+      }
+
+      bool valid() const { return m_valid; }
+      DxvkDevice* device() const { return m_device; }
+
+      void dispatch(VkCommandBuffer cmd,
+                    VkImageView backbufferView,
+                    VkImageView hudLessView,
+                    VkImageView outputView,
+                    uint32_t width,
+                    uint32_t height) {
+        if (!m_valid || width == 0 || height == 0) {
+          return;
+        }
+
+        const auto& vkd = m_device->vkd();
+        VkDevice dev = m_device->handle();
+
+        const VkMemoryBarrier preBarrier {
+          VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr,
+          VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+          VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT
+        };
+        vkd->vkCmdPipelineBarrier(cmd,
+          VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+          0, 1, &preBarrier, 0, nullptr, 0, nullptr);
+
+        VkDescriptorSet ds = m_dsRing[m_dsCursor];
+        m_dsCursor = (m_dsCursor + 1) % kRingSize;
+
+        VkDescriptorImageInfo imgInfos[3] = {};
+        imgInfos[0].imageView = backbufferView;
+        imgInfos[0].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        imgInfos[1].imageView = hudLessView;
+        imgInfos[1].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        imgInfos[2].imageView = outputView;
+        imgInfos[2].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+
+        VkWriteDescriptorSet writes[3] = {};
+        writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[0].dstSet = ds;
+        writes[0].dstBinding = 0;
+        writes[0].descriptorCount = 1;
+        writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        writes[0].pImageInfo = &imgInfos[0];
+
+        writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[1].dstSet = ds;
+        writes[1].dstBinding = 1;
+        writes[1].descriptorCount = 1;
+        writes[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        writes[1].pImageInfo = &imgInfos[1];
+
+        writes[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[2].dstSet = ds;
+        writes[2].dstBinding = 2;
+        writes[2].descriptorCount = 1;
+        writes[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        writes[2].pImageInfo = &imgInfos[2];
+
+        vkd->vkUpdateDescriptorSets(dev, 3, writes, 0, nullptr);
+
+        PushConstants pc = { width, height, 1.5f / 255.0f, 3.5f / 255.0f };
+        vkd->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipeline);
+        vkd->vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pipelineLayout, 0, 1, &ds, 0, nullptr);
+        vkd->vkCmdPushConstants(cmd, m_pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+        vkd->vkCmdDispatch(cmd, (width + 15u) / 16u, (height + 15u) / 16u, 1u);
+      }
+
+    private:
+      struct PushConstants {
+        uint32_t width;
+        uint32_t height;
+        float threshLow;
+        float threshHigh;
+      };
+      static constexpr uint32_t kRingSize = 32;
+
+      void destroy() {
+        m_valid = false;
+        if (m_device == nullptr) {
+          return;
+        }
+        const auto& vkd = m_device->vkd();
+        VkDevice dev = m_device->handle();
+        if (m_dsPool != VK_NULL_HANDLE) {
+          vkd->vkDestroyDescriptorPool(dev, m_dsPool, nullptr);
+          m_dsPool = VK_NULL_HANDLE;
+        }
+        if (m_pipeline != VK_NULL_HANDLE) {
+          vkd->vkDestroyPipeline(dev, m_pipeline, nullptr);
+          m_pipeline = VK_NULL_HANDLE;
+        }
+        if (m_pipelineLayout != VK_NULL_HANDLE) {
+          vkd->vkDestroyPipelineLayout(dev, m_pipelineLayout, nullptr);
+          m_pipelineLayout = VK_NULL_HANDLE;
+        }
+        if (m_dsLayout != VK_NULL_HANDLE) {
+          vkd->vkDestroyDescriptorSetLayout(dev, m_dsLayout, nullptr);
+          m_dsLayout = VK_NULL_HANDLE;
+        }
+        if (m_sampler != VK_NULL_HANDLE) {
+          vkd->vkDestroySampler(dev, m_sampler, nullptr);
+          m_sampler = VK_NULL_HANDLE;
+        }
+      }
+
+      DxvkDevice* m_device = nullptr;
+      VkSampler m_sampler = VK_NULL_HANDLE;
+      VkDescriptorSetLayout m_dsLayout = VK_NULL_HANDLE;
+      VkPipelineLayout m_pipelineLayout = VK_NULL_HANDLE;
+      VkPipeline m_pipeline = VK_NULL_HANDLE;
+      VkDescriptorPool m_dsPool = VK_NULL_HANDLE;
+      std::array<VkDescriptorSet, kRingSize> m_dsRing = {};
+      uint32_t m_dsCursor = 0;
+      bool m_valid = false;
+    };
+
+    std::mutex s_uiCompositorMutex;
+    std::unique_ptr<DlfgUiCompositor> s_uiCompositor;
+
+    // Match the swapchain backbuffer format directly so non-UI pixels match bit-for-bit.
+    // Skip sRGB formats (which would double-encode display-encoded Remix output) and HDR10 PQ.
+    bool supportsDlfgHudLessCopy(VkFormat format, VkColorSpaceKHR colorSpace) {
+      if (colorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+        return false;
+      }
+      switch (format) {
+      case VK_FORMAT_R8G8B8A8_UNORM:
+      case VK_FORMAT_B8G8R8A8_UNORM:
+      case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+      case VK_FORMAT_R16G16B16A16_SFLOAT:
+        return true;
+      default:
+        return false;
+      }
+    }
   }
 
   void DxvkDLFG::onPresetChanged(DxvkDevice* device) {
@@ -266,6 +531,7 @@ namespace dxvk {
     m_swapchainImages.clear();
     m_swapchainImageViews.clear();
     m_swapchainImageLayouts.clear();
+    m_device->getCommon()->metaDLFG().setHudLessFormat(VK_FORMAT_UNDEFINED, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, { 0, 0 });
 
     return vk::Presenter::releaseWindow();
   }
@@ -396,8 +662,11 @@ namespace dxvk {
       m_swapchainImages.clear();
       m_swapchainImageViews.clear();
       m_swapchainImageLayouts.clear();
+      m_device->getCommon()->metaDLFG().setHudLessFormat(VK_FORMAT_UNDEFINED, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, { 0, 0 });
       return VK_SUCCESS;
     }
+
+    m_device->getCommon()->metaDLFG().setHudLessFormat(m_info.format.format, m_info.format.colorSpace, m_info.imageExtent);
 
     DxvkImageCreateInfo info;
     info.type             = VK_IMAGE_TYPE_2D;
@@ -545,7 +814,8 @@ namespace dxvk {
   bool DxvkDLFGPresenter::interpolateFrame(DxvkDLFGCommandList* commandList,
                                            SwapchainImage& swapchainImage,
                                            const PresentJob& present,
-                                           uint32_t interpolatedFrameIndex) {
+                                           uint32_t interpolatedFrameIndex,
+                                           Rc<DxvkImageView> hudLessColor) {
     DxvkDLFG& dlfg = m_device->getCommon()->metaDLFG();
     DxvkDLFGImageBarrierSet<4> barriers;
 
@@ -574,7 +844,8 @@ namespace dxvk {
                                             present.frameInterpolation.depth,
                                             interpolatedFrameIndex,
                                             present.frameInterpolation.interpolatedFrameCount,
-                                            present.frameInterpolation.resetHistory);
+                                            present.frameInterpolation.resetHistory,
+                                            hudLessColor);
 
     // The acquired image is still presented if FG fails.
     // Copy the rendered frame to provide valid contents.
@@ -773,7 +1044,7 @@ namespace dxvk {
       SwapchainImage renderedSwapchainImage;
 
       DxvkDLFGCommandList* commandList = m_dlfgCommandLists.nextCmdList();
-      DxvkDLFGImageBarrierSet<4> barriers;
+      DxvkDLFGImageBarrierSet<5> barriers;
 
       VkSemaphore backbufferWaitSemaphore = m_backbufferPresentSemaphores[present.acquiredImageIndex]->handle();
       VkSemaphore backbufferSignalSemaphore = m_backbufferAcquireSemaphores[present.acquiredImageIndex]->handle();
@@ -802,6 +1073,16 @@ namespace dxvk {
 
         reflex.beginOutOfBandRendering(present.present.cachedReflexFrameId);
 
+        // Resolve optional HUD-less copy matching the backbuffer extent & format.
+        Rc<DxvkImageView> hudLessView = dlfg.getHudLessView(present.frameInterpolation.hudLessColor);
+        if (hudLessView != nullptr) {
+          const auto& bbInfo = m_backbufferImages[present.acquiredImageIndex]->info();
+          const auto& hlInfo = hudLessView->imageInfo();
+          if (hlInfo.extent != bbInfo.extent || hlInfo.format != bbInfo.format) {
+            hudLessView = nullptr;
+          }
+        }
+
         // The proxy backbuffer and interpolation guides share ownership across the
         // graphics and DLSS-G queue families. These barriers change their layouts.
 
@@ -829,6 +1110,15 @@ namespace dxvk {
                               present.frameInterpolation.depthLayout,
                               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
+          if (hudLessView != nullptr) {
+            barriers.addBarrier(hudLessView->image()->handle(),
+                                VK_IMAGE_ASPECT_COLOR_BIT,
+                                VK_ACCESS_NONE,
+                                VK_ACCESS_SHADER_READ_BIT,
+                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+          }
+
           barriers.record(m_device, *commandList, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
         }
 
@@ -851,7 +1141,7 @@ namespace dxvk {
               VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
               1, &historyBarrier, 0, nullptr, 0, nullptr);
           }
-          interpolateFrame(commandList, swapchainImage, present, fgInterpolateIndex);
+          interpolateFrame(commandList, swapchainImage, present, fgInterpolateIndex, hudLessView);
           if (fgInterpolateIndex == 0) {
             // first interpolated frame presents immediately, so we signal the present semaphore here
             commandList->addSignalSemaphore(swapchainImage.sync.present);
@@ -1480,6 +1770,18 @@ namespace dxvk {
     }
     m_dlfgContext = nullptr;
     m_queryPoolDLFG = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(s_uiCompositorMutex);
+      if (s_uiCompositor && s_uiCompositor->device() == m_device) {
+        s_uiCompositor.reset();
+      }
+    }
+    {
+      std::lock_guard<std::mutex> lock(m_hudLessMutex);
+      m_hudLessFormat = VK_FORMAT_UNDEFINED;
+      m_hudLessExtent = { 0, 0 };
+      m_hudLessRing = {};
+    }
   }
 
   bool DxvkDLFG::supportsDLFG() {
@@ -1499,6 +1801,75 @@ namespace dxvk {
     }
   }
 
+  void DxvkDLFG::setHudLessFormat(VkFormat format, VkColorSpaceKHR colorSpace, VkExtent2D extent) {
+    std::lock_guard<std::mutex> lock(m_hudLessMutex);
+    m_hudLessFormat = supportsDlfgHudLessCopy(format, colorSpace) ? format : VK_FORMAT_UNDEFINED;
+    m_hudLessColorSpace = colorSpace;
+    m_hudLessExtent = extent;
+  }
+
+  Rc<DxvkImage> DxvkDLFG::copyHudLessColor(Rc<DxvkContext> ctx, const Rc<DxvkImage>& source) {
+    std::lock_guard<std::mutex> lock(m_hudLessMutex);
+    if (!useHudLessColor() || m_hudLessFormat == VK_FORMAT_UNDEFINED ||
+        m_hudLessExtent.width == 0 || m_hudLessExtent.height == 0 || source == nullptr) {
+      return nullptr;
+    }
+
+    HudLessSlot& slot = m_hudLessRing[m_hudLessIndex];
+    m_hudLessIndex = (m_hudLessIndex + 1) % kHudLessRingSize;
+    const VkExtent3D extent = { m_hudLessExtent.width, m_hudLessExtent.height, 1 };
+
+    if (slot.image == nullptr || slot.image->info().extent != extent || slot.image->info().format != m_hudLessFormat) {
+      DxvkImageCreateInfo desc;
+      desc.type = VK_IMAGE_TYPE_2D;
+      desc.format = m_hudLessFormat;
+      desc.flags = 0;
+      desc.sampleCount = VK_SAMPLE_COUNT_1_BIT;
+      desc.extent = extent;
+      desc.numLayers = 1;
+      desc.mipLevels = 1;
+      desc.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+      desc.stages = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+      desc.access = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+      desc.tiling = VK_IMAGE_TILING_OPTIMAL;
+      desc.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+      desc.shared = VK_FALSE;
+      desc.shareWithDlfgQueue = true;
+
+      slot.image = m_device->createImage(desc, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, DxvkMemoryStats::Category::RTXRenderTarget, "dlfg hud-less color");
+      ctx->changeImageLayout(slot.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+      DxvkImageViewCreateInfo viewInfo;
+      viewInfo.type = VK_IMAGE_VIEW_TYPE_2D;
+      viewInfo.format = m_hudLessFormat;
+      viewInfo.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
+      viewInfo.aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+      viewInfo.minLevel = 0;
+      viewInfo.numLevels = 1;
+      viewInfo.minLayer = 0;
+      viewInfo.numLayers = 1;
+      slot.view = m_device->createImageView(slot.image, viewInfo);
+    }
+
+    const VkExtent3D sourceExtent = source->info().extent;
+    const bool sameSize = sourceExtent.width == extent.width && sourceExtent.height == extent.height;
+    RtxContext::blitImageHelper(ctx, source, slot.image, sameSize ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
+    return slot.image;
+  }
+
+  Rc<DxvkImageView> DxvkDLFG::getHudLessView(const Rc<DxvkImage>& image) const {
+    if (image == nullptr) {
+      return nullptr;
+    }
+    std::lock_guard<std::mutex> lock(m_hudLessMutex);
+    for (const auto& slot : m_hudLessRing) {
+      if (slot.image == image) {
+        return slot.view;
+      }
+    }
+    return nullptr;
+  }
+
   // note: we expect that the input semaphore is already waited on by commandList
   bool DxvkDLFG::dispatch(Rc<DxvkContext> ctx,
                           DxvkDLFGCommandList* commandList,
@@ -1509,11 +1880,16 @@ namespace dxvk {
                           Rc<DxvkImageView> primaryDepth,                      // VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
                           uint32_t interpolatedFrameIndex,                     // starts at 0
                           uint32_t interpolatedFrameCount,                     // total number of frames we will interpolate before the next rendered frame
-                          bool resetHistory) {
+                          bool resetHistory,
+                          Rc<DxvkImageView> hudLessColor) {
     ScopedCpuProfileZone();
 
     commandList->trackResource<DxvkAccess::Read>(primaryScreenSpaceMotionVector);
     commandList->trackResource<DxvkAccess::Read>(primaryDepth);
+    if (hudLessColor != nullptr) {
+      commandList->trackResource<DxvkAccess::Read>(hudLessColor->image());
+      commandList->trackResource<DxvkAccess::Read>(hudLessColor);
+    }
 
     // All generated frames are recorded before the batch is submitted.
     // Recreating mid-batch could release resources used by unsubmitted commands.
@@ -1586,17 +1962,44 @@ namespace dxvk {
 
       assert(m_dlfgContext != nullptr);
 
+      DlfgUiCompositor* uiCompositor = nullptr;
+      if (hudLessColor != nullptr && DlfgPacingOptions::uiRecompositePass()) {
+        std::lock_guard<std::mutex> lock(s_uiCompositorMutex);
+        if (!s_uiCompositor || s_uiCompositor->device() != m_device) {
+          s_uiCompositor = std::make_unique<DlfgUiCompositor>(m_device);
+        }
+        if (s_uiCompositor->valid()) {
+          uiCompositor = s_uiCompositor.get();
+        }
+      }
+
+      const bool usePostUiComposite = (uiCompositor != nullptr);
+      {
+        static int s_lastUiCompMode = -1;
+        const int curMode = usePostUiComposite ? 2 : (hudLessColor != nullptr ? 1 : 0);
+        if (curMode != s_lastUiCompMode) {
+          s_lastUiCompMode = curMode;
+          Logger::info(str::format("[DLFG] UI protection mode: ",
+            curMode == 2 ? "HUD-less interpolation + exact post-DLFG UI composite" :
+            curMode == 1 ? "native DLSSG.HUDLess hint" : "disabled",
+            " (", outputExtent.width, "x", outputExtent.height, ")"));
+        }
+      }
+
+      // In post-DLFG UI composite mode, feed the pure HUD-less scene as pBackbuffer so DLSS-G
+      // never warps or smears any 2D UI pixels, then restore exact UI pixels onto outputImage.
       res = m_dlfgContext->evaluate(Rc<DxvkContext>(ctx.ptr()),
                                                     commandList->getCmdBuffer(),
                                                     outputImage,
-                                                    colorBuffer,
+                                                    usePostUiComposite ? hudLessColor : colorBuffer,
                                                     primaryScreenSpaceMotionVector,
                                                     primaryDepth,
                                                     camera,
                                                     Vector2(1.0f, 1.0f),
                                                     interpolatedFrameIndex,
                                                     interpolatedFrameCount,
-                                                    resetHistory);
+                                                    resetHistory,
+                                                    usePostUiComposite ? Rc<DxvkImageView>(nullptr) : hudLessColor);
 
       switch (res) {
       case NGXDLFGContext::EvaluateResult::Failure:
@@ -1604,6 +2007,15 @@ namespace dxvk {
         return false;
 
       case NGXDLFGContext::EvaluateResult::Success:
+        if (usePostUiComposite) {
+          ScopedGpuProfileZone_Present(m_device, commandList->getCmdBuffer(), "DLFG UI composite");
+          uiCompositor->dispatch(commandList->getCmdBuffer(),
+                                 colorBuffer->handle(),
+                                 hudLessColor->handle(),
+                                 outputImage->handle(),
+                                 outputExtent.width,
+                                 outputExtent.height);
+        }
         break;
       }
     }

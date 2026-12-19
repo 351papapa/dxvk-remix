@@ -395,7 +395,8 @@ namespace dxvk {
       Vector2 motionVectorScale,
       uint32_t interpolatedFrameIndex,
       uint32_t interpolatedFrameCount,
-      bool resetHistory);
+      bool resetHistory,
+      Rc<DxvkImageView> hudLessColor = nullptr);
 
     void releaseNGXFeature() override;
 

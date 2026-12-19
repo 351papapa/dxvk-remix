@@ -3491,6 +3491,7 @@ namespace dxvk {
     };
     if (dlfg) {
       dlfgInfo.dlfgGuideRead = rtOutput.m_dlfgGuideRead;
+      dlfgInfo.hudLessColor = m_common->metaDLFG().copyHudLessColor(this, finalOutput);
     }
     if (fsrfg) {
       dlfgInfo.hudLessColor = m_common->metaFSRFrameGen().copyHudLessColor(this, finalOutput);

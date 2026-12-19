@@ -247,7 +247,7 @@ namespace dxvk {
 
     void synchronize(std::unique_lock<dxvk::mutex>& lock);
     bool swapchainAcquire(SwapchainImage& swapchainImage);
-    bool interpolateFrame(DxvkDLFGCommandList* commandList, SwapchainImage& swapchainImage, const PresentJob& present, uint32_t interpolatedFrameIndex);
+    bool interpolateFrame(DxvkDLFGCommandList* commandList, SwapchainImage& swapchainImage, const PresentJob& present, uint32_t interpolatedFrameIndex, Rc<DxvkImageView> hudLessColor);
     void blitRenderedFrame(DxvkDLFGCommandList* commandList, SwapchainImage& renderedSwapchainImage, const PresentJob& present, bool frameInterpolated);
     bool submitPresent(SwapchainImage& image, const PresentJob& present, uint64_t pacerSemaphoreWaitValue, bool presentSemaphoreSignaled, VkSetPresentConfigNV*
                        presentMetering);
@@ -299,6 +299,10 @@ namespace dxvk {
     
     void setDisplaySize(uint2 displaySize);
 
+    void setHudLessFormat(VkFormat format, VkColorSpaceKHR colorSpace, VkExtent2D extent);
+    Rc<DxvkImage> copyHudLessColor(Rc<DxvkContext> ctx, const Rc<DxvkImage>& source);
+    Rc<DxvkImageView> getHudLessView(const Rc<DxvkImage>& image) const;
+
     bool dispatch(Rc<DxvkContext> ctx,
                   DxvkDLFGCommandList* commandList,
                   const RtCamera& camera,
@@ -308,7 +312,8 @@ namespace dxvk {
                   Rc<DxvkImageView> primaryDepth,                      // VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
                   uint32_t interpolatedFrameIndex,                     // starts at 0
                   uint32_t interpolatedFrameCount,                     // total number of frames we will interpolate before the next rendered frame
-                  bool resetHistory = false);
+                  bool resetHistory = false,
+                  Rc<DxvkImageView> hudLessColor = nullptr);           // VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
 
     Rc<RtxSemaphore>& getFrameEndSemaphore() {
       return m_dlfgFrameEndSemaphore;
@@ -350,14 +355,29 @@ namespace dxvk {
                "Gives frame generation the motion vector and depth of the first hit for pixels resolved by primary surface replacement (PSR).\n"
                "Frame generation takes one vector and depth per pixel, and the PSR resolve leaves those of the last hit it reaches (such as reflections or what is behind glass).\n"
                "With this option enabled, glossy vehicle paint and glass keep the surface's own motion and depth instead, eliminating high-speed PSR ghosting. The denoiser and ray reconstruction keep PSR values.");
+    RTX_OPTION("rtx.dlfg", bool, useHudLessColor, true,
+               "Provide a HUD-less copy of the Remix output (DLSSG.HUDLess) to DLSS Frame Generation so 2D UI/HUD elements are not warped or smeared by scene motion vectors.");
 
   private:
+    static constexpr uint32_t kHudLessRingSize = 6;
+    struct HudLessSlot {
+      Rc<DxvkImage> image;
+      Rc<DxvkImageView> view;
+    };
+
     std::unique_ptr<NGXDLFGContext> m_dlfgContext = nullptr;
     std::atomic<bool> m_hasDLFGFailed = { false };
     mutable std::mutex m_failureMutex;
     std::string m_failureReason;
     uint32_t m_currentDisplaySize[2] = { 0,0 };
     bool m_contextDirty = true;
+
+    mutable std::mutex m_hudLessMutex;
+    VkFormat m_hudLessFormat = VK_FORMAT_UNDEFINED;
+    VkColorSpaceKHR m_hudLessColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    VkExtent2D m_hudLessExtent = { 0, 0 };
+    std::array<HudLessSlot, kHudLessRingSize> m_hudLessRing;
+    uint32_t m_hudLessIndex = 0;
     
     DxvkDLFGCommandListArray m_dlfgEvalCommandLists;
 
