@@ -156,6 +156,57 @@ vec2 calcMotionVectorForRayMiss(const uvec2 pixelCoordinate)
   return cameraCalcMotionVectorPixel(cb.camera, ndc, prevNDC.xy);
 }
 
+// Frame generation linearly interpolates pixel positions at 0 < t < 1 along screen-space motion vectors.
+// For fast rigid rotation (spinning car wheels, rotor blades), chord vectors across the circle shrink
+// the interpolated radius by cos(dTheta / 2) at t = 0.5 and shred/double thin spokes, whereas DLSS-RR /
+// ReSTIR evaluate at t = 1.0 where exact rotational chords land accurately on the previous-frame circle.
+// Smoothly blend DLFG motion toward rigid-origin (hub) translation above ~6..12 deg/frame while leaving
+// PrimaryScreenSpaceMotionVector / DLSS-RR untouched.
+vec3 dlfgRigidSpinAdjustedMotion(const Surface surface, const vec3 motion)
+{
+  if (surface.isStatic || surface.previousPositionBufferIndex != BINDING_INDEX_INVALID)
+  {
+    return motion;
+  }
+
+  const mat4x3 curr = surface.objectToWorld;
+  const mat4x3 prev = surface.prevObjectToWorld;
+
+  const vec3 cx = mul(curr, vec4(1.0f, 0.0f, 0.0f, 0.0f));
+  const vec3 cy = mul(curr, vec4(0.0f, 1.0f, 0.0f, 0.0f));
+  const vec3 cz = mul(curr, vec4(0.0f, 0.0f, 1.0f, 0.0f));
+  const vec3 px = mul(prev, vec4(1.0f, 0.0f, 0.0f, 0.0f));
+  const vec3 py = mul(prev, vec4(0.0f, 1.0f, 0.0f, 0.0f));
+  const vec3 pz = mul(prev, vec4(0.0f, 0.0f, 1.0f, 0.0f));
+
+  const float lx2 = dot(cx, cx) * dot(px, px);
+  const float ly2 = dot(cy, cy) * dot(py, py);
+  const float lz2 = dot(cz, cz) * dot(pz, pz);
+  if (min(min(lx2, ly2), lz2) <= 1e-12f)
+  {
+    return motion;
+  }
+
+  const float traceRel =
+    dot(cx, px) * rsqrt(lx2) +
+    dot(cy, py) * rsqrt(ly2) +
+    dot(cz, pz) * rsqrt(lz2);
+  const float cosDeltaAngle = clamp((traceRel - 1.0f) * 0.5f, -1.0f, 1.0f);
+
+  const float kCosSpinStart = 0.99452190f; // cos(6 deg)
+  const float kCosSpinFull  = 0.97814760f; // cos(12 deg)
+  const float spinWeight = saturate((kCosSpinStart - cosDeltaAngle) / (kCosSpinStart - kCosSpinFull));
+  if (spinWeight <= 0.0f)
+  {
+    return motion;
+  }
+
+  const vec3 currOrigin = mul(curr, vec4(0.0f, 0.0f, 0.0f, 1.0f));
+  const vec3 prevOrigin = mul(prev, vec4(0.0f, 0.0f, 0.0f, 1.0f));
+  const vec3 hubMotion = prevOrigin - currOrigin;
+  return lerp(motion, hubMotion, spinWeight);
+}
+
 // Stores the motion vector and depth that frame generation reads (REMIX-6507).
 // The host clears push.enableDlfgMotionOutput before PSR passes when rtx.dlfg.useFirstHitMotionAndDepth is on.
 void geometryResolverOutputDlfgMotion(uvec2 pixelCoordinate, vec2 screenSpaceMotion, float depth)
@@ -428,7 +479,21 @@ void geometryResolverOutputSurface<
 
     // Write out screen-space motion.
     PrimaryScreenSpaceMotionVector[pixelCoordinate] = motionVectorPixel;
-    geometryResolverOutputDlfgMotion(pixelCoordinate, motionVectorPixel, primaryDepth);
+    if (push.enableDlfgMotionOutput != 0u)
+    {
+      vec2 dlfgMotionPixel = motionVectorPixel;
+      if (!cb.forceStaticSceneMotionVectors)
+      {
+        const vec3 dlfgSurfaceMotion = dlfgRigidSpinAdjustedMotion(surface, surfaceInteraction.motion);
+        if (any(dlfgSurfaceMotion != surfaceInteraction.motion))
+        {
+          const vec3 dlfgVirtualMotion = quaternionTransformVector(accumulatedRotation, dlfgSurfaceMotion, true);
+          const vec2 dlfgPrevNDC = cameraWorldPosToPrevNDC(cb.camera, virtualHitPosition + dlfgVirtualMotion);
+          dlfgMotionPixel = cameraCalcMotionVectorPixel(cb.camera, ndc, dlfgPrevNDC);
+        }
+      }
+      geometryResolverOutputDlfgMotion(pixelCoordinate, dlfgMotionPixel, primaryDepth);
+    }
 
     const float luminance = calcBt709Luminance(radiance);
     const bool isRadianceOutput = luminance > 0.0f;
@@ -2385,6 +2450,17 @@ void geometryResolverVertex(
       skyRadiance = cb.skyBrightness * SkyProbe.SampleLevel(ray.direction, 0);
     }
 
+#ifndef RESOLVER_USE_VOLUMETRIC_ATTENUATION
+    // Primary RayQuery / miss kernels defer volumetric attenuation to composite, which does not attenuate
+    // SharedRadiance backdrop sky misses. Apply Beer-Lambert water extinction here when the camera is
+    // submerged (matching PSR misses below) so distant underwater seabed-edge misses fade smoothly to black
+    // instead of leaking raw SkyMatte / sky radiance.
+    if (cb.cameraWaterVolumeActive != 0u)
+    {
+      skyRadiance *= evalResolvedVolumeAttenuation(true, 0.0f, ray.origin, ray.direction);
+    }
+#endif
+
     geometryResolverState.radiance += skyRadiance * vec3(geometryResolverState.attenuation);
 
     updateNrcOnGBufferMiss(geometryResolverState.pixelCoordinate);
@@ -2732,7 +2808,8 @@ void geometryResolverVertex(
     }
     else
     {
-      const vec3 virtualMotion = quaternionTransformVector(geometryResolverState.accumulatedRotation, surfaceInteraction.motion, true);
+      const vec3 dlfgSurfaceMotion = dlfgRigidSpinAdjustedMotion(surface, surfaceInteraction.motion);
+      const vec3 virtualMotion = quaternionTransformVector(geometryResolverState.accumulatedRotation, dlfgSurfaceMotion, true);
       const vec2 prevNDC = cameraWorldPosToPrevNDC(cb.camera, virtualHitPosition + virtualMotion);
       firstHitMotion = cameraCalcMotionVectorPixel(cb.camera, ndc, prevNDC);
     }

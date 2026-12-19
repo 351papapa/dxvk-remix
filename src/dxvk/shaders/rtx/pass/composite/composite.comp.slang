@@ -655,7 +655,7 @@ void applyVolumetricLighting(
   nativeAlphaVolumeScatter = vec3(0.0f);
   vec3 cloud = vec3(-1.0f, 0.0f, 0.0f);
   if (cb.volumeArgs.enable && cb.skyProviderActive != 0 && cb.skyCloudsValid != 0 &&
-      skyArgs.cloudRenderRTEnable != 0u && (!performedPSR || psrSurfaceKm > 0.0f))
+      cb.skyCameraInMedium == 0 && skyArgs.cloudRenderRTEnable != 0u && (!performedPSR || psrSurfaceKm > 0.0f))
   {
     const float opacity = saturate(1.0f - SkyCloudRender.Load(int3(pixelCoordinate, 0)).a);
     cloud = vec3(SkyCloudDepth.Load(int3(pixelCoordinate, 0)).xy, opacity);
@@ -1267,7 +1267,8 @@ void applySkyDisks(bool primaryMiss, bool performedPSR, vec3 directionWorld, vec
                    inout vec3 radianceOutput)
 {
 #if COMPOSITE_SKY_PROVIDER
-  if (cb.skyProviderActive != kNumosFullAtmosphere || cb.skyHostSkyOverride != 0 || !primaryMiss || performedPSR)
+  if (cb.skyProviderActive != kNumosFullAtmosphere || cb.skyHostSkyOverride != 0 ||
+      cb.skyCameraInMedium != 0 || !primaryMiss || performedPSR)
   {
     return;
   }
@@ -1344,7 +1345,8 @@ void applyCloudComposite(
 {
   cloudOverPixel = vec4(0.0f);
 #if COMPOSITE_SKY_PROVIDER
-  if (cb.skyProviderActive == 0 || cb.skyCloudsValid == 0 || skyArgs.cloudRenderRTEnable == 0u)
+  if (cb.skyProviderActive == 0 || cb.skyCloudsValid == 0 || cb.skyCameraInMedium != 0 ||
+      skyArgs.cloudRenderRTEnable == 0u)
   {
     return;
   }

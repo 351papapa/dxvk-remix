@@ -35,9 +35,53 @@
 #include "rtx_io.h"
 #include "rtx_staging_ring.h"
 #include "rtx_vram_budget.h"
+#include "rtx_fork_game_state.h"
+#include "rtx_scene_manager.h"
 
 
 namespace dxvk {
+  namespace {
+    struct CutsceneTextureOptions {
+      RTX_OPTION("rtx.texturemanager", bool, cutsceneForceHighestMip, true,
+        "During game cutscenes (__vc.cutscene.active=1), force replacement/enhancement material and mesh textures on instances near the camera to load at their highest mipmap level (mip 0).");
+      RTX_OPTION_ARGS("rtx.texturemanager", float, cutsceneHighestMipRadiusMeters, 50.0f,
+        "Maximum distance in meters from the cutscene camera to an instance's world bounding box for forcing highest mipmap level (mip 0). Set to 0 to disable the distance limit.",
+        args.minValue = 0.0f);
+    };
+
+    bool isCutsceneHighestMipActive() {
+      if (!CutsceneTextureOptions::cutsceneForceHighestMip()) {
+        return false;
+      }
+      std::string value;
+      return fork_game_state::GameStateStore::get().tryGet("__vc.cutscene.active", value) && value == "1";
+    }
+
+    bool isInstanceWithinRadiusSqr(const RtInstance& inst, const Vector3& cameraPos, float radiusSqr) {
+      const Matrix4 xform = inst.getTransform();
+      const BlasEntry* blas = inst.getBlas();
+      if (blas != nullptr) {
+        const AxisAlignedBoundingBox& bbox = blas->input.getGeometryData().boundingBox;
+        if (bbox.isValid()) {
+          const Vector3 localCenter = (bbox.minPos + bbox.maxPos) * 0.5f;
+          const Vector3 localHalf = (bbox.maxPos - bbox.minPos) * 0.5f;
+          const Vector3 worldCenter = (xform * Vector4(localCenter, 1.0f)).xyz();
+          const Vector3 worldHalf(
+            std::abs(xform[0].x) * localHalf.x + std::abs(xform[1].x) * localHalf.y + std::abs(xform[2].x) * localHalf.z,
+            std::abs(xform[0].y) * localHalf.x + std::abs(xform[1].y) * localHalf.y + std::abs(xform[2].y) * localHalf.z,
+            std::abs(xform[0].z) * localHalf.x + std::abs(xform[1].z) * localHalf.y + std::abs(xform[2].z) * localHalf.z
+          );
+          const Vector3 delta(
+            std::max(0.0f, std::abs(cameraPos.x - worldCenter.x) - worldHalf.x),
+            std::max(0.0f, std::abs(cameraPos.y - worldCenter.y) - worldHalf.y),
+            std::max(0.0f, std::abs(cameraPos.z - worldCenter.z) - worldHalf.z)
+          );
+          return lengthSqr(delta) <= radiusSqr;
+        }
+      }
+      return lengthSqr(inst.getWorldPosition() - cameraPos) <= radiusSqr;
+    }
+  }
 
 
   size_t g_streamedTextures_budgetBytes = 0;
@@ -1436,9 +1480,86 @@ namespace dxvk {
 
     const auto curframe = m_device->getCurrentFrameId();
 
+    const bool cutsceneHighestMip = isCutsceneHighestMipActive();
+    const float cutsceneRadiusMeters = CutsceneTextureOptions::cutsceneHighestMipRadiusMeters();
+    const float cutsceneRadiusWorld = cutsceneRadiusMeters * RtxOptions::getMeterToWorldUnitScale();
+    const bool useCutsceneRadius = cutsceneHighestMip && cutsceneRadiusWorld > 0.0f;
+
     uint32_t sfTextureCount = m_sf.fetchNoisyMipCounts(gpuAccessedMips);
-    m_sf.accumulateMipCounts(sfTextureCount, curframe, m_wasTextureBudgetPressure, VramBudget::idleMipFrames());
+    m_sf.accumulateMipCounts(sfTextureCount, curframe, m_wasTextureBudgetPressure,
+      cutsceneHighestMip ? 0u : VramBudget::idleMipFrames());
     m_wasTextureBudgetPressure = false;
+
+    static std::vector<uint32_t> s_cutsceneNearStampFrame;
+    static std::vector<uint32_t> s_cutsceneSeenMatFrame;
+    static bool s_lastCutsceneHighestMip = false;
+    static uint32_t s_cutsceneStampToken = 0;
+    const uint32_t stampToken = ++s_cutsceneStampToken;
+    if (stampToken == 0) {
+      std::fill(s_cutsceneNearStampFrame.begin(), s_cutsceneNearStampFrame.end(), 0u);
+      std::fill(s_cutsceneSeenMatFrame.begin(), s_cutsceneSeenMatFrame.end(), 0u);
+      s_cutsceneStampToken = 1;
+    }
+
+    if (useCutsceneRadius) {
+      if (s_cutsceneNearStampFrame.size() < sfTextureCount) {
+        s_cutsceneNearStampFrame.resize(sfTextureCount, 0u);
+      }
+      const auto& sceneManager = m_device->getCommon()->getSceneManager();
+      const Vector3 cameraPos = sceneManager.getCamera().getPosition();
+      const float radiusSqr = cutsceneRadiusWorld * cutsceneRadiusWorld;
+      const auto& instances = sceneManager.getInstanceTable();
+      const uint32_t texCacheCount = m_textureCache.getTotalCount();
+
+      const auto markTextureStampNear = [&](uint32_t texIdx) {
+        if (texIdx >= texCacheCount) {
+          return;
+        }
+        const Rc<ManagedTexture>& tex = m_textureCache.at(texIdx).getManagedTexture();
+        if (tex == nullptr) {
+          return;
+        }
+        const uint16_t stamp = tex->m_samplerFeedbackStamp;
+        if (stamp == SAMPLER_FEEDBACK_INVALID || stamp >= s_cutsceneNearStampFrame.size()) {
+          return;
+        }
+        s_cutsceneNearStampFrame[stamp] = s_cutsceneStampToken;
+        const uint16_t* related = &m_sf.m_related[ptrdiff_t{ stamp } * SAMPLER_FEEDBACK_RELATED_PER_TEX];
+        for (uint8_t r = 0; r < SAMPLER_FEEDBACK_RELATED_PER_TEX; ++r) {
+          const uint16_t relStamp = related[r];
+          if (relStamp == SAMPLER_FEEDBACK_INVALID) {
+            break;
+          }
+          if (relStamp < s_cutsceneNearStampFrame.size()) {
+            s_cutsceneNearStampFrame[relStamp] = s_cutsceneStampToken;
+          }
+        }
+      };
+
+      for (const RtInstance* inst : instances) {
+        if (inst == nullptr || inst->isHidden()) {
+          continue;
+        }
+        const uint32_t matIdx = inst->surface.surfaceMaterialIndex;
+        if (matIdx == kSurfaceInvalidSurfaceMaterialIndex) {
+          continue;
+        }
+        if (matIdx < s_cutsceneSeenMatFrame.size() && s_cutsceneSeenMatFrame[matIdx] == s_cutsceneStampToken) {
+          continue;
+        }
+        if (!isInstanceWithinRadiusSqr(*inst, cameraPos, radiusSqr)) {
+          continue;
+        }
+        if (matIdx >= s_cutsceneSeenMatFrame.size()) {
+          s_cutsceneSeenMatFrame.resize(matIdx + 1u, 0u);
+        }
+        s_cutsceneSeenMatFrame[matIdx] = s_cutsceneStampToken;
+        const RtSurfaceMaterial* mat = sceneManager.getSurfaceMaterialOrNull(matIdx);
+        if (mat != nullptr) {
+          mat->forEachTextureIndex(markTextureStampNear);
+        }
+      }
+    }
 
     
     static auto prioritylist = std::vector<PriorityTexture>{};
@@ -1473,6 +1594,8 @@ namespace dxvk {
 
     // Read once: every RtxOptions getter takes the global option mutex.
     const bool lowMemoryGpu = RtxOptions::lowMemoryGpu();
+    uint32_t cutscenePromotedCount = 0;
+    uint32_t activeSfTextureCount = 0;
     {
       prioritylist.clear();
       checkonlyframes.clear();
@@ -1481,18 +1604,28 @@ namespace dxvk {
         assert(tex != nullptr);
         if (tex != nullptr && tex->m_canDemote) {
           if (tex->m_refCount > 0 && tex->m_samplerFeedbackStamp != SAMPLER_FEEDBACK_INVALID) {
+            ++activeSfTextureCount;
             // for low memory GPUs we should do our best to not blow through all memory, lower the highest quality mip level
             // need to account for textures that dont have more than 1 mip level here too.
             const uint32_t mipLevels = tex->m_assetMipLevels;
             const uint32_t allmipcount = mipLevels - ((lowMemoryGpu && mipLevels > 0) ? 1u : 0u);
-            uint32_t mipc = m_sf.m_accumulatedMipcount[tex->m_samplerFeedbackStamp].mipcount;
-            mipc = std::min(mipc, allmipcount);
+            const uint16_t stamp = tex->m_samplerFeedbackStamp;
+            const FeedbackAccum& accum = m_sf.m_accumulatedMipcount[stamp];
+            const bool forceCutsceneMip0 = cutsceneHighestMip &&
+              (!useCutsceneRadius || (stamp < s_cutsceneNearStampFrame.size() && s_cutsceneNearStampFrame[stamp] == s_cutsceneStampToken));
+            uint32_t mipc = forceCutsceneMip0 ? mipLevels : std::min<uint32_t>(accum.mipcount, allmipcount);
+            float weight = calcResolutionAndHistoryWeightForTexture(accum, curframe);
+            if (forceCutsceneMip0) {
+              ++cutscenePromotedCount;
+              // Prioritize nearby cutscene textures (especially those sampled in recent frames) ahead of far gameplay textures.
+              weight += (accum.frame > 0 && curframe >= accum.frame && curframe - accum.frame <= 16u) ? 4.0f : 2.0f;
+            }
             // Size the mips the loader uploads: the smallest mipc ones, also when low memory mode leaves out the
             // top mip, and always at least the asset's minimum mip tail.
             const uint32_t uploadMipCount = std::clamp(mipc, tex->m_assetMininumLevelsToUpload, mipLevels);
             prioritylist.push_back({
               tex.ptr(),
-              calcResolutionAndHistoryWeightForTexture(m_sf.m_accumulatedMipcount[tex->m_samplerFeedbackStamp], curframe),
+              weight,
               mipc,
               calcSizeForAssetCached(*tex, mipLevels - uploadMipCount, mipLevels)
             });
@@ -1501,6 +1634,11 @@ namespace dxvk {
           }
         }
       }
+    }
+    if (cutsceneHighestMip != s_lastCutsceneHighestMip) {
+      s_lastCutsceneHighestMip = cutsceneHighestMip;
+      Logger::info(str::format("[TextureManager] Cutscene highest-mip mode: active=", cutsceneHighestMip ? 1 : 0,
+        " radiusMeters=", cutsceneRadiusMeters, " promoted=", cutscenePromotedCount, "/", activeSfTextureCount));
     }
 
 
