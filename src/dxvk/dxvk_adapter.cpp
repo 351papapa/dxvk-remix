@@ -582,6 +582,17 @@ namespace dxvk {
       devDlfgExtensions.size(),
       devDlfgExtensions.data(),
       extensionsEnabled);
+
+    VkPhysicalDevicePresentMeteringFeaturesNV presentMeteringFeatures = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_METERING_FEATURES_NV };
+    bool enablePresentMeteringFeature = false;
+    if (devExtensions.nvPresentMetering) {
+      VkPhysicalDeviceFeatures2 features2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+      features2.pNext = &presentMeteringFeatures;
+      m_vki->vkGetPhysicalDeviceFeatures2(m_handle, &features2);
+      enablePresentMeteringFeature = presentMeteringFeatures.presentMetering == VK_TRUE;
+      Logger::info(str::format("[DLFG] VK_NV_present_metering feature query: presentMetering=",
+        enablePresentMeteringFeature ? "true" : "false"));
+    }
     // NV-DXVK end
 
     // NV-DXVK start: AMD FSR - required by the AMD FSR SDK's internal
@@ -980,6 +991,11 @@ namespace dxvk {
     }
 
     // Feature structs live on this function's stack until vkCreateDevice.
+    if (enablePresentMeteringFeature) {
+      presentMeteringFeatures.presentMetering = VK_TRUE;
+      presentMeteringFeatures.pNext = std::exchange(enabledFeatures.core.pNext, &presentMeteringFeatures);
+    }
+
     if (enablePresentWait) {
       presentIdFeatures.presentId = VK_TRUE;
       presentWaitFeatures.presentWait = VK_TRUE;
@@ -1273,6 +1289,32 @@ namespace dxvk {
     }
     if (enablePresentWait) {
       unlinkPresentWaitFeatures();
+    }
+
+    const auto unlinkPresentMeteringFeatures = [&]() {
+      const void** ppNext = &info.pNext;
+      while (*ppNext) {
+        auto s = static_cast<VkBaseOutStructure*>(const_cast<void*>(*ppNext));
+        if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_METERING_FEATURES_NV) {
+          *ppNext = s->pNext;
+          break;
+        }
+        ppNext = static_cast<const void**>(static_cast<void*>(&s->pNext));
+      }
+      vk::removeStructFromPNextChain(&enabledFeatures.core.pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_METERING_FEATURES_NV);
+    };
+    if (enablePresentMeteringFeature && vr != VK_SUCCESS) {
+      Logger::warn(str::format("[DLFG] vkCreateDevice failed (", vr, ") with VK_NV_present_metering feature; retrying without it"));
+      unlinkPresentMeteringFeatures();
+      extensionsEnabled.disableExtension(devExtensions.nvPresentMetering);
+      extensionNameList = extensionsEnabled.toNameList();
+      info.enabledExtensionCount      = extensionNameList.count();
+      info.ppEnabledExtensionNames    = extensionNameList.names();
+      enablePresentMeteringFeature = false;
+      vr = m_vki->vkCreateDevice(m_handle, &info, nullptr, &device);
+    }
+    if (enablePresentMeteringFeature) {
+      unlinkPresentMeteringFeatures();
     }
 
     // The device-loss diagnostics extensions must never cost the device either.

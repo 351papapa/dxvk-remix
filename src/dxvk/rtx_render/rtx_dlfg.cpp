@@ -42,6 +42,15 @@ namespace {
 };
 
 namespace dxvk {
+  namespace {
+    struct DlfgPacingOptions {
+      RTX_OPTION("rtx.dlfg", bool, allowWindowedPresentMetering, false,
+        "Allow VK_NV_present_metering on non-exclusive (windowed/borderless) swapchains. "
+        "Disabled by default because NVIDIA Vulkan WSI present metering does not pace borderless IMMEDIATE presents reliably, "
+        "falling back to the CPU frame pacer instead.");
+    };
+  }
+
   void DxvkDLFG::onPresetChanged(DxvkDevice* device) {
     if (device != nullptr) {
       requestPreset(litePreset());
@@ -212,6 +221,7 @@ namespace dxvk {
     , m_presentPacingCommandLists(device.ptr(), kDLFGMaxInterpolatedFrames)
     , m_dlfgFrameEndSemaphore(m_device->getCommon()->metaDLFG().getFrameEndSemaphore())
     , m_dlfgPacerSemaphore(RtxSemaphore::createTimeline(m_device, "DLFG pacer CPU semaphore"))
+    , m_dlfgPacerSemaphoreValue(1)
     , m_dlfgPacerToPresentSemaphore(RtxSemaphore::createBinary(m_device, "DLFG pacer present semaphore")) {
     
     // vk::Presenter ctor calls into the base class implementation of recreateSwapchain and not our override,
@@ -843,9 +853,6 @@ namespace dxvk {
           }
           interpolateFrame(commandList, swapchainImage, present, fgInterpolateIndex);
           if (fgInterpolateIndex == 0) {
-            // emit the timestamp query that the pacer will read
-            pacer.dlfgQueryIndex = queryPoolDLFG->writeTimestamp(commandList->getCmdBuffer(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
-
             // first interpolated frame presents immediately, so we signal the present semaphore here
             commandList->addSignalSemaphore(swapchainImage.sync.present);
           }
@@ -876,6 +883,10 @@ namespace dxvk {
 
             barriers.record(m_device, *commandList, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
           }
+
+          // Emit the timestamp query at the end of the interpolation batch so it matches when
+          // interpolatedSwapchainImages[0].sync.present signals on queue submission completion.
+          pacer.dlfgQueryIndex = queryPoolDLFG->writeTimestamp(commandList->getCmdBuffer(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
 
           // queue interpolated frame presents before doing the rendered frame, to avoid stalling on swapchain acquire at the bottom
 
@@ -909,15 +920,32 @@ namespace dxvk {
           continue;
         }
 
-        // try to use present metering if enabled, fall back to CPU metering if it fails
-        bool usePresentMetering = DxvkDLFG::enablePresentMetering();
+        // VK_NV_present_metering does not pace non-exclusive (windowed/borderless) swapchains reliably on
+        // Windows WSI even when presentConfigFeedback reports 0, causing bursty multi-frame presents.
+        // Fall back to the CPU frame pacer unless we own FSE or allowWindowedPresentMetering is enabled.
+        const bool allowHardwareMetering = m_info.appOwnedFSE || DlfgPacingOptions::allowWindowedPresentMetering();
+        bool usePresentMetering = DxvkDLFG::enablePresentMetering() && allowHardwareMetering;
+        {
+          static int s_lastPacingMode = -1;
+          const int pacingMode = (usePresentMetering ? 1 : 0) | ((m_info.appOwnedFSE ? 1 : 0) << 1) | (int(m_info.presentMode) << 2);
+          if (pacingMode != s_lastPacingMode) {
+            s_lastPacingMode = pacingMode;
+            Logger::info(str::format("[DLFG] Frame pacing mode: ",
+              usePresentMetering ? "hardware (VK_NV_present_metering)" : "CPU pacer",
+              " (enablePresentMetering=", DxvkDLFG::enablePresentMetering() ? 1 : 0,
+              " appOwnedFSE=", m_info.appOwnedFSE ? 1 : 0,
+              " presentMode=", m_info.presentMode,
+              " interpolatedFrames=", present.frameInterpolation.interpolatedFrameCount, ")"));
+          }
+        }
         uint64_t pacerSemaphoreValue = kPacerDoNotWait;
-        VkSetPresentConfigNV presentMetering;
+        VkSetPresentConfigNV presentMetering = {};
 
         if (usePresentMetering) {
           presentMetering.sType = VK_STRUCTURE_TYPE_SET_PRESENT_CONFIG_NV;
           presentMetering.pNext = nullptr;
           presentMetering.numFramesPerBatch = 1 + present.frameInterpolation.interpolatedFrameCount;
+          presentMetering.presentConfigFeedback = 0;
           pacerSemaphoreValue = kPacerDoNotWait;
         }
 
@@ -930,6 +958,14 @@ namespace dxvk {
         }
 
         if (usePresentMetering) {
+          static uint32_t s_lastMeteringFeedback = UINT32_MAX;
+          if (presentMetering.presentConfigFeedback != s_lastMeteringFeedback) {
+            s_lastMeteringFeedback = presentMetering.presentConfigFeedback;
+            Logger::info(str::format("[DLFG] Present metering feedback=", presentMetering.presentConfigFeedback,
+              " numFramesPerBatch=", presentMetering.numFramesPerBatch,
+              " presentMode=", m_info.presentMode,
+              " appOwnedFSE=", m_info.appOwnedFSE ? 1 : 0));
+          }
           // if we tried present metering and it failed, fall back to CPU pacing
           if (presentMetering.presentConfigFeedback != 0) {
             usePresentMetering = false;
@@ -942,6 +978,7 @@ namespace dxvk {
           // it's safe to idle the queue during present, which would otherwise cause
           // the GPU to get stuck waiting on the pacer job
           pacerSemaphoreValue = m_dlfgPacerSemaphoreValue;
+          m_dlfgPacerSemaphoreValue += present.frameInterpolation.interpolatedFrameCount;
 
           assert(pacer.lastCmdListFence != nullptr);
           pacer.semaphoreSignalValue = pacerSemaphoreValue;
@@ -989,10 +1026,8 @@ namespace dxvk {
           continue;
         }
 
-        pacerSemaphoreValue++;
-
         if (!usePresentMetering) {
-          m_dlfgPacerSemaphoreValue += present.frameInterpolation.interpolatedFrameCount;
+          pacerSemaphoreValue++;
           assert(pacerSemaphoreValue == m_dlfgPacerSemaphoreValue);
         }
       } else {

@@ -1068,6 +1068,20 @@ namespace dxvk
     return success;
   }
 
+  namespace {
+    struct DlfgDepthOptions {
+      RTX_OPTION_ARGS("rtx.dlfg", float, linearizedDepthScale, 0.0f,
+        "Optional scale for DLSS-G linearized depth (1 / (1 - depth)). 0.0 auto-scales from cameraNear relative to 0.05m so object separation thresholds work properly in games with large or dynamic near planes.",
+        args.minValue = 0.0f, args.maxValue = 64.0f);
+      RTX_OPTION_ARGS("rtx.dlfg", float, minRelativeLinearDepthObjectSeparation, 40.0f,
+        "DLSS-G MinRelativeLinearDepthObjectSeparation threshold (SDK default 40.0).",
+        args.minValue = 0.1f, args.maxValue = 400.0f);
+      RTX_OPTION_ARGS("rtx.dlfg", float, linearizedDepthNearFarPartition, 600.0f,
+        "DLSS-G LinearizedDepth_NearFarPartition threshold (SDK default 600.0).",
+        args.minValue = 10.0f, args.maxValue = 10000.0f);
+    };
+  }
+
   NGXDLFGContext::NGXDLFGContext(DxvkDevice* device)
     : NGXFeatureContext(device) { }
 
@@ -1194,14 +1208,18 @@ namespace dxvk
     evalParams.pDepth = &ngxDepth;
     evalParams.pOutputInterpFrame = &ngxOutput;
 
-    const Matrix4& viewToProjection = camera.getViewToProjection();
-    const Matrix4& viewToWorld = camera.getViewToWorld();
-    const Matrix4& projectionToView = camera.getProjectionToView();
-    const Matrix4& prevWorldToView = camera.getPreviousWorldToView();
-    const Matrix4& prevViewToProjection = camera.getPreviousViewToProjection();
+    const Matrix4d& viewToProjectionD = camera.getViewToProjection();
+    const Matrix4d& viewToWorldD = camera.getViewToWorld();
+    const Matrix4d& projectionToViewD = camera.getProjectionToView();
+    const Matrix4d& prevWorldToViewD = camera.getPreviousWorldToView();
+    const Matrix4d& prevViewToProjectionD = camera.getPreviousViewToProjection();
 
-    const Matrix4 clipToPrevClip = prevViewToProjection * prevWorldToView * viewToWorld * projectionToView;
-    const Matrix4 prevClipToClip = inverse(clipToPrevClip);
+    const Matrix4 viewToProjection { viewToProjectionD };
+    const Matrix4 projectionToView { projectionToViewD };
+    // Formed in double precision before conversion to fp32 to avoid large world-coordinate cancellation.
+    const Matrix4d clipToPrevClipDouble = prevViewToProjectionD * prevWorldToViewD * viewToWorldD * projectionToViewD;
+    const Matrix4 clipToPrevClip { clipToPrevClipDouble };
+    const Matrix4 prevClipToClip { inverse(clipToPrevClipDouble) };
 
     NVSDK_NGX_DLSSG_Opt_Eval_Params consts = {};
     toNGX(consts.cameraViewToClip, viewToProjection);
@@ -1222,6 +1240,40 @@ namespace dxvk
     bool isLHS, isReverseZ;
     decomposeProjection(viewToProjection, consts.cameraAspectRatio, consts.cameraFOV, consts.cameraNear, consts.cameraFar, shearX, shearY, isLHS, isReverseZ);
 
+    // DLSS-G linearizes standard depth as scale / (1 - depth) ~= scale * (z / cameraNear) and compares
+    // integer-quantized values against thresholds tuned for modern ~0.05m near planes (3.0, 40.0, 600.0).
+    // Games with large or dynamic near planes (e.g. GTA VC varying 0.1m..0.9m) compress lin_depth by up to 18x
+    // unless rescaled proportionally to cameraNear, which keeps lin_depth invariant (~20 * z) across frames.
+    const float optDepthScale = DlfgDepthOptions::linearizedDepthScale();
+    float depthScale = optDepthScale;
+    if (depthScale <= 0.0f) {
+      depthScale = (consts.cameraNear > 0.05f && std::isfinite(consts.cameraNear))
+        ? std::clamp(consts.cameraNear / 0.05f, 1.0f, 32.0f)
+        : 1.0f;
+    }
+    const float objSep = DlfgDepthOptions::minRelativeLinearDepthObjectSeparation();
+    const float nearFar = DlfgDepthOptions::linearizedDepthNearFarPartition();
+
+    {
+      static bool s_loggedOnce = false;
+      static float s_loggedOptScale = -1.0f;
+      static float s_loggedObjSep = -1.0f;
+      static float s_loggedNearFar = -1.0f;
+      if (!s_loggedOnce ||
+          optDepthScale != s_loggedOptScale ||
+          objSep != s_loggedObjSep ||
+          nearFar != s_loggedNearFar) {
+        s_loggedOnce = true;
+        s_loggedOptScale = optDepthScale;
+        s_loggedObjSep = objSep;
+        s_loggedNearFar = nearFar;
+        Logger::info(str::format("[DLFG] depth params: cameraNear=", consts.cameraNear,
+          " cameraFar=", consts.cameraFar, " isReverseZ=", isReverseZ ? 1 : 0,
+          " linearizedDepthScale=", depthScale, (optDepthScale <= 0.0f ? " (auto)" : " (override)"),
+          " objSep=", objSep, " nearFar=", nearFar));
+      }
+    }
+
     //consts.numberOfFramesToGenerate = 1;  // xxxnsubtil: this doesn't do anything, each eval call always generates one frame only
     consts.colorBuffersHDR = false;
     consts.depthInverted = false;
@@ -1231,13 +1283,18 @@ namespace dxvk
     consts.orthoProjection = false;
     consts.motionVectorsInvalidValue = 0.0; // xxxnsubtil: is this correct?
     consts.motionVectorsDilated = false;
+    consts.minRelativeLinearDepthObjectSeparation = objSep;
 
     // The x64 SDK helper sources these values from consts, overriding direct parameter writes.
     consts.multiFrameCount = interpolatedFrameCount;
     consts.multiFrameIndex = interpolatedFrameIndex + 1;
 
     NVSDK_NGX_Result result;
-    result = NGX_CALL(NGX_VK_EVALUATE_DLSSG(clientCommandList, m_feature, m_parameters, &evalParams, &consts));
+    result = ngxCall([&] {
+      m_parameters->Set(NVSDK_NGX_DLSSG_Parameter_LinearizedDepth_Scale, depthScale);
+      m_parameters->Set(NVSDK_NGX_DLSSG_Parameter_LinearizedDepth_NearFarPartition, nearFar);
+      return NGX_VK_EVALUATE_DLSSG(clientCommandList, m_feature, m_parameters, &evalParams, &consts);
+    });
     if (NVSDK_NGX_FAILED(result)) {
       Logger::err(str::format("NGX_VK_EVALUATE_DLSSG failed: ", resultToString(result)));
       return EvaluateResult::Failure;
