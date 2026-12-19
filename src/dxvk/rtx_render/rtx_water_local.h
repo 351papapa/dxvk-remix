@@ -41,6 +41,7 @@ public:
   float select(const RtCamera& camera, bool available, bool trace) {
     const uint32_t frame = m_device->getCurrentFrameId();
     const Vector3 position = camera.getPosition();
+    const Slot* newestSlot = nullptr;
     for (auto& slot : m_slots) {
       if (!slot.pending) {
         continue;
@@ -52,31 +53,43 @@ public:
       }
       slot.pending = false;
       if (status != DxvkGpuQueryStatus::Available ||
-          (m_result.has_value() && frame - slot.frame >= frame - m_resultFrame)) {
+          (m_latestSample.has_value() && frame - slot.frame >= frame - m_latestFrame)) {
         continue;
       }
-      const auto* result = static_cast<const LocalWaterProbeResult*>(slot.readback->mapPtr(0));
-      if (result && result->frameIndex == slot.shaderFrame) {
-        m_result = *result;
-        m_resultFrame = slot.frame;
-        m_probePosition = slot.position;
+      if (newestSlot == nullptr || frame - slot.frame < frame - newestSlot->frame) {
+        newestSlot = &slot;
+      }
+    }
+    if (newestSlot != nullptr) {
+      const auto* result = static_cast<const LocalWaterProbeResult*>(newestSlot->readback->mapPtr(0));
+      if (result && result->frameIndex == newestSlot->shaderFrame) {
+        m_latestSample = *result;
+        m_latestFrame = newestSlot->frame;
+        if (result->valid) {
+          m_result = *result;
+          m_resultFrame = newestSlot->frame;
+          m_probePosition = newestSlot->position;
+          m_consecutiveRejects = 0;
+        } else {
+          ++m_consecutiveRejects;
+        }
       }
     }
 
     const bool previouslySelected = m_selected;
-    m_selected = available && includes(position, frame);
+    m_selected = available && includes(position, frame, previouslySelected);
     m_selectionFrame = frame;
     const bool poseChanged = lengthSqr(position - m_lastTracePosition) > 0.01f;
     if (trace && (frame % 60 == 0 || m_selected != previouslySelected || poseChanged)) {
       const auto* body = selected();
-      const auto* sample = m_result ? &*m_result : nullptr;
+      const auto* sample = m_latestSample ? &*m_latestSample : nullptr;
       Logger::info(str::format("[Local water medium] active=", int(m_selected),
         " volume=", body ? std::to_string(body->waterSurfaceIndex) : "none",
         " camera=(", position.x, ",", position.y, ",", position.z, ")",
         " top=", body ? body->waterHeight : 0.0f, " floor=", body ? body->floorHeight : 0.0f,
         " extinction=(", body ? body->extinctionR : 0.0f, ",", body ? body->extinctionG : 0.0f,
         ",", body ? body->extinctionB : 0.0f, ")", " probeFrame=", body ? m_resultFrame : frame,
-        " sampleAge=", sample ? int(frame - m_resultFrame) : -1,
+        " sampleAge=", sample ? int(frame - m_latestFrame) : -1,
         " rejection=", sample && !sample->valid ? int(-sample->measurementDistance) : 0,
         " sampleUpper=", sample ? sample->waterSurfaceIndex : uint32_t(-1),
         " sampleLower=", sample ? sample->floorSurfaceIndex : uint32_t(-1),
@@ -139,27 +152,41 @@ private:
     bool pending = false;
   };
 
-  bool includes(const Vector3& p, uint32_t frame) const {
-    constexpr uint32_t maxProbeAgeInFrames = 6;
+  bool includes(const Vector3& p, uint32_t frame, bool previouslySelected) const {
+    constexpr uint32_t maxProbeAgeInFrames = 8;
     if (!m_result || !m_result->valid || frame - m_resultFrame > maxProbeAgeInFrames) {
+      return false;
+    }
+    if (previouslySelected ? (m_consecutiveRejects >= 2u) : (m_consecutiveRejects != 0u)) {
       return false;
     }
     const auto& body = *m_result;
     const float groundY = RtxOptions::zUp() ? p.y : p.z;
     const float height = RtxOptions::zUp() ? p.z : p.y;
     const float units = RtxOptions::getMeterToWorldUnitScale();
-    // The exact GPU center hit is refreshed each frame. A recent sample can cover small camera motion.
-    return std::isfinite(units) && units > 0.0f && lengthSqr(p - m_probePosition) <= units * units &&
-      p.x >= body.minGroundX && p.x <= body.maxGroundX &&
-      groundY >= body.minGroundY && groundY <= body.maxGroundY &&
-      height > body.floorHeight && height < body.waterHeight;
+    if (!std::isfinite(units) || units <= 0.0f) {
+      return false;
+    }
+    // Keep upper waterline exit exact (zero latency), while giving walking/swimming camera motion
+    // enough horizontal margin and 1-frame transient rejection hysteresis so conservative probe
+    // footprints never flap active 1->0->1 and reset DLSS-G / temporal history.
+    const float maxDist = (previouslySelected ? 4.0f : 2.0f) * units;
+    const float groundMargin = (previouslySelected ? 1.0f : 0.35f) * units;
+    const float floorMargin = (previouslySelected ? 0.5f : 0.0f) * units;
+    return lengthSqr(p - m_probePosition) <= maxDist * maxDist &&
+      p.x >= body.minGroundX - groundMargin && p.x <= body.maxGroundX + groundMargin &&
+      groundY >= body.minGroundY - groundMargin && groundY <= body.maxGroundY + groundMargin &&
+      height > body.floorHeight - floorMargin && height < body.waterHeight;
   }
 
   DxvkDevice* m_device;
   Rc<DxvkBuffer> m_gpu;
   std::array<Slot, 6> m_slots;
+  std::optional<LocalWaterProbeResult> m_latestSample;
   std::optional<LocalWaterProbeResult> m_result;
+  uint32_t m_latestFrame = 0;
   uint32_t m_resultFrame = 0;
+  uint32_t m_consecutiveRejects = 0;
   Vector3 m_probePosition {};
   Vector3 m_lastTracePosition {};
   uint32_t m_selectionFrame = 0;

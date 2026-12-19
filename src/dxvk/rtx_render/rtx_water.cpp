@@ -142,8 +142,11 @@ void WaterSystem::updateCameraMedium(const SceneManager& scene) {
     surface.valid = m_cameraMedium.active && RtxOptions::zUp() && gpuSurface() && m_gpuSurface != nullptr
       && m_gpuSurface->surfaceHeightAt(scene.getCamera().getPosition(), surface.height);
   }
-  m_cameraMedium.changed |= surface.valid != m_cameraLightSurface.valid
-    || (surface.valid && surface.height != m_cameraLightSurface.height);
+  const bool prevValid = m_cameraLightSurface.valid;
+  const float heightTolerance = 0.25f * (std::max)(RtxOptions::getMeterToWorldUnitScale(), 1e-3f);
+  const bool heightJumped = surface.valid && prevValid &&
+    std::abs(surface.height - m_cameraLightSurface.height) > heightTolerance;
+  m_cameraMedium.changed |= surface.valid != prevValid || heightJumped;
   m_cameraLightSurface = surface;
   if (m_cameraMedium.changed) {
     Logger::info(str::format("[Water medium] active=", m_cameraMedium.active,

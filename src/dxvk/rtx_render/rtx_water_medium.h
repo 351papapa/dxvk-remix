@@ -88,9 +88,17 @@ inline WaterMediumState makeWaterMediumState(bool enabled, uint64_t configuredHa
     state.anisotropy = std::isfinite(anisotropy) ? std::clamp(anisotropy, 0.0f, 0.8f) : 0.0f;
     state.attenuationDistance = optics.distance;
   }
+  auto approxChanged = [](float a, float b, float eps) {
+    return std::abs(a - b) > eps;
+  };
+  auto vecApproxChanged = [&](const Vector3& a, const Vector3& b, float eps) {
+    return approxChanged(a.x, b.x, eps) || approxChanged(a.y, b.y, eps) || approxChanged(a.z, b.z, eps);
+  };
   state.changed = state.active != previous.active || (state.active
-    && (state.extinction != previous.extinction || state.scattering != previous.scattering
-      || state.anisotropy != previous.anisotropy || state.attenuationDistance != previous.attenuationDistance));
+    && (vecApproxChanged(state.extinction, previous.extinction, 1e-4f)
+      || vecApproxChanged(state.scattering, previous.scattering, 1e-4f)
+      || approxChanged(state.anisotropy, previous.anisotropy, 1e-4f)
+      || approxChanged(state.attenuationDistance, previous.attenuationDistance, 1e-3f)));
   return state;
 }
 
