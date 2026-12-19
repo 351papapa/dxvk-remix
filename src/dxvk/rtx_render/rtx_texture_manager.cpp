@@ -134,7 +134,9 @@ namespace dxvk {
       ManagedTexture* texture = nullptr;
       float weight = 0.0f;
       uint32_t mipCount = 0;
+      uint32_t naturalMipCount = 0;
       size_t byteSize = 0;
+      bool isCutscenePromotion = false;
     };
 
     // A staging buffer slice that holds the data of a single mip.
@@ -1613,7 +1615,8 @@ namespace dxvk {
             const FeedbackAccum& accum = m_sf.m_accumulatedMipcount[stamp];
             const bool forceCutsceneMip0 = cutsceneHighestMip &&
               (!useCutsceneRadius || (stamp < s_cutsceneNearStampFrame.size() && s_cutsceneNearStampFrame[stamp] == s_cutsceneStampToken));
-            uint32_t mipc = forceCutsceneMip0 ? mipLevels : std::min<uint32_t>(accum.mipcount, allmipcount);
+            const uint32_t naturalMipc = std::min<uint32_t>(accum.mipcount, allmipcount);
+            uint32_t mipc = forceCutsceneMip0 ? mipLevels : naturalMipc;
             float weight = calcResolutionAndHistoryWeightForTexture(accum, curframe);
             if (forceCutsceneMip0) {
               ++cutscenePromotedCount;
@@ -1627,7 +1630,9 @@ namespace dxvk {
               tex.ptr(),
               weight,
               mipc,
-              calcSizeForAssetCached(*tex, mipLevels - uploadMipCount, mipLevels)
+              naturalMipc,
+              calcSizeForAssetCached(*tex, mipLevels - uploadMipCount, mipLevels),
+              forceCutsceneMip0 && mipc > naturalMipc
             });
           } else if (canRelocate || !isSettled(*tex, tex->m_refCount > 0 ? MAX_MIPS : 0)) {
             checkonlyframes.push_back(tex.ptr());
@@ -1673,6 +1678,10 @@ namespace dxvk {
     {
       const size_t budgetBytes = calcTextureMemoryBudgetBytes(m_device);
       size_t       usedBytes   = 0;
+      // Spread newly forced cutscene mip-0 upgrades across frames (priority-sorted so on-screen hero
+      // textures promote first) to prevent multi-hundred-MiB upload/allocation spikes on cutscene start.
+      constexpr uint32_t kMaxCutscenePromotionsPerFrame = 24u;
+      uint32_t cutscenePromotionsQueued = 0u;
       for (const PriorityTexture& priority : prioritylist) {
         ManagedTexture* tex = priority.texture;
         assert(tex && tex->m_canDemote && tex->m_samplerFeedbackStamp != SAMPLER_FEEDBACK_INVALID);
@@ -1684,6 +1693,16 @@ namespace dxvk {
           // doesn't fit => demote
           mipc = 0;
           m_wasTextureBudgetPressure = true;
+        }
+
+        if (priority.isCutscenePromotion && mipc > priority.naturalMipCount &&
+            !isSettled(*tex, mipc) && tex->m_state != ManagedTexture::State::kQueuedForUpload) {
+          if (cutscenePromotionsQueued >= kMaxCutscenePromotionsPerFrame) {
+            mipc = std::max<uint32_t>(priority.naturalMipCount, tex->m_requestedMips);
+            mipc = std::min<uint32_t>(mipc, priority.mipCount);
+          } else {
+            ++cutscenePromotionsQueued;
+          }
         }
 
         if (!isSettled(*tex, mipc)) {

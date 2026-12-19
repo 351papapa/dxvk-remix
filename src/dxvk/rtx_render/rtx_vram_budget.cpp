@@ -601,7 +601,9 @@ namespace dxvk {
         }
       }
 
-      // Scene-change trim, at any level.
+      // Scene-change trim: skip evicting warm OMMs, pooled BLASes, and Vulkan chunks when
+      // VRAM has ample headroom, so cutscenes, interior switches, and save reloads do not
+      // trigger OMM re-bake and chunk reallocation churn.
       const uint32_t worldChangeCount = RtxNumos::worldChangeCount();
       const bool worldChanged = worldChangeCount != s.lastWorldChangeCount;
       s.lastWorldChangeCount = worldChangeCount;
@@ -609,18 +611,26 @@ namespace dxvk {
       const bool nearEmpty = s.trimArmed && s.instancePeak >= kTrimMinPeakInstances &&
                              uint64_t(instanceCount) * kNearEmptyDivisor <= s.instancePeak;
       if (worldChanged || nearEmpty) {
-        Logger::info(str::format("[VramBudget] trim: ", worldChanged ? "world change signalled" : "scene nearly empty",
-                                 " (", instanceCount, " instances, recent peak ", s.instancePeak, ")"));
-        s.trimAllocatedBefore = deviceLocalAllocated(allocator);
-        s.trimPooled = accel.releaseIdlePooledBlas();
-        s.trimScratch = accel.trimScratchBuffer();
-        s.trimChunks = 0;
-        s.pooled += s.trimPooled;
-        s.scratch += s.trimScratch;
-        if (omm) {
-          omm->requestTrim(kTrimOmmMinAgeFrames);
+        const bool needSceneTrim = s.level >= 1 || driverFrac >= double(t[1]) * 0.85 ||
+                                   VramBudget::releaseEmptyChunksAlways();
+        if (needSceneTrim) {
+          Logger::info(str::format("[VramBudget] trim: ", worldChanged ? "world change signalled" : "scene nearly empty",
+                                   " (", instanceCount, " instances, recent peak ", s.instancePeak, ")"));
+          s.trimAllocatedBefore = deviceLocalAllocated(allocator);
+          s.trimPooled = accel.releaseIdlePooledBlas();
+          s.trimScratch = accel.trimScratchBuffer();
+          s.trimChunks = 0;
+          s.pooled += s.trimPooled;
+          s.scratch += s.trimScratch;
+          if (omm) {
+            omm->requestTrim(kTrimOmmMinAgeFrames);
+          }
+          s.trimFramesLeft = kTrimFrames;
+        } else {
+          Logger::info(str::format("[VramBudget] trim skipped: ample VRAM headroom (",
+                                   worldChanged ? "world change" : "scene nearly empty",
+                                   ", driver ", mib(usage), " / ", mib(budget), " MiB)"));
         }
-        s.trimFramesLeft = kTrimFrames;
         // A signal can come while the old scene is still loaded, so only an emptied scene disarms the trigger.
         if (nearEmpty) {
           s.trimArmed = false;
