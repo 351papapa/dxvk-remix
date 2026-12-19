@@ -402,8 +402,9 @@ namespace dxvk {
     m_screenLensMediumFrame = ctx->getDevice()->getCurrentFrameId();
     m_screenLensMediumResolved = resolved;
     const uint64_t waterHash = screenLensWaterMediumHash();
-    m_screenLensMediumInWater = resolved && waterHash != 0
-      && waterHash == ctx->getSceneManager().getStartInMediumMaterialSourceHash();
+    m_screenLensMediumInWater = resolved && (ctx->getCommonObjects()->metaWater().cameraMedium().active
+      || (waterHash != 0
+        && waterHash == ctx->getSceneManager().getStartInMediumMaterialSourceHash()));
   }
 
   bool DxvkPostFx::screenLensCameraInWater(Rc<RtxContext> ctx) {

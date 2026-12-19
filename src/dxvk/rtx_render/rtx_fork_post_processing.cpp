@@ -400,6 +400,7 @@ namespace dxvk {
         // Explicitly forwarded, never defaulted: false here means DLSS-NR
         // already ran auto exposure for this frame.
         ctx->dispatchToneMapping(rtOutput, updateAutoExposure);
+        ctx->getCommonObjects()->metaWater().dispatchUnderwaterFilter(ctx.ptr(), rtOutput);
         break;
       case EffectId::NtscVhs:
         ctx->dispatchPostFxNtsc(rtOutput);

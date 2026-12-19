@@ -732,6 +732,8 @@ rtx_shaders = custom_target(
     'shaders/rtx/pass/water_hull.comp.slang',
     'shaders/rtx/pass/local_water/local_water_probe.comp.slang',
     'shaders/rtx/pass/local_water/local_water_probe_args.h',
+    'shaders/rtx/pass/water_underwater_filter.comp.slang',
+    'shaders/rtx/pass/water_underwater_filter.h',
     'shaders/rtx/pass/bloom/bloom_underwater_sun.comp.slang',
     'shaders/rtx/pass/bloom/bloom_underwater_sun.h',
     'shaders/rtx/pass/bloom/solar_halo.slangh',

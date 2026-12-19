@@ -2301,8 +2301,9 @@ namespace dxvk {
     frameData.preExposure = PreExposure::get();
     frameData.preExposureHistoryRatio = PreExposure::historyRatio();
     const uint64_t waterMediumHash = parseWaterMediumHash(WaterSystem::cameraMediumMaterialHash());
-    frameData.cameraMediumFlags = waterMediumHash != 0
-      && waterMediumHash == ctx->getSceneManager().getStartInMediumMaterialSourceHash()
+    frameData.cameraMediumFlags = (ctx->getCommonObjects()->metaWater().cameraMedium().active
+      || (waterMediumHash != 0
+        && waterMediumHash == ctx->getSceneManager().getStartInMediumMaterialSourceHash()))
       ? kCameraMediumWater : 0u;
     std::string gamePostFxTint;
     frameData.gamePostFxTintValid = fork_game_state::GameStateStore::get().tryGet(

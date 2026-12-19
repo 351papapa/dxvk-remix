@@ -12,6 +12,10 @@
 #include "../../util/util_global_time.h"
 #include "rtx_asset_data_manager.h"
 #include "rtx_texture_manager.h"
+#include "rtx_shader_manager.h"
+#include "dxvk_scoped_annotation.h"
+#include "rtx/pass/water_underwater_filter.h"
+#include <rtx_shaders/water_underwater_filter.h>
 #include "imgui/imgui.h"
 #include <Windows.h>
 #include <algorithm>
@@ -27,6 +31,18 @@ void prewarmStartupWaterCausticsPipelines();
 void prewarmStartupWaterFoamPipelines(bool liveWater, bool frustumCulling);
 
 namespace {
+class WaterUnderwaterFilterShader : public ManagedShader {
+  SHADER_SOURCE(WaterUnderwaterFilterShader, VK_SHADER_STAGE_COMPUTE_BIT, water_underwater_filter)
+  PUSH_CONSTANTS(WaterUnderwaterFilterArgs)
+  BEGIN_PARAMETER()
+    SAMPLER2D(WATER_UNDERWATER_FILTER_INPUT)
+    TEXTURE2D(WATER_UNDERWATER_FILTER_HISTORY_READ)
+    RW_TEXTURE2D(WATER_UNDERWATER_FILTER_HISTORY_WRITE)
+    RW_TEXTURE2D(WATER_UNDERWATER_FILTER_OUTPUT)
+  END_PARAMETER()
+};
+PREWARM_SHADER_PIPELINE(WaterUnderwaterFilterShader);
+
 struct ShoreProbeOptions {
   RTX_OPTION("rtx.water", bool, shoreFadeEnable, false, "Trace the opaque bottom and nearby objects at translucent AnimatedWater hits to soften shorelines. Disable to use the original water material without shore probes.");
   RTX_OPTION_ARGS("rtx.water", float, shoreFadeDistance, 10.0f, "Downward ground probe range in world units, raised to cover the animated fade band.", args.minValue = 0.0f);
@@ -89,6 +105,9 @@ void WaterSystem::prewarmShaders() {
     const bool liveWater = RtxOptions::zUp() && gpuSurface();
     prewarmStartupWaterFoamPipelines(liveWater, shoreFoamFrustumCulling());
   }
+  if (underwaterFilterEnabled()) {
+    WaterUnderwaterFilterShader::getShader();
+  }
 }
 
 void WaterSystem::fillShoreProbeArgs(RaytraceArgs& args) {
@@ -118,6 +137,123 @@ void WaterSystem::dispatchLocalCameraProbe(RtxContext& ctx, const Resources::Ray
   if (enabled() && underwaterEnabled()) {
     m_localCamera->dispatch(ctx, output);
   }
+}
+
+void WaterSystem::dispatchUnderwaterFilter(RtxContext* ctx, Resources::RaytracingOutput& rtOutput) {
+  if (!enabled() || !underwaterFilterEnabled()) {
+    m_underwaterFilterHistory[0].reset();
+    m_underwaterFilterHistory[1].reset();
+    m_underwaterFilterHasHistory = false;
+    return;
+  }
+
+  const uint64_t waterHash = parseWaterMediumHash(cameraMediumMaterialHash());
+  const bool inWater = m_cameraMedium.active ||
+    (waterHash != 0 && waterHash == ctx->getSceneManager().getStartInMediumMaterialSourceHash());
+  if (!inWater) {
+    m_underwaterFilterHasHistory = false;
+    return;
+  }
+
+  const Rc<DxvkImage>& srcImage = rtOutput.m_finalOutput.image(Resources::AccessType::Read);
+  if (srcImage == nullptr) {
+    m_underwaterFilterHasHistory = false;
+    return;
+  }
+  const VkExtent3D extent = srcImage->info().extent;
+  if (extent.width == 0 || extent.height == 0) {
+    m_underwaterFilterHasHistory = false;
+    return;
+  }
+
+  const float rawFeedback = underwaterFilterFeedback();
+  const float baseFeedback = std::isfinite(rawFeedback) ? std::clamp(rawFeedback, 0.0f, 0.65f) : 0.0f;
+  const bool useHistory = baseFeedback > 0.0f;
+  const VkExtent3D historyExtent = useHistory ? extent : VkExtent3D { 1u, 1u, 1u };
+  if (m_underwaterFilterHistory[0].image == nullptr ||
+      m_underwaterFilterHistory[1].image == nullptr ||
+      m_underwaterFilterHistory[0].image->info().extent.width != historyExtent.width ||
+      m_underwaterFilterHistory[0].image->info().extent.height != historyExtent.height) {
+    Rc<DxvkContext> baseContext = ctx;
+    m_underwaterFilterHistory[0] = Resources::createImageResource(
+      baseContext, "Water underwater filter history 0", historyExtent, VK_FORMAT_R16G16B16A16_SFLOAT);
+    m_underwaterFilterHistory[1] = Resources::createImageResource(
+      baseContext, "Water underwater filter history 1", historyExtent, VK_FORMAT_R16G16B16A16_SFLOAT);
+    m_underwaterFilterHistoryIndex = 0;
+    m_underwaterFilterHasHistory = false;
+  }
+
+  const uint32_t frameId = m_device->getCurrentFrameId();
+  const float dt = GlobalTime::get().deltaTime();
+  const bool gammaSpace = underwaterFilterGammaSpace();
+  const bool autoFrameRate = underwaterFilterAutoFrameRate();
+  const bool historyValid = useHistory && m_underwaterFilterHasHistory &&
+    (frameId == m_underwaterFilterLastFrame + 1u) &&
+    !ctx->getSceneManager().getCamera().isCameraCut() &&
+    !m_cameraMedium.changed &&
+    (gammaSpace == m_underwaterFilterLastGamma) &&
+    (autoFrameRate == m_underwaterFilterLastAutoFps) &&
+    std::isfinite(dt) && dt > 0.0f && dt <= 0.25f;
+
+  float feedbackWeight = baseFeedback;
+  if (useHistory && historyValid && autoFrameRate) {
+    feedbackWeight = std::pow(baseFeedback, 30.0f * dt);
+  }
+
+  const Vector3 rawTint = underwaterFilterTint();
+  const float rawRipple = underwaterFilterRipple();
+  const float rawRippleSpeed = underwaterFilterRippleSpeed();
+
+  WaterUnderwaterFilterArgs args {};
+  args.width = extent.width;
+  args.height = extent.height;
+  args.invWidth = 1.0f / static_cast<float>(extent.width);
+  args.invHeight = 1.0f / static_cast<float>(extent.height);
+  args.tintR = std::isfinite(rawTint.x) ? std::clamp(rawTint.x, 0.0f, 1.0f) : 1.0f;
+  args.tintG = std::isfinite(rawTint.y) ? std::clamp(rawTint.y, 0.0f, 1.0f) : 1.0f;
+  args.tintB = std::isfinite(rawTint.z) ? std::clamp(rawTint.z, 0.0f, 1.0f) : 1.0f;
+  args.feedbackWeight = historyValid ? feedbackWeight : 0.0f;
+  args.ripple = std::isfinite(rawRipple) ? std::clamp(rawRipple, 0.0f, 4.0f) : 0.0f;
+  args.rippleSpeed = std::isfinite(rawRippleSpeed) ? std::clamp(rawRippleSpeed, 0.0f, 3.0f) : 1.0f;
+  args.timeSeconds = static_cast<float>(GlobalTime::get().absoluteTimeMs()) * 0.001f;
+  args.flags = (gammaSpace ? WATER_UNDERWATER_FILTER_FLAG_GAMMA_SPACE : 0u) |
+               (historyValid ? WATER_UNDERWATER_FILTER_FLAG_HISTORY_VALID : 0u) |
+               (useHistory ? WATER_UNDERWATER_FILTER_FLAG_WRITE_HISTORY : 0u);
+
+  const uint32_t readIdx = m_underwaterFilterHistoryIndex & 1u;
+  const uint32_t writeIdx = readIdx ^ 1u;
+  const Rc<DxvkSampler> linearSampler = ctx->getResourceManager().getSampler(
+    VK_FILTER_LINEAR, VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
+
+  ScopedGpuProfileZone(ctx, "Water Underwater Filter");
+  ctx->setFramePassStage(RtxFramePassStage::PostFX);
+  ctx->setPushConstantBank(DxvkPushConstantBank::RTX);
+  ctx->pushConstants(0, sizeof(args), &args);
+  ctx->bindResourceView(WATER_UNDERWATER_FILTER_INPUT, rtOutput.m_finalOutput.view(Resources::AccessType::Read), nullptr);
+  ctx->bindResourceSampler(WATER_UNDERWATER_FILTER_INPUT, linearSampler);
+  ctx->bindResourceView(WATER_UNDERWATER_FILTER_HISTORY_READ, m_underwaterFilterHistory[readIdx].view, nullptr);
+  ctx->bindResourceView(WATER_UNDERWATER_FILTER_HISTORY_WRITE, m_underwaterFilterHistory[writeIdx].view, nullptr);
+  ctx->bindResourceView(WATER_UNDERWATER_FILTER_OUTPUT, rtOutput.m_postFxIntermediateTexture.view(Resources::AccessType::Write), nullptr);
+  ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, WaterUnderwaterFilterShader::getShader());
+
+  const VkExtent3D workgroups = util::computeBlockCount(
+    extent, VkExtent3D { WATER_UNDERWATER_FILTER_TILE_SIZE, WATER_UNDERWATER_FILTER_TILE_SIZE, 1u });
+  ctx->dispatch(workgroups.width, workgroups.height, workgroups.depth);
+
+  ctx->copyImage(
+    rtOutput.m_finalOutput.image(Resources::AccessType::Write),
+    { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+    { 0, 0, 0 },
+    rtOutput.m_postFxIntermediateTexture.image(Resources::AccessType::Read),
+    { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+    { 0, 0, 0 },
+    extent);
+
+  m_underwaterFilterHistoryIndex = writeIdx;
+  m_underwaterFilterLastFrame = frameId;
+  m_underwaterFilterHasHistory = useHistory;
+  m_underwaterFilterLastGamma = gammaSpace;
+  m_underwaterFilterLastAutoFps = autoFrameRate;
 }
 
 void WaterSystem::updateCameraMedium(const SceneManager& scene) {
@@ -608,6 +744,17 @@ void WaterSystem::showImguiSettings() {
     RemixGui::SliderFloat("Additional storm extinction / m", &CameraWaterParticleOptions::underwaterStormParticleExtinctionPerMeterObject(), 0.0f, 1.0f, "%.3f", flags);
     RemixGui::SliderFloat("Water forward scattering", &underwaterAnisotropyObject(), 0.0f, 0.8f, "%.2f", flags);
     RemixGui::SliderFloat("Underwater max attenuation distance", &underwaterMaxAttenuationDistanceMetersObject(), 0.0f, 500.0f, "%.0f m", flags);
+    ImGui::Separator();
+    RemixGui::Checkbox("Underwater screen filter", &underwaterFilterEnabledObject());
+    ImGui::BeginDisabled(!underwaterFilterEnabled());
+    RemixGui::ColorEdit3("Underwater screen tint", &underwaterFilterTintObject());
+    RemixGui::SliderFloat("Underwater screen feedback", &underwaterFilterFeedbackObject(), 0.0f, 0.65f, "%.2f", flags);
+    RemixGui::SliderFloat("Underwater ripple width", &underwaterFilterRippleObject(), 0.0f, 4.0f, "%.2f", flags);
+    RemixGui::SliderFloat("Underwater ripple speed", &underwaterFilterRippleSpeedObject(), 0.0f, 3.0f, "%.2f", flags);
+    RemixGui::Checkbox("Blend underwater feedback in sRGB", &underwaterFilterGammaSpaceObject());
+    RemixGui::Checkbox("Frame-rate compensated feedback", &underwaterFilterAutoFrameRateObject());
+    ImGui::EndDisabled();
+    ImGui::Separator();
     RemixGui::Checkbox("Reflected caustics above water", &reflectedCausticsEnabledObject());
     RemixGui::SliderFloat("Reflected caustic strength", &reflectedCausticsStrengthObject(), 0.0f, 8.0f, "%.2f", flags);
     ImGui::TextWrapped("Caustic scale and speed also control underwater shafts and reflected caustics.");

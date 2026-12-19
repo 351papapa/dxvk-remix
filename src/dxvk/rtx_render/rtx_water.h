@@ -43,6 +43,7 @@ public:
   static void fillShoreProbeArgs(RaytraceArgs& args);
   float selectLocalCameraWater(const RtCamera& camera, bool available);
   void dispatchLocalCameraProbe(RtxContext& ctx, const Resources::RaytracingOutput& output);
+  void dispatchUnderwaterFilter(RtxContext* ctx, Resources::RaytracingOutput& rtOutput);
   void updateCameraMedium(const SceneManager& scene);
   const WaterMediumState& cameraMedium() const { return m_cameraMedium; }
   const WaterLightSurface& cameraLightSurface() const { return m_cameraLightSurface; }
@@ -150,6 +151,23 @@ private:
   RTX_OPTION_ARGS("rtx.water", float, underwaterSunBloom, 0.0f,
                   "Extra solar disk radiance through the water surface for HDR Bloom. Zero disables the boost. A value of 1 adds one disk's worth of radiance before water attenuation.",
                   args.minValue = 0.0f, args.maxValue = 8.0f);
+  RTX_OPTION("rtx.water", bool, underwaterFilterEnabled, false,
+             "Apply underwater transmission tint, horizontal wave refraction and short temporal feedback when the camera is submerged (ocean or local pools). Independent of VC Trails and Post Processing.");
+  RTX_OPTION("rtx.water", Vector3, underwaterFilterTint, Vector3(0.78f, 1.0f, 0.93f),
+             "Linear RGB transmission tint multiplier for the underwater screen filter. White is neutral.");
+  RTX_OPTION_ARGS("rtx.water", float, underwaterFilterFeedback, 0.18f,
+                  "Fraction of the previous underwater frame blended at the 30 fps reference rate. Zero disables underwater trail feedback.",
+                  args.minValue = 0.0f, args.maxValue = 0.65f);
+  RTX_OPTION_ARGS("rtx.water", float, underwaterFilterRipple, 1.25f,
+                  "Maximum horizontal underwater wave refraction offset in pixels at 640px width. Zero disables image bending.",
+                  args.minValue = 0.0f, args.maxValue = 4.0f);
+  RTX_OPTION_ARGS("rtx.water", float, underwaterFilterRippleSpeed, 1.0f,
+                  "Speed of the underwater horizontal refraction waves.",
+                  args.minValue = 0.0f, args.maxValue = 3.0f);
+  RTX_OPTION("rtx.water", bool, underwaterFilterGammaSpace, true,
+             "Blend underwater screen feedback in gamma-coded sRGB space.");
+  RTX_OPTION("rtx.water", bool, underwaterFilterAutoFrameRate, true,
+             "Compensate underwater screen feedback decay for the current frame rate.");
   RTX_OPTION("rtx.water", float, volumetricCausticsStrength, 0.0f, "Contrast of caustic shafts from the strongest upward directional light in the underwater volume, 0 to 1. Any positive value selects one shared dynamic pattern for projected ocean receivers and that light in the underwater volume; zero keeps the standard receiver pattern. Uses the ocean caustic scale, speed and randomized animation. Pools and reflected caustic patterns retain their own paths. Bounded contrast recovery counters texture filtering; local volume gain is capped at eight. Source-mean normalization does not guarantee total energy conservation under animated warps or mip contrast recovery. Receiver brightness retains its existing pattern bounds, and a black source adds no surface caustics. Requires enabled receiver caustics and a registered GPU water surface. Animated shafts use a shorter lighting history and may show more noise.");
   WaterVolumeCausticsArgs m_volumeCausticsArgs {};
   bool m_volumeCausticsActive = false;
@@ -207,6 +225,12 @@ private:
   std::string m_causticTexturePath;
   Resources::Resource m_causticRadiance;
   bool m_causticsPrepared = false;
+  Resources::Resource m_underwaterFilterHistory[2];
+  uint32_t m_underwaterFilterHistoryIndex = 0;
+  uint32_t m_underwaterFilterLastFrame = 0;
+  bool m_underwaterFilterHasHistory = false;
+  bool m_underwaterFilterLastGamma = true;
+  bool m_underwaterFilterLastAutoFps = true;
   void* m_mapping = nullptr;
   void* m_mutex = nullptr;
   remixapi::water::Controls* m_controls = nullptr;
