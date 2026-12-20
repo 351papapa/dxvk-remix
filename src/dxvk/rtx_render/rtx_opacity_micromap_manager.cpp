@@ -1482,7 +1482,7 @@ namespace dxvk {
     addBarriersForBuiltOMMs(ctx);
   }
 
-  static bool isIndexOfFullyResidentTexture(uint32_t index, const std::vector<TextureRef>& textures) {
+  static bool isIndexOfFullyResidentTexture(uint32_t index, const std::vector<TextureRef>& textures, uint32_t instanceFrameAge = UINT32_MAX) {
     if (index == BINDING_INDEX_INVALID) {
       return false;
     }
@@ -1495,17 +1495,46 @@ namespace dxvk {
 
     // TODO: determine many mips are needed for OMM
     constexpr auto REQUIRED_MIP_COUNT_FOR_OMM = 4;
-    return managed->hasUploadedMips(REQUIRED_MIP_COUNT_FOR_OMM, false);
+    if (!managed->hasUploadedMips(REQUIRED_MIP_COUNT_FOR_OMM, false)) {
+      return false;
+    }
+
+    // Defer OMM baking while a replacement texture is actively streaming to higher mips so we
+    // do not bake throwaway low-mip stub micromaps that immediately trigger [OmmChurn] drop,
+    // rebake, and merged-BLAS rebuild cascades right after initial launch or mod load.
+    const ManagedTexture::State state = managed->m_state.load(std::memory_order_acquire);
+    if (state == ManagedTexture::State::kQueuedForUpload) {
+      return false;
+    }
+    if (state != ManagedTexture::State::kFailed && managed->m_currentMip_begin > 0) {
+      const uint32_t uploadedMips = managed->m_currentMip_end > managed->m_currentMip_begin
+        ? (managed->m_currentMip_end - managed->m_currentMip_begin) : 0u;
+      if (managed->m_requestedMips.load(std::memory_order_acquire) > uploadedMips) {
+        return false;
+      }
+      // Give sampler feedback a bounded window (~90 frames) to promote <= 32x32 preload stubs
+      // before committing a stub-resolution bake; distant textures past this window still bake.
+      if (instanceFrameAge < 90u) {
+        if (const DxvkImageView* view = managed->m_currentMipView.ptr()) {
+          const VkExtent3D ext = view->mipLevelExtent(0);
+          if (std::max(ext.width, ext.height) <= 32u) {
+            return false;
+          }
+        }
+      }
+    }
+    return true;
   }
 
   bool OpacityMicromapManager::areInstanceTexturesResident(const RtInstance& instance, const std::vector<TextureRef>& textures) const {
+    const uint32_t frameAge = instance.getFrameAge();
     // Opacity map not loaded yet
-    if (!isIndexOfFullyResidentTexture(instance.getAlbedoOpacityTextureIndex(), textures))
+    if (!isIndexOfFullyResidentTexture(instance.getAlbedoOpacityTextureIndex(), textures, frameAge))
       return false;
 
     // RayPortal materials use two opacity maps, see if the second one is already loaded
     if (instance.getMaterialType() == MaterialDataType::RayPortal &&
-        !isIndexOfFullyResidentTexture(instance.getSecondaryOpacityTextureIndex(), textures))
+        !isIndexOfFullyResidentTexture(instance.getSecondaryOpacityTextureIndex(), textures, frameAge))
       return false;
 
     return true;
