@@ -15,6 +15,7 @@
 #include "numos/settings.h"
 #include "numos/weather.h"
 
+#include "rtx_numos.h"
 #include "rtx_numos_settings.h"
 #include "rtx_fork_game_state.h"
 #include "../../util/util_env.h"
@@ -727,6 +728,8 @@ namespace dxvk {
     bool held = false;
     bool snap = false;  // the next change of target shows at once
     uint32_t lastSnapRequest = 0;
+    uint32_t lastWorldChangeCount = 0;
+    uint32_t worldChangeSnapFrames = 0;
     Preset heldPreset;
     std::string lastGameWeather, lastGameBlendOutgoing, lastManualPreset, lastLegacyFile;
     numos::Settings tuneBaseline, tuneStart;  // the user's settings, and the look written over them
@@ -1504,6 +1507,13 @@ namespace dxvk {
       s.lastSnapRequest = snapRequestValue;
       s.snap = true;
     }
+    const uint32_t worldChangeValue = RtxNumos::worldChangeCount();
+    if (worldChangeValue != s.lastWorldChangeCount) {
+      s.lastWorldChangeCount = worldChangeValue;
+      s.snap = true;
+      s.held = false;
+      s.worldChangeSnapFrames = 8u;
+    }
     s.base = base;
     const auto volumetricBase = RtxGlobalVolumetrics::baseWeatherState();
     const auto volumetricFor = [&](const Preset* selected) {
@@ -1561,6 +1571,12 @@ namespace dxvk {
     const std::string gameId = gameWeather();
     const std::string manual = preset();
     const bool gameWeatherChanged = gameId != s.lastGameWeather;
+    if (s.worldChangeSnapFrames > 0u) {
+      --s.worldChangeSnapFrames;
+      if (gameWeatherChanged) {
+        s.snap = true;
+      }
+    }
     if (gameWeatherChanged || manual != s.lastManualPreset) {
       s.held = false;  // a new weather from the game or the menu replaces a held seed
       s.lastGameWeather = gameId;

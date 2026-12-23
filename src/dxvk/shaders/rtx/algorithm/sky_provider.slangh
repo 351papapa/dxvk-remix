@@ -11,6 +11,7 @@
 #include "numos/host/numos_host.slangh"
 #include "rtx/algorithm/numos_rasterized_cloud.slangh"
 #include "rtx/algorithm/vc_skybox_sunset.slangh"
+#include "rtx/algorithm/sky_rainbow.slangh"
 
 static const uint kRasterizedSkyWithNumosClouds = 2u;
 
@@ -83,6 +84,8 @@ vec3 skyProviderRasterizedEnvironment(vec3 directionWorld, vec3 matte, bool spec
     sky += rasterizedDuskColorDelta(sky, direction, sun, phase);
   if (includeSkyDisks && cb.skyMode == kRasterizedSkyWithNumosClouds && !cb.domeLightArgs.active)
     sky += numosSkyDisks(direction, skyArgs, cb.isZUp != 0u) * (cb.skyRadianceUnscale * cloudTransmittance);
+  if (cb.skyRainbowAxisAndStrength.w > 1e-4f && !cb.domeLightArgs.active)
+    sky += evalSkyRainbow(direction, cb.skyRainbowAxisAndStrength, cb.skyRainbowParams, sky, true);
   return sky;
 }
 
@@ -106,9 +109,14 @@ vec3 skyProviderRadiance(vec3 directionWorld, uvec2 pixelCoordinate, bool isPrim
     // rtx.skyProvider.argsProbe: green when skyArgs is this frame's AtmosphereArgs, red otherwise.
     return (skyArgs.cloudRenderFrameIdx | 0x80000000u) == cb.skyArgsProbe ? vec3(0.0f, 4.0f, 0.0f) : vec3(4.0f, 0.0f, 0.0f);
   }
-  return evalSkyRadiance(directionWorld, skyArgs, pixelCoordinate, cb.frameIdx, cb.isZUp != 0, isPrimaryRay,
-                         applySkyIndirectScale, skyDisks)
-       * cb.skyRadianceUnscale;
+  vec3 sky = evalSkyRadiance(directionWorld, skyArgs, pixelCoordinate, cb.frameIdx, cb.isZUp != 0, isPrimaryRay,
+                             applySkyIndirectScale, skyDisks)
+           * cb.skyRadianceUnscale;
+  if (!isPrimaryRay && !applySkyIndirectScale && cb.skyRainbowAxisAndStrength.w > 1e-4f && !cb.domeLightArgs.active)
+  {
+    sky += evalSkyRainbow(directionWorld, cb.skyRainbowAxisAndStrength, cb.skyRainbowParams, sky, true);
+  }
+  return sky;
 }
 
 // Returns the solar disk alone so an underwater highlight can feed HDR Bloom without brightening the sky.

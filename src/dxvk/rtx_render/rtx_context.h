@@ -362,6 +362,7 @@ namespace dxvk {
     void dispatchDebugView(Rc<DxvkImage>& srcImage, const Resources::RaytracingOutput& rtOutput, bool captureScreenImage);
     void dispatchObjectPicking(Resources::RaytracingOutput& rtOutput, const VkExtent3D& srcExtent, const VkExtent3D& targetExtent);
     void dispatchFrameInterpolation(const Rc<DxvkImage>& finalOutput);
+    void dispatch2dFrameInterpolation(const Rc<DxvkImage>& targetImage);
     void dispatchScreenOverlay(Resources::RaytracingOutput& rtOutput);
     void updateMetrics(const float gpuIdleTimeMilliseconds) const;
     void rasterizeToSkyMatte(const frontend::RasterDrawInfo& info, const std::function<void(const frontend::RasterPass&)>& draw,
@@ -380,6 +381,7 @@ namespace dxvk {
 
     uint32_t m_frameLastInjected = kInvalidFrameIndex;
     uint32_t m_frameLastGameOutput = kInvalidFrameIndex;
+    bool m_lastFrameUsed2dDlfg = false;
     Rc<DxvkImage> m_lastGameOutputImage;
     bool m_lastGameOutputGammaEncoded = true;
     bool m_captureStateForRTX = true;

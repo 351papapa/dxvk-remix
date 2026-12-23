@@ -34,6 +34,7 @@
 #include "rtx/pass/post_fx/post_fx.h"
 #include "rtx/pass/ntsc/ntsc_vhs.h"
 #include "rtx/pass/post_fx/lens_rain.h"
+#include "rtx_numos.h"
 #include "rtx_numos_weather.h"
 #include "rtx_water.h"
 #include "rtx_fork_game_state.h"
@@ -449,11 +450,40 @@ namespace dxvk {
     const float frameDt = GlobalTime::get().deltaTime();
     const float dt = std::isfinite(frameDt) ? std::clamp(frameDt, 0.0f, 0.1f) : 0.0f;
     const bool firstFrame = !m_lensRainInitialized;
-    const bool resume = firstFrame || timeMs < m_lensRainLastTimeMs
+    bool worldReset = false;
+    {
+      struct LensRainResetState {
+        const DxvkPostFx* owner = nullptr;
+        uint32_t lastWorldChangeCount = 0;
+        uint32_t lastWeatherSnapRequest = 0;
+        uint64_t lastClearEpoch = 0;
+      };
+      static LensRainResetState s_lensReset;
+      const uint32_t curWorldChange = RtxNumos::worldChangeCount();
+      const uint32_t curWeatherSnap = NumosWeather::snapRequest();
+      const uint64_t curClearEpoch = ctx->getSceneManager().clearEpoch();
+      if (s_lensReset.owner != this) {
+        s_lensReset.owner = this;
+        s_lensReset.lastWorldChangeCount = curWorldChange;
+        s_lensReset.lastWeatherSnapRequest = curWeatherSnap;
+        s_lensReset.lastClearEpoch = curClearEpoch;
+      } else if (curWorldChange != s_lensReset.lastWorldChangeCount ||
+                 curWeatherSnap != s_lensReset.lastWeatherSnapRequest ||
+                 curClearEpoch != s_lensReset.lastClearEpoch) {
+        s_lensReset.lastWorldChangeCount = curWorldChange;
+        s_lensReset.lastWeatherSnapRequest = curWeatherSnap;
+        s_lensReset.lastClearEpoch = curClearEpoch;
+        worldReset = true;
+      }
+    }
+    const bool resume = firstFrame || worldReset || timeMs < m_lensRainLastTimeMs
       || timeMs - m_lensRainLastTimeMs > 250;
     m_lensRainLastTimeMs = timeMs;
     m_lensRainInitialized = true;
-    if (firstFrame) {
+    if (firstFrame || worldReset) {
+      if (worldReset) {
+        m_screenLensDrops.consume();
+      }
       m_lensRainAmount = 0.0f;
       m_lensRainDropCount = 0;
       m_lensRainAspect = 0.0f;

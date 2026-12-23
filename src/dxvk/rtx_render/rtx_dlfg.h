@@ -302,6 +302,10 @@ namespace dxvk {
     void setHudLessFormat(VkFormat format, VkColorSpaceKHR colorSpace, VkExtent2D extent);
     Rc<DxvkImage> copyHudLessColor(Rc<DxvkContext> ctx, const Rc<DxvkImage>& source);
     Rc<DxvkImageView> getHudLessView(const Rc<DxvkImage>& image) const;
+    bool getOrCreateZeroMotionGuides(Rc<DxvkContext> ctx,
+                                     VkExtent3D extent,
+                                     Rc<DxvkImageView>& outMotionVectors,
+                                     Rc<DxvkImageView>& outDepth);
 
     bool dispatch(Rc<DxvkContext> ctx,
                   DxvkDLFGCommandList* commandList,
@@ -357,6 +361,8 @@ namespace dxvk {
                "With this option enabled, glossy vehicle paint and glass keep the surface's own motion and depth instead, eliminating high-speed PSR ghosting. The denoiser and ray reconstruction keep PSR values.");
     RTX_OPTION("rtx.dlfg", bool, useHudLessColor, true,
                "Provide a HUD-less copy of the Remix output (DLSSG.HUDLess) to DLSS Frame Generation so 2D UI/HUD elements are not warped or smeared by scene motion vectors.");
+    RTX_OPTION("rtx.dlfg", bool, interpolate2dFrames, true,
+               "Keep DLSS Frame Generation active on pure-2D frames without a 3D camera (such as save loading screens, pause menus, and black cutscene transitions) using zero motion vectors and flat depth so output FPS does not drop out of FG.");
 
   private:
     static constexpr uint32_t kHudLessRingSize = 6;
@@ -378,6 +384,12 @@ namespace dxvk {
     VkExtent2D m_hudLessExtent = { 0, 0 };
     std::array<HudLessSlot, kHudLessRingSize> m_hudLessRing;
     uint32_t m_hudLessIndex = 0;
+
+    mutable std::mutex m_zeroGuidesMutex;
+    Rc<DxvkImage> m_zeroMvImage;
+    Rc<DxvkImageView> m_zeroMvView;
+    Rc<DxvkImage> m_zeroDepthImage;
+    Rc<DxvkImageView> m_zeroDepthView;
     
     DxvkDLFGCommandListArray m_dlfgEvalCommandLists;
 

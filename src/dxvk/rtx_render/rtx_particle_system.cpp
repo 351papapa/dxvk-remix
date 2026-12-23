@@ -27,6 +27,7 @@
 #include "dxvk_scoped_annotation.h"
 #include "dxvk_context.h"
 #include "rtx_context.h"
+#include "rtx_numos.h"
 #include "rtx_precipitation.h"
 #include "rtx_fork_hooks.h"
 #include "rtx_imgui.h"
@@ -185,7 +186,9 @@ namespace dxvk {
 
   RtxParticleSystemManager::ConservativeCounter::ConservativeCounter(DxvkContext* ctx, const uint32_t framesInFlight, const uint32_t upperBound)
     : m_framesInFlight(framesInFlight)
-    , m_upperBound(upperBound) {
+    , m_upperBound(upperBound)
+    , m_slotWriteFrame(framesInFlight, kInvalidFrameIndex)
+    , m_slotPending(framesInFlight, 0u) {
     const Rc<DxvkDevice>& device = ctx->getDevice();
     DxvkBufferCreateInfo info;
     info.size = sizeof(int);
@@ -198,7 +201,11 @@ namespace dxvk {
     info.size *= framesInFlight;
     info.access = VK_ACCESS_TRANSFER_WRITE_BIT;
     info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    m_countsHost = device->createBuffer(info, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, DxvkMemoryStats::Category::RTXBuffer, "RTX Particles - ConservativeCounter HOST Buffer");
+    m_countsHost = device->createBuffer(
+      info,
+      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+      DxvkMemoryStats::Category::RTXBuffer,
+      "RTX Particles - ConservativeCounter HOST Buffer");
     memset(m_countsHost->mapPtr(0), 0, info.size);
   }
 
@@ -208,30 +215,40 @@ namespace dxvk {
 
     // copy the GPU data into host data - will be ready at some future frame
     const uint32_t currentIdx = frameIdx % m_framesInFlight;
+    assert(!m_slotPending[currentIdx]);
     ctx->copyBuffer(m_countsHost, sizeof(int) * currentIdx, m_countGpu, 0, sizeof(int));
+    m_slotWriteFrame[currentIdx] = frameIdx;
+    m_slotPending[currentIdx] = 1u;
   }
 
   uint32_t RtxParticleSystemManager::ConservativeCounter::preSimulation(DxvkContext* ctx, uint32_t cpuSpawns, uint32_t frameIdx) {
     // only re-read from GPU once per frame slot
     assert(m_frameLastCounted == kInvalidFrameIndex || m_frameLastCounted < frameIdx);
 
-    // read back the GPU-written counter for this slot
+    // Drain every retired GPU death-delta slot at most once. Tracking per-slot pending state
+    // prevents double-subtraction (and uint32_t underflow -> 4B-thread dispatch stalls) when
+    // injectRTX skips frames during pause menus, loading screens, or save reloads.
     const int* gpuData = reinterpret_cast<int*>(m_countsHost->mapPtr(0));
-
-    // track all GPU subtractions (deaths) between current and previous frame - just in case frames are skipped for some reason
-    const uint32_t end = frameIdx;
-    const uint32_t begin = std::max(m_frameLastCounted + 1, frameIdx - m_framesInFlight);
-    for(uint32_t i = begin ; i<= end ; i++) {
-      int gpuDeaths = gpuData[i % m_framesInFlight];
-      cachedTotal += gpuDeaths;
+    for (uint32_t s = 0; s < m_framesInFlight; ++s) {
+      if (m_slotPending[s] && (frameIdx - m_slotWriteFrame[s]) >= m_framesInFlight) {
+        const int gpuDeaths = gpuData[s];
+        if (gpuDeaths < 0) {
+          cachedTotal += gpuDeaths;
+        }
+        m_slotPending[s] = 0u;
+      }
     }
 
     // tally the CPU additions (spawns)
-    cachedTotal += cpuSpawns;
+    cachedTotal += static_cast<int>(cpuSpawns);
 
-    // safety checks to ensure things working as expected
-    assert(cachedTotal >= 0);
-    assert(cachedTotal <= m_upperBound);
+    // Clamp even in release builds so a stale or drifted counter can never underflow uint32_t
+    // and dispatch billions of compute workgroups.
+    if (cachedTotal < 0 || cachedTotal > static_cast<int>(m_upperBound)) {
+      ONCE(Logger::warn(str::format("[Particles] Clamped conservative counter from ", cachedTotal,
+        " to [0, ", m_upperBound, "] on frame ", frameIdx)));
+      cachedTotal = std::clamp(cachedTotal, 0, static_cast<int>(m_upperBound));
+    }
 
     // clear out the GPU buffer to ready for current frame of simulation data
     ctx->clearBuffer(m_countGpu, 0, sizeof(int), 0);
@@ -239,7 +256,7 @@ namespace dxvk {
     // we use this for safety checks
     m_frameLastCounted = frameIdx;
 
-    return cachedTotal;
+    return static_cast<uint32_t>(cachedTotal);
   }
 
   RtxParticleSystemManager::RtxParticleSystemManager(DxvkDevice* device)
@@ -733,6 +750,31 @@ namespace dxvk {
     m_spawnContexts.emplace_back(std::move(spawnCtx));
   }
 
+  void RtxParticleSystemManager::handleWorldChange(RtxContext* ctx) {
+    if (ctx == nullptr) {
+      return;
+    }
+    const uint32_t curWorldChange = RtxNumos::worldChangeCount();
+    const uint64_t curClearEpoch = ctx->getSceneManager().clearEpoch();
+    if (!m_worldStateInitialized) {
+      m_worldStateInitialized = true;
+      m_lastWorldChangeCount = curWorldChange;
+      m_lastClearEpoch = curClearEpoch;
+      return;
+    }
+    if (curWorldChange != m_lastWorldChangeCount || curClearEpoch != m_lastClearEpoch) {
+      m_lastWorldChangeCount = curWorldChange;
+      m_lastClearEpoch = curClearEpoch;
+      if (!m_particleSystems.empty() || !m_spawnContexts.empty()) {
+        Logger::info(str::format("[Particles] Reset ", m_particleSystems.size(),
+          " active particle system(s) on world change (worldChange=", curWorldChange,
+          ", clearEpoch=", curClearEpoch, ")"));
+      }
+      m_particleSystems.clear();
+      m_spawnContexts.clear();
+    }
+  }
+
   void RtxParticleSystemManager::simulate(RtxContext* ctx) {
     if (!enable() || !m_initialized) {
       m_spawnContexts.clear();
@@ -740,6 +782,8 @@ namespace dxvk {
       m_spawnContextsBuffer = nullptr;
       return;
     }
+
+    handleWorldChange(ctx);
 
     ScopedGpuProfileZone(ctx, "Rtx Particle Simulation");
 
@@ -846,13 +890,16 @@ namespace dxvk {
           particleSystem.spawnParticleOffset = 0;
         } else {
           // Update some constants on the system based on our counters
-          particleSystem.particleCount = conservativeCount->preSimulation(ctx, particleSystem.spawnParticleCount, frameIdx);
-
           const uint32_t max = particleSystem.desc.maxNumParticles;
+          particleSystem.particleCount = std::min(
+            conservativeCount->preSimulation(ctx, particleSystem.spawnParticleCount, frameIdx),
+            max);
+          particleSystem.spawnParticleCount = std::min(particleSystem.spawnParticleCount, particleSystem.particleCount);
+
           const uint32_t head = particleSystem.particleHeadOffset;
 
           particleSystem.particleTailOffset = (head + max - particleSystem.particleCount) % max;
-          particleSystem.simulateParticleCount = (particleSystem.particleCount - particleSystem.spawnParticleCount);
+          particleSystem.simulateParticleCount = particleSystem.particleCount - particleSystem.spawnParticleCount;
         }
 
         if (particleSystem.particleCount == 0) {

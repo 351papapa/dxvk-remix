@@ -63,6 +63,8 @@ namespace dxvk {
       const uint32_t m_upperBound;
 
       uint32_t m_frameLastCounted = kInvalidFrameIndex;
+      std::vector<uint32_t> m_slotWriteFrame;
+      std::vector<uint8_t> m_slotPending;
 
       Rc<DxvkBuffer> m_countGpu;
       Rc<DxvkBuffer> m_countsHost; // copy target to access counts on the CPU - buffer contains entire "frames in flight" data (offset)
@@ -197,6 +199,9 @@ namespace dxvk {
 
     std::vector<SpawnContext> m_spawnContexts;
     bool m_initialized = false;
+    bool m_worldStateInitialized = false;
+    uint32_t m_lastWorldChangeCount = 0;
+    uint64_t m_lastClearEpoch = 0;
 
     RTX_OPTION("rtx.particles", bool, contactDiagnostics, false, "Log delayed GPU spawn and contact counters every 30 frames for validation.");
     RTX_OPTION("rtx.particles", fast_unordered_set, waterContactEmitterMeshes, {}, "API mesh hashes projected onto Water Texture surfaces or rendered wetness puddles at spawn. Dry contacts emit nothing.");
@@ -315,6 +320,12 @@ namespace dxvk {
       * \param renderMaterialData The material preference to apply to particle system
       */
     void spawnParticles(DxvkContext* ctx, const RtxParticleSystemDesc& desc, const uint32_t instanceIdx, const uint64_t instanceUid, const SceneDraw& drawCallState, const MaterialData& overrideMaterial);
+
+    /**
+      * Resets active GPU particle systems on save reload / world change so stale
+      * weather or scene particles from the previous world do not persist.
+      */
+    void handleWorldChange(RtxContext* ctx);
 
     /**
       * Issues the draw state (vertex buffer, index buffer) for rendering particles

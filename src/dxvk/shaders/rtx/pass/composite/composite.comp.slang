@@ -59,6 +59,7 @@
 
 #include "rtx/algorithm/volume_composite_helpers.slangh"
 #include "rtx/algorithm/accumulate.slangh"
+#include "rtx/algorithm/sky_rainbow.slangh"
 #include "rtx/pass/sparse_rendering/sparse_rendering.slangh"
 #include "rtx/pass/sparse_rendering/compact_active_pixels.slangh"
 // The host include overlay reads both grouped HAZE bitsets and legacy light indices.
@@ -1991,6 +1992,30 @@ vec4 compositeResult(
 
   if (!cloudsOverRasterizedSky) {
     applySkyContribution(pixelCoordinate, primaryRayDirections, primaryMiss, radianceScale, volumeAttenuation, radianceOutput);
+  }
+
+  // Physically inspired post-rain double rainbow (both NUMOS and Skybox modes).
+  // PSR surfaces (water/glass/mirrors) evaluate the reflected rainbow along their traced reflection ray in sky_provider.slangh.
+  if (!performedPSR && cb.skyRainbowAxisAndStrength.w > 1e-4f &&
+      cb.skyCameraInMedium == 0 && !cb.domeLightArgs.active)
+  {
+    const float rainbowDepthVis = primaryMiss
+      ? 1.0f
+      : 0.45f * smoothstep(220.0f, 750.0f, viewDistance);
+    if (rainbowDepthVis > 1e-4f)
+    {
+      const vec3 rainbowDelta = evalSkyRainbow(
+        primaryRayDirections.worldDirection,
+        cb.skyRainbowAxisAndStrength,
+        cb.skyRainbowParams,
+        radianceOutput,
+        false) * (primaryAttenuation * rainbowDepthVis);
+      radianceOutput += rainbowDelta;
+      if (trackSkyLayer)
+      {
+        radianceLayer += rainbowDelta;
+      }
+    }
   }
 
   // Apply fog

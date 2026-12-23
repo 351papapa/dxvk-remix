@@ -6,18 +6,25 @@ layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 layout(set = 0, binding = 0) uniform sampler2D uBackbuffer;
 layout(set = 0, binding = 1) uniform sampler2D uHudLess;
 layout(set = 0, binding = 2) uniform image2D   uOutput;
+layout(std430, set = 0, binding = 3) readonly buffer FadeState {
+  vec4  curFade;   // xyz = bias b, w = scale s
+  vec4  prevFade;  // xyz = prev bias b, w = prev scale s
+  uvec4 meta;      // x = curActive, y = prevActive, z = inlierCount, w = changedCount
+} state;
 
 layout(push_constant) uniform PushConstants {
   uint  width;
   uint  height;
   float threshLow;
   float threshHigh;
+  float interpT;
 } pc;
 
-float pixelUiDiff(ivec2 p) {
-  vec3 bb = texelFetch(uBackbuffer, p, 0).rgb;
-  vec3 hl = texelFetch(uHudLess,    p, 0).rgb;
-  vec3 d  = abs(bb - hl);
+float pixelUiDiff(ivec2 p, float curS, vec3 curB) {
+  vec3 bb  = texelFetch(uBackbuffer, p, 0).rgb;
+  vec3 hl  = texelFetch(uHudLess,    p, 0).rgb;
+  vec3 exp = clamp(hl * curS + curB, vec3(0.0), vec3(1.0));
+  vec3 d   = abs(bb - exp);
   return max(d.r, max(d.g, d.b));
 }
 
@@ -27,28 +34,46 @@ void main() {
     return;
   }
 
+  bool  curActive  = (state.meta.x != 0u);
+  bool  prevActive = (state.meta.y != 0u);
+  float curS       = curActive  ? state.curFade.w    : 1.0;
+  vec3  curB       = curActive  ? state.curFade.xyz  : vec3(0.0);
+  float prevS      = prevActive ? state.prevFade.w   : 1.0;
+  vec3  prevB      = prevActive ? state.prevFade.xyz : vec3(0.0);
+
   vec4  bb   = texelFetch(uBackbuffer, px, 0);
   vec3  hl   = texelFetch(uHudLess,    px, 0).rgb;
-  vec3  d    = abs(bb.rgb - hl);
+  vec3  expC = clamp(hl * curS + curB, vec3(0.0), vec3(1.0));
+  vec3  d    = abs(bb.rgb - expC);
   float maxD = max(d.r, max(d.g, d.b));
 
-  float invRange = 1.0 / max(pc.threshHigh - pc.threshLow, 1e-5);
-  float mask     = clamp((maxD - pc.threshLow) * invRange, 0.0, 1.0);
+  // Allow minimal 8-bit blend rounding slack when matching an estimated full-screen fade.
+  float tLow     = curActive ? max(pc.threshLow,  2.0 / 255.0) : pc.threshLow;
+  float tHigh    = curActive ? max(pc.threshHigh, 4.5 / 255.0) : pc.threshHigh;
+  float invRange = 1.0 / max(tHigh - tLow, 1e-5);
+  float mask     = clamp((maxD - tLow) * invRange, 0.0, 1.0);
 
   // Close accidental 1-pixel color-coincidence holes strictly inside UI regions
   // (requires both opposite neighbors to be UI so boundaries never expand outward).
   if (mask < 1.0) {
     ivec2 maxP  = ivec2(int(pc.width) - 1, int(pc.height) - 1);
-    float dL    = pixelUiDiff(max(px + ivec2(-1,  0), ivec2(0)));
-    float dR    = pixelUiDiff(min(px + ivec2( 1,  0), maxP));
-    float dU    = pixelUiDiff(max(px + ivec2( 0, -1), ivec2(0)));
-    float dD    = pixelUiDiff(min(px + ivec2( 0,  1), maxP));
+    float dL    = pixelUiDiff(max(px + ivec2(-1,  0), ivec2(0)), curS, curB);
+    float dR    = pixelUiDiff(min(px + ivec2( 1,  0), maxP),     curS, curB);
+    float dU    = pixelUiDiff(max(px + ivec2( 0, -1), ivec2(0)), curS, curB);
+    float dD    = pixelUiDiff(min(px + ivec2( 0,  1), maxP),     curS, curB);
     float fillD = max(min(dL, dR), min(dU, dD));
-    mask        = max(mask, clamp((fillD - pc.threshLow) * invRange, 0.0, 1.0));
+    mask        = max(mask, clamp((fillD - tLow) * invRange, 0.0, 1.0));
   }
 
-  if (mask > 0.0) {
+  bool anyFade = curActive || prevActive;
+  if (mask > 0.0 || anyFade) {
     vec4 interp = imageLoad(uOutput, px);
-    imageStore(uOutput, px, vec4(mix(interp.rgb, bb.rgb, mask), interp.a));
+    vec3 scene  = interp.rgb;
+    if (anyFade) {
+      float sT = mix(prevS, curS, pc.interpT);
+      vec3  bT = mix(prevB, curB, pc.interpT);
+      scene    = clamp(scene * sT + bT, vec3(0.0), vec3(1.0));
+    }
+    imageStore(uOutput, px, vec4(mix(scene, bb.rgb, mask), interp.a));
   }
 }

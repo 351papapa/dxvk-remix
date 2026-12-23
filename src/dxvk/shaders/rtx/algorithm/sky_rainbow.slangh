@@ -1,0 +1,84 @@
+#pragma once
+
+#include "rtx/utility/color.slangh"
+
+float skyRainbowGauss(float x, float center, float sigma)
+{
+  const float d = (x - center) / sigma;
+  return exp(-0.5f * d * d);
+}
+
+// Physically inspired primary (~40.3..42.5 deg) and secondary (~50.5..53.0 deg)
+// double rainbow centered around the antisolar axis (axisAndStrength.xyz).
+//   axisAndStrength: xyz = unit antisolar direction (world space), w = strength (0 = off)
+//   params:          x = mode-calibrated pre-exposed sky radiance floor,
+//                    y = 1.0 when Z-up (0.0 when Y-up),
+//                    z = secondary bow relative weight,
+//                    w = reserved
+vec3 evalSkyRainbow(
+  vec3 viewDirWorld,
+  vec4 axisAndStrength,
+  vec4 params,
+  vec3 backdropRadiance,
+  bool isReflection)
+{
+  const float strength = axisAndStrength.w;
+  if (strength <= 1e-4f)
+  {
+    return vec3(0.0f);
+  }
+
+  const vec3 dir = normalize(viewDirWorld);
+  const float up = params.y > 0.5f ? dir.z : dir.y;
+  // Softly dissolve near sea-level mist and stay strictly above the horizon.
+  const float horizonFade = smoothstep(-0.01f, 0.08f, up);
+  if (horizonFade <= 1e-4f)
+  {
+    return vec3(0.0f);
+  }
+
+  const float cosTheta = clamp(dot(dir, axisAndStrength.xyz), -1.0f, 1.0f);
+  const float deg = acos(cosTheta) * 57.2957795f;
+  if (deg < 35.0f || deg > 56.0f)
+  {
+    return vec3(0.0f);
+  }
+
+  // Primary rainbow: violet inner edge (40.35 deg) -> red outer edge (42.48 deg).
+  vec3 primary = vec3(0.0f);
+  primary += vec3(0.46f, 0.08f, 0.98f) * (0.64f * skyRainbowGauss(deg, 40.35f, 0.30f)); // Violet
+  primary += vec3(0.06f, 0.34f, 1.00f) * (0.80f * skyRainbowGauss(deg, 40.72f, 0.31f)); // Blue
+  primary += vec3(0.04f, 0.84f, 0.96f) * (0.86f * skyRainbowGauss(deg, 41.08f, 0.31f)); // Cyan
+  primary += vec3(0.14f, 0.98f, 0.24f) * (0.92f * skyRainbowGauss(deg, 41.44f, 0.32f)); // Green
+  primary += vec3(1.00f, 0.90f, 0.06f) * (0.98f * skyRainbowGauss(deg, 41.80f, 0.33f)); // Yellow
+  primary += vec3(1.00f, 0.40f, 0.03f) * (0.94f * skyRainbowGauss(deg, 42.14f, 0.34f)); // Orange
+  primary += vec3(1.00f, 0.08f, 0.03f) * (0.86f * skyRainbowGauss(deg, 42.48f, 0.40f)); // Red
+
+  // Subtle supernumerary / interior mist brightening inside the primary bow.
+  const float interiorMask = smoothstep(35.0f, 39.8f, deg) * (1.0f - smoothstep(39.8f, 41.2f, deg));
+  const vec3 interiorGlow = vec3(0.95f, 0.97f, 1.00f) * (0.045f * interiorMask);
+
+  // Secondary rainbow (reversed order: red inner 50.55 deg -> violet outer 52.95 deg).
+  vec3 secondary = vec3(0.0f);
+  const float secScale = params.z;
+  if (secScale > 1e-4f && deg > 48.5f && deg < 55.5f)
+  {
+    secondary += vec3(1.00f, 0.12f, 0.04f) * (0.86f * skyRainbowGauss(deg, 50.55f, 0.50f)); // Red (inner)
+    secondary += vec3(1.00f, 0.80f, 0.06f) * (0.92f * skyRainbowGauss(deg, 51.15f, 0.50f)); // Yellow-Orange
+    secondary += vec3(0.14f, 0.96f, 0.30f) * (0.86f * skyRainbowGauss(deg, 51.75f, 0.50f)); // Green
+    secondary += vec3(0.06f, 0.42f, 1.00f) * (0.78f * skyRainbowGauss(deg, 52.35f, 0.50f)); // Blue
+    secondary += vec3(0.46f, 0.10f, 0.96f) * (0.62f * skyRainbowGauss(deg, 52.95f, 0.54f)); // Violet (outer)
+  }
+
+  const vec3 spectrum = primary + interiorGlow + secondary * secScale;
+
+  // Exposure-adaptive radiance: stays vivid against dark retreating storm clouds (via floor)
+  // and scales naturally against bright sunlit skies without clipping bright clouds to white.
+  const float backLuma = calcBt709Luminance(max(backdropRadiance, vec3(0.0f)));
+  const float floorLuma = max(params.x, 1e-5f);
+  const float refLuma = max(backLuma * 0.70f + floorLuma * 0.30f, floorLuma * 0.90f);
+  const float brightCloudDamp = 1.0f / (1.0f + 0.10f * max(backLuma / floorLuma - 3.0f, 0.0f));
+  const float reflBoost = isReflection ? 1.25f : 1.0f;
+
+  return spectrum * (0.42f * strength * horizonFade * refLuma * brightCloudDamp * reflBoost);
+}

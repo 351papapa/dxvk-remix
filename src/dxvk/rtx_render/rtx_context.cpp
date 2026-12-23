@@ -34,6 +34,8 @@
 #include "rtx_context.h"
 #include "rtx_fork_game_state.h"
 #include "rtx_vc_skybox_sunset.h"
+#include "rtx_sky_rainbow.h"
+#include <numos/renderer.h>
 #include "rtx_session_log.h"
 #include "rtx_asset_exporter.h"
 #include "rtx_options.h"
@@ -681,6 +683,11 @@ namespace dxvk {
     // Note: Only engage ray tracing when it is enabled, the camera is valid and when no shaders are currently being compiled asynchronously (as
     // trying to render before shaders are done compiling will cause Remix to block).
     if (isRaytracingEnabled && isCameraValid && !asyncShaderCompilationActive) {
+      if (m_lastFrameUsed2dDlfg) {
+        // Reset temporal & DLSS-G history when returning from pure-2D menu/loading interpolation to 3D.
+        m_resetHistory = true;
+        m_lastFrameUsed2dDlfg = false;
+      }
       if (targetImage == nullptr) {
         targetImage = m_state.om.renderTargets.color[0].view->image();  
       }
@@ -712,6 +719,7 @@ namespace dxvk {
       }
 
       RtxParticleSystemManager& particles = m_device->getCommon()->metaParticleSystem();
+      particles.handleWorldChange(this);
       particles.submitDrawState(this);
 
       this->spillRenderPass(false);
@@ -1118,6 +1126,12 @@ namespace dxvk {
         : !imageFormatInfo(targetImage->info().format)->flags.test(DxvkFormatFlag::ColorSpaceSrgb);
       m_common->metaPostFx().dispatchPendingScreenLensDrops(this, targetImage, targetGammaEncoded);
       m_lastGameOutputImage = nullptr;
+
+      // Keep DLSS-G running on pure-2D frames without a 3D camera (loading screens, pause menus,
+      // pure-black cutscene transitions) so transitions never drop out of frame generation.
+      if (m_frameLastInjected != m_device->getCurrentFrameId()) {
+        dispatch2dFrameInterpolation(targetImage);
+      }
     }
 
 #ifdef REMIX_DEVELOPMENT
@@ -2140,11 +2154,47 @@ namespace dxvk {
     WetnessOptions::fillPetrolPuddleParams(constants.petrolPuddleArgs, GlobalTime::get().absoluteTimeMs());
     weather.fillWetnessArgs(constants.wetnessArgs);
     WetnessOptions::sanitizePuddleParams(constants.wetnessArgs);
-    constants.wetnessArgs.rainIntensity = constants.wetnessArgs.weatherWetness;
-    const bool retainWetness = WetnessOptions::enabled() && WetnessOptions::surfaceRetentionEnabled()
-      && constants.wetnessArgs.weatherWetnessActive == 65535u;
-    constants.wetnessArgs.weatherWetness = m_surfaceWetness.update(constants.wetnessArgs.rainIntensity,
-      GlobalTime::get().deltaTime(), WetnessOptions::surfaceHoldSeconds(), WetnessOptions::surfaceDrySeconds(), retainWetness);
+    {
+      struct SurfaceWetnessResetState {
+        const RtxContext* owner = nullptr;
+        uint32_t lastWorldChangeCount = 0;
+        uint32_t lastWeatherSnapRequest = 0;
+        uint64_t lastClearEpoch = 0;
+        uint32_t resetGraceFrames = 0;
+      };
+      static SurfaceWetnessResetState s_wetnessReset;
+      const uint32_t curWorldChange = RtxNumos::worldChangeCount();
+      const uint32_t curWeatherSnap = NumosWeather::snapRequest();
+      const uint64_t curClearEpoch = getSceneManager().clearEpoch();
+      if (s_wetnessReset.owner != this) {
+        s_wetnessReset.owner = this;
+        s_wetnessReset.lastWorldChangeCount = curWorldChange;
+        s_wetnessReset.lastWeatherSnapRequest = curWeatherSnap;
+        s_wetnessReset.lastClearEpoch = curClearEpoch;
+        s_wetnessReset.resetGraceFrames = 0;
+      } else if (curWorldChange != s_wetnessReset.lastWorldChangeCount ||
+                 curWeatherSnap != s_wetnessReset.lastWeatherSnapRequest ||
+                 curClearEpoch != s_wetnessReset.lastClearEpoch) {
+        s_wetnessReset.lastWorldChangeCount = curWorldChange;
+        s_wetnessReset.lastWeatherSnapRequest = curWeatherSnap;
+        s_wetnessReset.lastClearEpoch = curClearEpoch;
+        m_surfaceWetness.reset();
+        // Keep surface-wetness retention disabled for a brief grace window after save load / world change
+        // so stale pre-load weather frames cannot immediately re-latch old rain wetness.
+        s_wetnessReset.resetGraceFrames = 8u;
+        Logger::info(str::format("[Wetness] Reset retained surface wetness (worldChange=", curWorldChange,
+          ", weatherSnap=", curWeatherSnap, ", clearEpoch=", curClearEpoch, ")"));
+      }
+      const bool inResetGrace = s_wetnessReset.resetGraceFrames > 0u;
+      if (inResetGrace) {
+        --s_wetnessReset.resetGraceFrames;
+      }
+      constants.wetnessArgs.rainIntensity = constants.wetnessArgs.weatherWetness;
+      const bool retainWetness = !inResetGrace && WetnessOptions::enabled() && WetnessOptions::surfaceRetentionEnabled()
+        && constants.wetnessArgs.weatherWetnessActive == 65535u;
+      constants.wetnessArgs.weatherWetness = m_surfaceWetness.update(constants.wetnessArgs.rainIntensity,
+        GlobalTime::get().deltaTime(), WetnessOptions::surfaceHoldSeconds(), WetnessOptions::surfaceDrySeconds(), retainWetness);
+    }
     // Skip per-hit rain and puddle work if authored weather fully overrides the surface
     // tags and neither current rain nor retained wetness remains. Shore wetting is separate.
     if (constants.wetnessArgs.weatherWetnessActive == 65535u
@@ -2272,6 +2322,111 @@ namespace dxvk {
     recordGpuStageTiming("RaytraceArgsBeforeAtmosphere");
     getCommonObjects()->metaNumos().beginFrame(*this, constants);
     recordGpuStageTiming("AtmosphereFinish");
+
+    // Post-rain double rainbow (shared across NUMOS, Skybox+NUMOS clouds, pure Skybox, and specular reflections).
+    {
+      constants.skyRainbowAxisAndStrength = Vector4(0.0f, 0.0f, -1.0f, 0.0f);
+      constants.skyRainbowParams = Vector4(0.0f, RtxOptions::zUp() ? 1.0f : 0.0f,
+                                           std::clamp(SkyRainbowOptions::secondaryIntensity(), 0.0f, 1.0f), 0.0f);
+
+      if (SkyRainbowOptions::enable()) {
+        float gameRainbow = 0.0f;
+        std::string rainbowWire;
+        if (fork_game_state::GameStateStore::get().tryGet("__sky.rainbowIntensity", rainbowWire) && !rainbowWire.empty()) {
+          char* endPtr = nullptr;
+          const float parsed = std::strtof(rainbowWire.c_str(), &endPtr);
+          if (endPtr != rainbowWire.c_str() && std::isfinite(parsed)) {
+            gameRainbow = std::clamp(parsed, 0.0f, 1.0f);
+          }
+        }
+        const float forced = std::clamp(SkyRainbowOptions::forceIntensity(), 0.0f, 1.0f);
+        const float rawIntensity = std::max(gameRainbow, forced);
+        if (rawIntensity > 1e-4f) {
+          const bool zUp = RtxOptions::zUp();
+          const numos::FrameOutputs* numosOut = getCommonObjects()->metaNumos().outputs();
+          const numos::Settings& weatherSettings = getCommonObjects()->metaNumosWeather().current();
+
+          Vector3 sunDirWorld(0.0f, 0.0f, 0.0f);
+          if (numosOut != nullptr) {
+            const auto& s = numosOut->args;
+            const float upY = s.flipUpAxis ? -s.sunDirection.y : s.sunDirection.y;
+            sunDirWorld = zUp
+              ? Vector3(s.sunDirection.x, s.sunDirection.z, upY)
+              : Vector3(s.sunDirection.x, upY, s.sunDirection.z);
+          } else {
+            const Vector3 sunsetDir(sunsetBand.sunDirection[0], sunsetBand.sunDirection[1], sunsetBand.sunDirection[2]);
+            if (lengthSqr(sunsetDir) > 0.25f) {
+              sunDirWorld = sunsetDir;
+            } else {
+              constexpr float kDegToRad = 0.01745329251994329577f;
+              const float elev = weatherSettings.sunElevation * kDegToRad;
+              const float azim = weatherSettings.sunRotation * kDegToRad;
+              const Vector3 sunYUp(std::cos(elev) * std::sin(azim), std::sin(elev), std::cos(elev) * std::cos(azim));
+              const float upY = weatherSettings.flipUpAxis ? -sunYUp.y : sunYUp.y;
+              sunDirWorld = zUp ? Vector3(sunYUp.x, sunYUp.z, upY) : Vector3(sunYUp.x, upY, sunYUp.z);
+            }
+          }
+
+          const float sunLen = length(sunDirWorld);
+          if (sunLen > 1e-4f) {
+            sunDirWorld = sunDirWorld * (1.0f / sunLen);
+          } else {
+            sunDirWorld = zUp ? Vector3(0.0f, -0.94f, 0.34f) : Vector3(0.0f, 0.34f, -0.94f);
+          }
+
+          const float sunUp = zUp ? sunDirWorld.z : sunDirWorld.y;
+          // Fade out cleanly at night (forced override tolerates slightly deeper twilight for previewing).
+          const float daylightLo = forced > 0.0f ? -0.10f : -0.02f;
+          const float daylightHi = forced > 0.0f ? 0.04f : 0.10f;
+          const float daylight = std::clamp((sunUp - daylightLo) / (daylightHi - daylightLo), 0.0f, 1.0f);
+          const float daylightSmooth = daylight * daylight * (3.0f - 2.0f * daylight);
+
+          // Center rainbow opposite the sun's horizontal azimuth, clamping the antisolar depression angle
+          // to [5..24 deg] so even midday tropical rainbows arch gracefully above the horizon.
+          Vector3 oppHoriz = zUp
+            ? Vector3(-sunDirWorld.x, -sunDirWorld.y, 0.0f)
+            : Vector3(-sunDirWorld.x, 0.0f, -sunDirWorld.z);
+          const float horizLen = length(oppHoriz);
+          if (horizLen > 1e-4f) {
+            oppHoriz = oppHoriz * (1.0f / horizLen);
+          } else {
+            oppHoriz = zUp ? Vector3(0.0f, 1.0f, 0.0f) : Vector3(0.0f, 0.0f, 1.0f);
+          }
+
+          constexpr float kMinArchSunElev = 0.08726646f; // 5 deg  -> arch crests at ~37 deg
+          constexpr float kMaxArchSunElev = 0.41887902f; // 24 deg -> arch crests at ~18 deg
+          const float sunElevRad = std::asin(std::clamp(sunUp, -1.0f, 1.0f));
+          const float effSunElev = std::clamp(sunElevRad, kMinArchSunElev, kMaxArchSunElev);
+          const Vector3 worldUp = zUp ? Vector3(0.0f, 0.0f, 1.0f) : Vector3(0.0f, 1.0f, 0.0f);
+          const Vector3 antiSolarDir = normalize(oppHoriz * std::cos(effSunElev) - worldUp * std::sin(effSunElev));
+
+          // Mode-calibrated pre-exposed sky radiance floor so NUMOS and Skybox match visually.
+          float skyRefFloor = 0.0f;
+          if (RtxOptions::skyMode() == SkyMode::Numos && numosOut != nullptr) {
+            const numos::Vector3 sun = weatherSettings.sunIlluminance * weatherSettings.sunIntensity;
+            const float sunLum = std::max(0.2126f * sun.x + 0.7152f * sun.y + 0.0722f * sun.z, 0.05f);
+            skyRefFloor = 0.065f * sunLum * PreExposure::get();
+          } else {
+            skyRefFloor = 0.40f * RtxOptions::skyBrightness() * PreExposure::get();
+          }
+
+          const float effStrength = rawIntensity * std::max(SkyRainbowOptions::intensity(), 0.0f) * daylightSmooth;
+          constants.skyRainbowAxisAndStrength = Vector4(antiSolarDir.x, antiSolarDir.y, antiSolarDir.z, effStrength);
+          constants.skyRainbowParams.x = skyRefFloor;
+
+          static bool s_rainbowLoggedActive = false;
+          if (effStrength > 0.05f && !s_rainbowLoggedActive) {
+            s_rainbowLoggedActive = true;
+            Logger::info(str::format("[SkyRainbow] Active (strength=", effStrength,
+                                     ", game=", gameRainbow, ", forced=", forced,
+                                     ", skyMode=", int(RtxOptions::skyMode()),
+                                     ", antiSolar=(", antiSolarDir.x, ", ", antiSolarDir.y, ", ", antiSolarDir.z, "))"));
+          } else if (effStrength <= 1e-4f) {
+            s_rainbowLoggedActive = false;
+          }
+        }
+      }
+    }
 
     constants.isLastCompositeOutputValid = restirGI.isActive() && restirGI.getLastCompositeOutput().matchesWriteFrameIdx(frameIdx - 1);
     constants.isZUp = RtxOptions::zUp();
@@ -3497,6 +3652,69 @@ namespace dxvk {
       dlfgInfo.hudLessColor = m_common->metaFSRFrameGen().copyHudLessColor(this, finalOutput);
       dlfgInfo.frameTimeMs = GlobalTime::get().realDeltaTimeMs();
     }
+    m_device->setupFrameInterpolation(dlfgInfo);
+  }
+
+  void RtxContext::dispatch2dFrameInterpolation(const Rc<DxvkImage>& targetImage) {
+    if (!m_rayTracingSupported || !RtxOptions::enableRaytracing() || !isDLFGEnabled() ||
+        !DxvkDLFG::interpolate2dFrames() || targetImage == nullptr) {
+      m_lastFrameUsed2dDlfg = false;
+      return;
+    }
+
+    auto common = getCommonObjects();
+    if (RtxOptions::Shader::enableAsyncCompilation() && common->pipelineManager().remixShaderCompilationCount() > 0) {
+      m_lastFrameUsed2dDlfg = false;
+      return;
+    }
+
+    // Reuse the active downscaled guide extent established by the first 3D frame so NGX DLSS-G never sees
+    // a surprise motion-vector/depth resolution change between 2D loading/menu frames and 3D gameplay.
+    const Resources::RaytracingOutput& rtOutput = getResourceManager().getRaytracingOutput();
+    if (!rtOutput.m_dlfgScreenSpaceMotionVector.isValid()) {
+      m_lastFrameUsed2dDlfg = false;
+      return;
+    }
+
+    const VkExtent3D guideExtent = rtOutput.m_dlfgScreenSpaceMotionVector.image->info().extent;
+    Rc<DxvkImageView> zeroMVec;
+    Rc<DxvkImageView> flatDepth;
+    if (!m_common->metaDLFG().getOrCreateZeroMotionGuides(this, guideExtent, zeroMVec, flatDepth)) {
+      m_lastFrameUsed2dDlfg = false;
+      return;
+    }
+
+    RtxOptions::enableVsyncState = EnableVsync::Off;
+
+    // Build a static zero-motion camera matching the game's projection conventions so clipToPrevClip == Identity
+    // and jitter == (0, 0). Calling update() twice with flags=0 guarantees current == previous with no jitter.
+    const RtCamera& sceneCam = m_device->getCommon()->getSceneManager().getCamera();
+    const Matrix4 proj { sceneCam.getViewToProjection(false) };
+    const Matrix4 identity;
+    const float fov = sceneCam.getFov(false);
+    const float aspect = sceneCam.getAspectRatio();
+    const float nearPlane = sceneCam.getNearPlane();
+    const float farPlane = sceneCam.getFarPlane();
+    const bool isLHS = sceneCam.isLHS();
+
+    RtCamera staticCam;
+    staticCam.update(1u, identity, proj, fov, aspect, nearPlane, farPlane, isLHS, 0u);
+    staticCam.update(2u, identity, proj, fov, aspect, nearPlane, farPlane, isLHS, 0u);
+
+    DxvkFrameInterpolationInfo dlfgInfo = {
+      m_device->getCurrentFrameId(),
+      staticCam,
+      zeroMVec,
+      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      flatDepth,
+      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      !m_lastFrameUsed2dDlfg,
+      m_common->metaDLFG().getInterpolatedFrameCount(),
+    };
+    dlfgInfo.dlfgGuideRead = nullptr;
+    dlfgInfo.hudLessColor = nullptr;
+
+    m_lastFrameUsed2dDlfg = true;
     m_device->setupFrameInterpolation(dlfgInfo);
   }
 

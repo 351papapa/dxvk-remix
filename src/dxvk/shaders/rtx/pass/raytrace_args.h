@@ -205,6 +205,10 @@ struct RaytraceArgs {
   // W on the blend selects the dawn palette.
   vec4 vcSkyboxSunsetDirection;
   vec4 vcSkyboxSunsetBlend;
+  // Antisolar rainbow axis (world space unit vector) in xyz, effective intensity (0 = disabled) in w.
+  vec4 skyRainbowAxisAndStrength;
+  // x: pre-exposed sky radiance floor; y: 1.0 when Z-up (0.0 Y-up); z: secondary bow weight; w: reserved.
+  vec4 skyRainbowParams;
 
   // ------------------------- Structs above this line, non structs below this line -----------------------------------
 

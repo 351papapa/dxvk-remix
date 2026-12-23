@@ -1061,7 +1061,14 @@ namespace dxvk {
     // ordered before this frame's readers, instead of renaming it under bindings already taken.
     m_impl->uploadAtmosphereArgs(ctx, m_argsBuffer);
     if (cloudsOnly) {
-      dropLights();
+      // In Skybox + NUMOS clouds mode, keep the host's sun/moon lights and only expose NUMOS's lightning sphere light.
+      numos::FrameOutputs cloudsOnlyLights = out;
+      for (uint32_t i = 0; i < std::size(cloudsOnlyLights.lights); ++i) {
+        if (i != numos::FrameOutputs::kLightningLight) {
+          cloudsOnlyLights.lights[i].active = false;
+        }
+      }
+      syncLights(ctx, cloudsOnlyLights);
     } else {
       syncLights(ctx, out);
     }

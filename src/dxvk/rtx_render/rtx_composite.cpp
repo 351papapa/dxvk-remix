@@ -617,6 +617,8 @@ namespace dxvk {
     compositeArgs.skyBrightness = RtxOptions::skyBrightness() * PreExposure::get();
     compositeArgs.nightSkyBackground = Vector3(0.0f);
     compositeArgs.padNightSky = 0.0f;
+    compositeArgs.skyRainbowAxisAndStrength = rtOutput.m_raytraceArgs.skyRainbowAxisAndStrength;
+    compositeArgs.skyRainbowParams = rtOutput.m_raytraceArgs.skyRainbowParams;
     if (fullNumosSky) {
       const auto nightSky = ctx->getCommonObjects()->metaNumosWeather().nightSkyState();
       if (nightSky.nightSkyBrightness > 0.0f) {

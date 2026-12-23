@@ -155,6 +155,11 @@ struct CompositeArgs {
   // Added coloured night sky background in Remix pre-exposed radiance units (0 = disabled).
   vec3 nightSkyBackground;
   float padNightSky;
+
+  // Antisolar rainbow axis (world space unit vector) in xyz, effective intensity (0 = disabled) in w.
+  vec4 skyRainbowAxisAndStrength;
+  // x: pre-exposed sky radiance floor; y: 1.0 when Z-up (0.0 Y-up); z: secondary bow weight; w: reserved.
+  vec4 skyRainbowParams;
 };
 
 #ifdef __cplusplus
@@ -164,5 +169,7 @@ static_assert(offsetof(CompositeArgs, denoiserToFrame) == offsetof(CompositeArgs
 static_assert(offsetof(CompositeArgs, sunHazeDirectionAndDisk) == offsetof(CompositeArgs, stochasticAlphaBlendAverageSearchMatches) + 16);
 static_assert(offsetof(CompositeArgs, sunHazeWeatherAndPhase) == offsetof(CompositeArgs, sunHazeDirectionAndDisk) + 16);
 static_assert(offsetof(CompositeArgs, nightSkyBackground) == offsetof(CompositeArgs, sunHazeWeatherAndPhase) + 16);
-static_assert(sizeof(CompositeArgs) == offsetof(CompositeArgs, nightSkyBackground) + 16);
+static_assert(offsetof(CompositeArgs, skyRainbowAxisAndStrength) == offsetof(CompositeArgs, nightSkyBackground) + 16);
+static_assert(offsetof(CompositeArgs, skyRainbowParams) == offsetof(CompositeArgs, skyRainbowAxisAndStrength) + 16);
+static_assert(sizeof(CompositeArgs) == offsetof(CompositeArgs, skyRainbowParams) + 16);
 #endif

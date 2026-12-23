@@ -627,9 +627,15 @@ namespace dxvk {
           }
           s.trimFramesLeft = kTrimFrames;
         } else {
+          const bool ommNearFull = omm && omm->getCacheBudgetBytes() > 0 &&
+                                   double(omm->getCacheBytesUsed()) >= double(omm->getCacheBudgetBytes()) * 0.85;
+          if (ommNearFull) {
+            omm->requestTrim(kTrimOmmMinAgeFrames);
+          }
           Logger::info(str::format("[VramBudget] trim skipped: ample VRAM headroom (",
                                    worldChanged ? "world change" : "scene nearly empty",
-                                   ", driver ", mib(usage), " / ", mib(budget), " MiB)"));
+                                   ", driver ", mib(usage), " / ", mib(budget),
+                                   ommNearFull ? ", OMM pool near budget: trimmed idle OMMs" : "", ")"));
         }
         // A signal can come while the old scene is still loaded, so only an emptied scene disarms the trigger.
         if (nearEmpty) {
