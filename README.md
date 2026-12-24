@@ -1,348 +1,272 @@
-# Remix Plus
+<h1 align="center">Grand Theft Auto: Vice City - RTX Remix (Remix Plus)</h1>
 
-[![Build Status](https://github.com/RemixProjGroup/dxvk-remix/actions/workflows/build.yml/badge.svg)](https://github.com/RemixProjGroup/dxvk-remix/actions/workflows/build.yml)
+<br>
 
-**Path tracing for classic games, with a physically based sky, faster scenes and a Remix API built for modern game integrations.**
+<div align="center" markdown="1">
 
-[![Support me on Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20me-72A4F2?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/J3J3BCC3L)
-[![Support me on Patreon](https://img.shields.io/badge/Patreon-Support%20me-F96854?style=for-the-badge&logo=patreon&logoColor=white)](https://www.patreon.com/c/sparkles1)
+English · **[简体中文](README.zh-CN.md)**
 
-Remix Plus is a community fork of NVIDIA RTX Remix
-([`dxvk-remix`](https://github.com/NVIDIAGameWorks/dxvk-remix)), the runtime that path-traces classic games.
-It is created and led by [Kim2091](https://github.com/Kim2091). Like `dxvk-remix`, it is built on
-[DXVK](https://github.com/doitsujin/dxvk).
+Built on [Remix Plus](https://github.com/RemixProjGroup/dxvk-remix) (a fork of NVIDIA [RTX Remix](https://github.com/NVIDIAGameWorks/rtx-remix)).  
+Compatible with __Grand Theft Auto: Vice City (PC 1.0)__
+
+[Releases](https://github.com/351papapa/dxvk-remix/releases) · [RemixCoreVC Plugin](https://github.com/351papapa/RemixCoreVC) · [Updates Repo](https://github.com/351papapa/VCRTXRemix-Updates) · [MVLFixes](https://github.com/351papapa/MVLFixes) · [Report Issues](https://github.com/351papapa/dxvk-remix/issues)
+
+<br>
+
+![Ocean Drive Rainy Night, Neon Reflections & 3D Precipitation](.github/img/overview.jpg)
+
+</div>
+
+<div align="center" markdown="1">
+
+### Table of Contents
+
+__[Overview](#overview)__  
+__[Highlights](#highlights)__  
+__[Screenshots](#screenshots)__  
+__[Installing & Hardware Presets](#installing--hardware-presets)__  
+__[Usage & Controls](#usage--controls)__  
+__[Uninstalling](#uninstalling)__  
+__[Runtime Fork & Plugin Overview](#runtime-fork--plugin-overview)__  
+__[Compiling](#compiling)__  
+__[Reporting Issues](#reporting-issues)__  
+__[Credits](#credits)__  
+
+<br>
+
+</div>
+
+## Overview
+
+<div align="center" markdown="1">
+
+First and foremost, __this is not an official remaster__.  
+It is a path-tracing compatibility and visual enhancement mod for vanilla _Grand Theft Auto: Vice City (1.0)_, composed of this custom **Remix Plus Runtime** fork (`351papapa/dxvk-remix`), the unified game-side plugin [__RemixCoreVC__](https://github.com/351papapa/RemixCoreVC), and companion **RTX assets** (PBR textures and materials, high-detail vehicles and cutscene models, enhanced terrain and world models, and optimized 3D vegetation).
+
+<br>
+
+All mod assets and plugins are loaded through [ModLoader](https://github.com/thelink2012/modloader).
+
+<br>
+
+To accommodate different hardware configurations, this project includes **9 GPU presets** (tuned for **1080p**), **5 CPU/RAM streaming presets**, and **3 VRAM-tiered RTX Assets** (`6GB` / `8GB` / `12GB+`).
+
+</div>
+
+<br>
 
 > [!IMPORTANT]
-> Remix Plus is not affiliated with, endorsed by or supported by NVIDIA. NVIDIA, RTX and DLSS are trademarks of
-> NVIDIA Corporation. Please report Remix Plus bugs in this repository's issue tracker, not to NVIDIA or to DXVK.
+> - **Hardware Ray Tracing GPU required:** Vulkan hardware ray tracing is mandatory (minimum **RTX 2060 6GB / AMD RX 6000 series / Intel Arc A-series**). **GTX 10 / 16 series GPUs without hardware ray tracing are not supported.**
+> - **Unofficial community project:** Not affiliated with, endorsed by, or supported by Rockstar Games, NVIDIA, DXVK, or upstream Remix Plus. Please report issues in this repository's [issue tracker](https://github.com/351papapa/dxvk-remix/issues), not to NVIDIA, DXVK, or upstream Remix Plus.
 
-**Contents:** [What's new](#whats-new-in-remix-plus-v2) ·
-[Supported setups](#supported-setups) · [Install](#install-for-players) ·
-[Graphics presets](#graphics-presets) · [For modders and API developers](#for-modders-and-api-developers) ·
-[Build from source](#build-from-source) · [Reporting issues](#reporting-issues) ·
-[Credits and licenses](#credits-and-licenses)
+## Highlights
 
----
+###### The good:
+- **Remix Plus v2 + NUMOS Sky & Haze v3** — Physically based atmosphere, volumetric clouds with depth and motion vectors, post-rain double rainbows with ray-traced reflections, 1:1 vanilla thunder-synced lightning (both NUMOS and Skybox modes), distance haze, dynamic weather presets, HDR10 output, and the new tone curve.
+- **Modern Upscaling, Denoising & Frame Generation** — Supports NVIDIA DLSS, Ray Reconstruction (RR1 & RR2), DLSS Frame Generation (up to 6x on RTX 50 series), HUD-less frame generation, AMD FSR (automatic FSR 4 ML on RDNA 4 / FSR 3 on RDNA 2–3 & Intel) + FSR-FG, Intel XeSS, SHaRC indirect radiance caching, and Path Tracing Performance Mode with sparse rendering.
+- **Dynamic Wetness, Rain Map & 3D Precipitation** — Wet surfaces and puddles with rain-map roof/interior occlusion (wetness system originated from [xoxor4d's `gta4-rtx`](https://github.com/xoxor4d/gta4-rtx), adapted and improved for Vice City), paired with 3D rain and camera lens droplets adapted from [Remix Plus](https://github.com/RemixProjGroup/dxvk-remix)'s legacy precipitation feature.
+- **OpenPBR Vehicle Paint Clearcoat Toggle** — Automatically applies physical OpenPBR clearcoat reflections to primary and secondary vehicle paint, toggleable live in the in-game **F10** menu.
+- **Dynamic Ocean & Water Interaction** — GPU-simulated ocean and beach waves, shoreline foam and wet sand, boat hull waves and wakes, footstep splashes, water refraction, underwater caustics, underwater sun shafts, and underwater scattering.
+- **Multi-Layer Explosions, Reworked Molotov VFX, Ballistics & Fire Hydrant**:
+  - Unified multi-layer GPU explosions (flash, emissive fireball, debris, embers, dust ring, water column, and dynamic light).
+  - Reworked Molotov effects with iridescent wet spilled-petrol ground projection and active burning flame VFX.
+  - Emissive bullet tracers, 3-layer GPU fire hydrant jet and mist, and daylight Airtrain contrails with world-space depth and occlusion.
+- **Gobo Light Projection & Full-City Lighting**:
+  - Vehicle-class headlight Gobo profiles for classic/utility cars and motorcycles.
+  - First-person aiming tactical spotlight and police helicopter Nightsun searchlight with Gobo projection.
+  - Whole-city streetlamps, neons, traffic lights, rotating lighthouse volumetric beam, Malibu club strobe spotlights, and Stadium LED.
+- **Experimental Window Lighting** — Experimental nighttime lit building windows and street-lamp/neon rules.
+- **Enhanced Models, Terrain & Optimized Vegetation** — High-detail vehicles, cutscene models, enhanced terrain and world models, and optimized 3D vegetation (`F5` live toggle).
+- **Built-in Cutscene Fill Lighting & Draw Distance** — Cutscene fill lighting (idea inspired by [Gamination](https://github.com/Gamination)'s Vice City RTX Remix project), built-in cutscene shadow removal, and extended LOD draw distance.
+- **Retained Scene & Anti-Culling** — Retained world scene submission with cross-save cache retention, 360-degree visibility and paired building LOD preservation, and ray-traced building occlusion.
+- **Real-Time F10 ImGui Panel** — In-game **F10** settings panel with live preview and save, **Alt+X** Remix menu, DFF Capture, and Texture Hash tools.
 
-## What's new in Remix Plus v2
+###### The bad:
+- **Strict hardware & game version requirements** — Requires a Vulkan hardware ray-tracing GPU (GTX 10 / 16 series are not supported) and a clean PC **1.0** `gta-vc.exe` (Steam / 1.1 users must downgrade to 1.0 first).
+- **Heavy GPU, VRAM & CPU demands** — Full path tracing and draw-call interception on a 2002 32-bit engine carry significant overhead; lower-VRAM GPUs and older CPUs require lower presets or RTX Assets.
+- **Work-in-progress & experimental visuals** — Features such as experimental window lighting, dynamic wetness, and complex scenes can still exhibit minor lighting, reflection, or culling quirks.
+- **Incompatible with other graphics wrappers** — ENB, SkyGFX, RenderHook, ReShade, and similar D3D8/D3D9 graphics mods conflict with RTX Remix and are not supported.
 
-Every change, with its details and options, is listed in [`docs/CHANGELOG.md`](docs/CHANGELOG.md). Every runtime
-option is listed in [`RtxOptions.md`](RtxOptions.md).
+## Screenshots
 
-### Rendering and image quality
+| | |
+| :---: | :---: |
+| ![OpenPBR Vehicle Clearcoat & NUMOS Volumetric Clouds on Ocean Drive](.github/img/01.jpg)<br>**OpenPBR Vehicle Clearcoat & NUMOS Clouds** | ![Post-Rain Double Rainbow & Ray-Traced Wet-Road Reflections](.github/img/02.jpg)<br>**Post-Rain Double Rainbow & Wet-Road Reflections** |
+| ![Pool Water Refraction, Underwater Caustics & Palm Shadows](.github/img/03.jpg)<br>**Pool Water Refraction & Underwater Caustics** | ![Lighthouse Volumetric Beam, Full Moon & NUMOS Night Clouds](.github/img/04.jpg)<br>**Lighthouse Volumetric Beam & Night Clouds** |
+| ![Vice City Sunset Skyline](.github/img/05.jpg)<br>**Sunset Skyline & Experimental Window Lighting** | ![Multi-Layer Ocean Explosion & Dynamic Water Waves](.github/img/06.jpg)<br>**Multi-Layer Ocean Explosion & Dynamic Waves** |
+| ![Reworked Molotov Iridescent Petrol Puddle & Burning Flames](.github/img/07.jpg)<br>**Reworked Molotov Petrol Puddle & Flames** | ![Malibu Club Volumetric Spotlights](.github/img/08.jpg)<br>**Malibu Club Volumetric Spotlights** |
 
-| Feature | What it does |
-| :-- | :-- |
-| **HDR10 output** | Follows Windows: when HDR is on for your display, the image rolls off to your display's peak brightness on a 10-bit HDR swap chain. Players can turn it off in the Alt+X menu. |
-| **New tone curve** | One smooth, natural tone curve by TheGreatHmmmmm, with a choice of two color primaries. An interactive chart in the developer menu shows the curve, and its handles edit exposure, contrast and peak brightness. |
-| **Color grade presets** | Editable looks (color matrix, color balance, saturation, contrast and curve shape) saved as files in `rtx-remix/colorgrade`. Pick one in the Alt+X menu, edit it live in the developer menu, and the runtime can blend from one look to the next (`rtx.tonemap.gradeBlendSeconds`, 0 by default: switches at once). |
-| **Screenshots** | Print Screen, or the Take Screenshot button in the Alt+X menu, saves the frame with the game's own interface and without the Remix menu, without a hitch. In HDR it saves an HDR PNG and a matching SDR PNG that shows correctly in ordinary viewers. |
-| **SCCR relief displacement** | A new default displacement mode that gives height-mapped surfaces deep, stable relief with correct depth and motion vectors. An optional shell-tracing mode keeps deep relief connected across triangle edges. |
-| **Light BVH light sampling** | An optional light selection (`rtx.lightSampling.mode = 1`): it picks lights by their bounds, power and direction, which keeps scenes with very many lights fast. RTXDI is the default. |
-| **SHaRC indirect lighting by default** | A world-space radiance cache (it stores bounced light in the world and reuses it) is the default indirect lighting on every GPU that supports it. It no longer goes dark for a moment after camera cuts or exposure changes. |
-| **Pre-exposure** | Keeps night scenes precise by scaling the image to the current exposure before it is stored, so dark scenes keep their detail. |
-| **Auto exposure** | A new metering model by TheGreatHmmmmm, weighted slightly below the middle of the screen so a bright sky counts for less. A single invalid pixel can no longer stick the exposure. |
-| **Underwater look** | Optional dimmed light, procedural caustics and depth murk for surfaces seen through water (off by default). |
-| **Image fixes** | Dark textures no longer posterize under Ray Reconstruction, dark surfaces keep their bounced light, and FSR and XeSS get the same sharp texture detail as DLSS. |
+## Installing & Hardware Presets
 
-### Performance
+Start with a clean installation of **Grand Theft Auto: Vice City (PC 1.0)**.
 
-| Feature | What it does |
-| :-- | :-- |
-| **A scene kept between frames** | Remix keeps the scene from frame to frame and only updates what changed, so games spend far less CPU time per frame describing objects that did not move. |
-| **D3D9 games on the same scene path** | D3D9 games now hand their draws to the kept scene too, so unchanged objects cost almost nothing per frame and moving objects are updated in place. |
-| **Sparse rendering in the presets** | With Ray Reconstruction on, the High, Medium and Low presets trace lighting for a share of the pixels and let Ray Reconstruction fill in the rest. Direct lighting launches work only for the pixels it lights. |
-| **Faster ray tracing structures** | Static geometry is grouped into stable clusters by area, settled clusters are built for fast tracing, and the top-level structure is built for fast tracing too. |
-| **Lighter shaders per frame** | Each frame runs slimmed shader versions that leave out features the scene does not use, such as subsurface scattering or parallax, and falls back to the full shaders only when needed. |
-| **Opacity micromaps sized to the texture** | Opacity micromaps (precomputed cut-out masks that let rays skip transparent texels in hardware) now pick their detail from each texture's resolution, so far more foliage and fences get one within the same memory. |
-| **Fewer stalls at startup** | A shader prewarm with a progress screen compiles the shaders a game needs before you play, and a persistent pipeline cache keeps them across launches. |
-| **Steadier video memory** | A VRAM budget manager keeps memory use stable in heavily modded games, returns memory after level changes, and releases textures the game has let go. |
-| **Faster 32-bit bridge** | Less work per command and fewer round trips between the 32-bit game and the 64-bit runtime. |
-| **Lightweight frame generation** | DLSS Frame Generation can run NVIDIA's lighter model, which the Medium and Low presets select. |
-| **Frame rate limit** | A frame cap in the Alt+X menu that holds the game before it starts its next frame, for steady pacing and low input latency. |
+### Auto Installer (Recommended)
 
-### Sky and weather (NUMOS)
+1. Download and extract `RTX-Remix-VC-Installer-EN-*.zip`, then open `VCRTXRemix-Installer-EN.exe`.
+2. Select your clean **Grand Theft Auto: Vice City (1.0)** folder.
+3. Choose the GPU and CPU/RAM presets for your hardware, the matching RTX Assets tier, and any optional plugins you want to include.
+4. Click **Install / Update** — the installer will automatically download the Runtime and RTX Assets; wait until the download and installation finish.
 
-| Feature | What it does |
-| :-- | :-- |
-| **NUMOS sky** | A physically based atmosphere, volumetric clouds, distance haze, sun, moons and a night sky, from the separate [numos-sky](https://github.com/Kim2091/numos-sky) project. Turn it on with `rtx.skyMode = 1`. |
-| **Weather presets as files** | Each weather is a `rtx-remix/weather/<name>.conf` file. Games report their own weather, and Remix blends to the matching preset. |
-| **Weather Presets editor** | One window to create, preview, tune, duplicate and save weathers, generate random looks from a seed, and import older preset files. |
-| **Clouds that upscale cleanly** | Clouds write their own depth and motion vectors, so upscalers and frame generation no longer smear them when the camera moves above a cloud layer. |
-| **Haze and night controls for players** | The Alt+X menu has haze, cloud and Night Brightness settings while the NUMOS sky is on. |
-| **Separate haze scale** | Distance haze has its own world scale, so distant land keeps a natural color under the clouds. |
+### GPU / VRAM Preset Reference (`user.conf` + RTX Assets)
 
-### Menus and tools
+*All presets below are tuned for **1080p**.*
 
-| Feature | What it does |
-| :-- | :-- |
-| **Reworked Alt+X menu** | A larger, scaled layout that stays readable at 1080p through 4K, with a developer menu guide, Ray Reconstruction and DLSS-NR settings, haze and clouds, HDR, screenshots and the frame rate limit. |
-| **Settings search** | A search field in the developer menu finds any option by name or description and edits it in place. |
-| **Remix Plus theme** | A new default menu theme and the Inter typeface for menu text. |
-| **Problem notice** | When enabled by a game's setup, a small notice names mod conflicts, broken installs and crashes from the previous session, and points to the log and crash dump folders and a help link. |
-| **Mod order and conflicts** | One load order for every Remix mod asset, ownership files that let a mod manager settle conflicts, and a Mod Conflicts view that lists every clash. |
-| **Clear logs** | A `[Perf]` summary line every 30 seconds that says what limits the frame rate, the previous session's log kept as `remix-dxvk.prev.log`, and Open Log Folder buttons in the menus. |
-| **Local crash reports** | A crash writes a dump and keeps the logs in `rtx-remix/logs`. Nothing is uploaded. |
-| **DXVK HUD toggle** | Alt+H shows or hides the DXVK HUD, even when the game's config selects no HUD items. |
-| **Branding for game releases** | A game's `rtx.conf` can set its own product name, a help link and an optional Donate button, without changing the runtime. |
+| GPU | Recommended GPU Preset (`user.conf`) | Recommended RTX Assets | Key Highlights |
+|---|---|---|---|
+| **RTX 5090 (32G) / RTX 5080 (16G)** | `01_Ultra_5090_5080_16GB+` | `03_TexturePack_12GB+_FullRes` | **NUMOS Sky + Clouds**, full puddles, DLSS Quality + RR + **4x DLSS-FG**, Neural Uplift, Ultra indirect lighting |
+| **RTX 5070 Ti (16G/12G) / 5070 (12G) / 4080 / 4070 Ti Super / 4070 Super** | `02_VeryHigh_5070_5070Ti_12GB+` | `03_TexturePack_12GB+_FullRes` | **NUMOS Sky + Clouds**, full puddles, DLSS Balanced + RR + **DLSS-FG (50-series 4x / 40-series 2x)**, full path tracing (PT Performance Mode off) |
+| **RTX 5060 Ti 16GB** | `03_High_5060Ti_16GB` | `03_TexturePack_12GB+_FullRes` | **NUMOS Sky + Clouds**, full puddles, DLSS Balanced + RR + **4x DLSS-FG**, PT Performance Mode on |
+| **AMD RX 9070 XT / 9070 (16G) / RX 7900 XT & XTX / RX 9060 XT 16G (1080p)** | `04_AMD_9070XT_16GB_FSR4` | `03_TexturePack_12GB+_FullRes` | **NUMOS Sky + Clouds**, full puddles, **FSR Balanced** (RDNA 4 auto **FSR 4 ML** / RDNA 3 FSR 3), **2x FSR-FG**, PT Performance Mode on |
+| **RTX 5060 Ti 8GB / RTX 5060 (Desktop & Laptop 8G) / RTX 5050 Laptop 8G** | `05_Mid_8GB_RTX5060_5060Ti8G_Laptop_4xFG` | `03_TexturePack_8GB_Max1024` | **Skybox + Clouds**, reduced puddle range, DLSS Performance + RR + **4x DLSS-FG (lightweight model)**, 8GB VRAM tuning |
+| **RTX 4060 / RTX 4060 Laptop (8G)** | `06_Mid_8GB_RTX4060_2xFG` | `03_TexturePack_8GB_Max1024` | **Skybox + Clouds**, reduced puddle range, DLSS Performance + RR2 + **2x DLSS-FG (lightweight model)**, 8GB VRAM tuning |
+| **RTX 30 Series 8GB+ (3060 12G / 3060 Ti / 3070 / 3070 Laptop / 3080)** | `07_Mid_8GB_RTX30_Series_2xFSRFG` | 8GB → `8GB_Max1024`; 10–12GB → `12GB+_FullRes` | **Skybox + Clouds**, reduced puddle range, DLSS Performance + RR1 + **2x FSR-FG** *(RTX 3060 Laptop 6GB: use preset `08`)* |
+| **RTX 3060 Laptop (6G) / RTX 2060 (6G) / 20 Series / RTX 3050 (6G/8G)** | `08_Low_6GB_VRAM_RTX2060_UltraPerf_2xFSRFG` | `03_TexturePack_6GB_Max512` | **Skybox (clouds off)**, basic wetness without puddles, **DLSS Ultra Performance**, RR off, **2x FSR-FG** *(disable FG in Alt+X on 4GB 3050 Laptop)* |
+| **AMD RX 9060 XT (8G) / RX 7650 GRE / RX 7600 / RX 6600–6800 / Intel Arc A750 & B580** | `09_Mid_8GB_AMD_Intel_FSR_2xFSRFG` | 8GB → `8GB_Max1024`; 12–16GB → `12GB+_FullRes` | **Skybox + Clouds**, reduced puddle range, **FSR Performance** (RDNA 4 **FSR 4 ML** / RDNA 2–3 & Intel FSR 3), **2x FSR-FG**, 8GB VRAM tuning |
 
-### Remix API
+### CPU / RAM Streaming Preset Reference (`VCRTXRemix\RemixCore.ini`)
 
-| Feature | What it does |
-| :-- | :-- |
-| **API 1.0.0** | Remix Plus has its own API version line. Plugins built for the previous Remix Plus release keep working without a rebuild. |
-| **Retained instances** | Register each object once, send only what changed, and draw the whole scene with one call per frame. |
-| **D3D11 hosts** | A D3D11 game can stay on its own device: it imports its textures on the GPU, passes its UI as overlay layers and has Remix render into its own back buffer. |
-| **Host settings** | A plugin's options appear as live controls in the developer menu, and chosen ones in the Alt+X menu. |
-| **Asset keys** | Stable keys for meshes and materials, with aliases for older keys, so mods keep matching across plugin versions. |
-| **Camera frame events** | Hosts can mark camera cuts, history resets and origin shifts instead of leaving Remix to guess. |
-| **Materials** | Per-instance material overrides, albedo tint, spec/gloss maps and new texture encodings. |
-| **VRAM pressure feedback** | Remix tells a host how much memory pressure there is and how much content to release. |
-| **External frame** | Shares the finished frame with an editor or another process on the GPU, with no CPU readback. |
-| **Color grading** | Games can pick, set, mix and save color grades, including through the 32-bit bridge. |
-| **Input checks** | Bad input is rejected with an error code or fixed and counted in the log, instead of breaking the frame. |
-| **Thread safety** | Calls from several threads on the API's D3D9 device are ordered correctly. |
-| **Recording and replay** | Record every API call of a session and replay it without the game, for bug reports and A/B tests. |
+| CPU / System RAM | Recommended Preset | Profile Summary |
+|---|---|---|
+| High-end CPU + 32GB+ RAM | `01_High_CPU_32GB+_RAM` | Full reflection, streaming & animation range + Enhanced Vegetation on |
+| Mid-range CPU + 24GB+ RAM | `02_Mid_CPU_24GB+_RAM` | Balanced reflection, streaming & animation range + Enhanced Vegetation on |
+| Entry CPU + 16GB+ RAM | `03_Low_CPU_16GB+_RAM` | Compact streaming & animation range + Enhanced Vegetation on |
+| Mid-range CPU + **16GB RAM (No Enhanced Veg)** | `04_Mid_CPU_16GB_RAM_NoVegetationIPL` | Balanced CPU range + **Enhanced Vegetation disabled** |
+| Entry CPU + **16GB RAM (No Enhanced Veg)** | `05_Low_CPU_16GB_RAM_NoVegetationIPL` | Compact CPU range + **Enhanced Vegetation disabled** |
 
-### Compatibility and stability
+`FAQ_and_VRAM_Guide_Q&A.docx` is included in the installer folder for reference.
 
-| Feature | What it does |
-| :-- | :-- |
-| **AMD and Intel GPUs** | Fixes for crashes at startup, safer default ray tracing modes, SHaRC indirect lighting (ReSTIR GI on GPUs without the features SHaRC needs), the startup shader prewarm, and a detailed report when the GPU stops responding. |
-| **Vulkan correctness** | A full validation sweep through every major rendering path fixed invalid usage that NVIDIA drivers tolerate and other drivers may not. |
-| **Stable objects in D3D9 games** | Identical props, skinned characters and objects from streamed buffers keep their own identity, so they no longer flicker, smear or swap places. |
-| **Alt-tab and windows** | No garbage frame after alt-tab into a fullscreen game, and a second game window no longer splits the frame. |
-| **Draws kept, not dropped** | Draws that read past the end of a vertex buffer are still drawn with plain rasterization. |
-| **Mod managers** | The bridge finds the runtime in a `trex` folder when a mod manager skips dot folders, and explains the problem when the runtime cannot start. |
-| **Proton** | The runtime log is written under Proton too. |
+## Usage & Controls
 
-### For developers
+| Hotkey | Action |
+|---|---|
+| `F10` | Open or close the in-game **RemixCore** ImGui settings panel (live preview; click Save to persist) |
+| `Esc` | Close the RemixCore settings panel |
+| `Alt+X` | Open or close the **RTX Remix / Remix Plus** menu |
+| `Alt+H` | Toggle the **DXVK HUD** overlay |
+| `F5` | Quick-toggle map vegetation (`Vegetation IPL`) |
 
-| Area | What changed |
-| :-- | :-- |
-| **One backend, several frontends** | The renderer sits behind an API-neutral scene interface. The D3D9 frontend and the Remix API (D3D9 and D3D11 hosts) feed it through `src/frontends/`, and a build check keeps the backend free of D3D9, D3D11 and DXGI types. |
-| **API-only build** | `scripts/build.ps1 -ApiOnly` builds the runtime without the D3D9 frontend. |
-| **Conformance suite** | A test host runs D3D9 and API scenarios against the scene, with a stress mode that makes threads lag and reuse slots early so timing bugs show up. |
-| **Settings sweep** | A developer-menu test mode that steps through the main rendering paths and logs validation messages and per-step performance. |
-| **Release builds by default** | Builds leave local paths out of the binary, ship no debug files and optimize shaders. The log names the exact commit that was built. |
-| **Generated option reference** | `RtxOptions.md` is generated from the source, and option tooltips describe what each option does in every build. |
-| **Unmodified NVIDIA SDKs** | RTXDI, SHaRC and the other NVIDIA SDKs are used as unmodified submodules under their own licenses. |
+> [!TIP]
+> **Tuning Tips:**
+> - All GPU presets hide the performance HUD and disable debug logging by default. Press `Alt+H` anytime to toggle FPS and frametimes.
+> - Clicking **Reset All to Defaults** in the `F10` menu stages defaults without writing until you click **Save**.
 
-### Also in Remix Plus
+## Uninstalling
 
-Carried over from the first Remix Plus release: RemixFX post-processing effects in an ordered stack (with HDR depth of
-field and NTSC/VHS looks), AMD FSR upscaling and frame generation, DLSS-NR, the froxel radiance cache for
-particles and decals while volumetrics are off, and the Remix API extensions for batched meshes and lights, texture
-hash categories, game values and VRAM control.
+### Option 1: Uninstall via the Installer (Recommended)
+1. Run `VCRTXRemix-Installer-EN.exe` and select your GTA: Vice City folder.
+2. Click **Uninstall** to remove installed mod files and automatically restore `gta-vc.exe.bak` and `models\generic\player.bmp.bak` (you can optionally choose to keep `RTXMOD` RTX Assets).
 
----
+### Option 2: Manual Uninstall
+1. Remove `d3d9.dll`, `.trex\`, `rtx-remix\`, `VCRTXRemix\`, `rtx.conf`, `user.conf`, `dxvk.conf`, `bridge.conf`, and `remix-shaders\`.
+2. Remove `RemixCoreVC.asi` / `MVLFixes.asi` (either from `modloader\scripts\` or the game root) and any ModLoader folders you no longer want.
+3. Restore `gta-vc.exe.bak` → `gta-vc.exe` and `models\generic\player.bmp.bak` → `player.bmp` if created by the installer.
 
-## Supported setups
+## Runtime Fork & Plugin Overview
 
-| Setup | How it works |
-| :-- | :-- |
-| **32-bit D3D9 games** | Through the bridge: a 32-bit `d3d9.dll` in the game folder starts a 64-bit server that runs the runtime from the `.trex` folder. |
-| **64-bit D3D9 games** | The runtime's `d3d9.dll` sits next to the game's executable. |
-| **Remix API hosts** | Games, emulators and plugins that call the Remix C API ([`remix_c.h`](public/include/remix/remix_c.h)). A host can render through the API's own D3D9 device, from its own D3D11 device, or share the finished frame with an editor. |
+<details>
+<summary>Expand Vice City Runtime fork additions, RemixCoreVC modules & upstream Remix Plus docs</summary>
 
-Remix Plus is built and tested on x64 Windows. It needs a GPU and driver with Vulkan ray tracing support. NVIDIA
-RTX GPUs get the full feature set; AMD and Intel GPUs run with SHaRC indirect lighting (ReSTIR GI on GPUs without the
-features SHaRC needs) and without the NVIDIA-only features (DLSS, Ray Reconstruction, DLSS-NR).
+### Vice City Runtime Fork Additions (`dxvk-remix`)
+Built on top of [Remix Plus (`RemixProjGroup/dxvk-remix`)](https://github.com/RemixProjGroup/dxvk-remix), this fork adds Vice City–oriented runtime subsystems and Remix API extensions:
+- **Water, Foam, Caustics & Underwater Optics**: GPU ocean and shoreline wave simulation, wet beach sand, boat hull waves/wakes, footstep ripples, local water volumes (pools/fountains), refraction, projected and volumetric caustics, underwater sun shafts, and underwater scattering.
+- **Wetness, Precipitation & Surface Effects**: Dynamic wetness, GPU rain-map occlusion, and puddles *(origin: [xoxor4d's `gta4-rtx`](https://github.com/xoxor4d/gta4-rtx), adapted and improved for Vice City)*; conformal Molotov petrol puddle with iridescent reflection and combustion; 3D precipitation and screen-space camera lens drops *(origin: legacy precipitation feature in [Remix Plus](https://github.com/RemixProjGroup/dxvk-remix))*.
+- **Sky, Clouds & Volumetric Beams**: Post-rain double rainbows with occlusion and ray-traced reflections, Skybox + NUMOS clouds hybrid with lightning support, custom DDS moon textures, and volumetric spotlight beams.
+- **Lighting, Materials & Procedural Foliage**: Experimental building window lighting, Gobo spotlight projection, OpenPBR vehicle paint clearcoat, GPU procedural grass, and local-sphere light selection.
+- **Custom Post-FX Suite**: GPU local light coronas and starbursts, sun flare and solar halo, external framebuffer-feedback VC Trails, and host depth-of-field focus control.
+- **Retained World Pipeline & Extended Remix API**: Persistent retained world and static batching, paired legacy draw handling, skinned mesh retargeting, and C API extensions for retained geometry, GPU water simulation, local starbursts, and DoF focus.
 
-## Install (players)
+### Game-Side Plugin (`RemixCoreVC`)
+- **Core & Settings Panel (`F10`)**: Plugin lifecycle, Remix API initialization/fallback, config migration, and ImGui pages.
+- **Lighting & Vehicles**: City lights, lighthouse volumetric beam, club spotlights, vehicle lights and damage binding, Gobo headlights, first-person aiming spotlight, and police helicopter searchlight.
+- **Particles & Effects**: Native-to-RTX mesh/emissive conversion, multi-layer explosions, Molotov petrol puddle and burning flames, bullet tracers, fire hydrant jet/mist, and daylight Airtrain contrails.
+- **Rendering, Sky, Weather & Water**: Material color/roughness corrections, OpenPBR vehicle paint clearcoat toggle, cutscene fill lighting, sky/sun/moon sync, weather and no-rain zone sync, and native water/interaction controls.
+- **WorldMesh, Anti-Culling, IPL & Capture Tools**: Retained WorldMesh submission, wide frustum & LOD preservation, Vegetation IPL (`F5`), Native IPL filtering, DFF Capture, and Texture Hash.
 
-1. Download the latest Remix Plus zip from the [Releases](https://github.com/RemixProjGroup/dxvk-remix/releases) page.
-   One zip serves 32-bit and 64-bit games; its `README.txt` has the same steps.
-2. Copy **every file** into the game's folder, next to the game's executable, and replace existing files.
-   - 32-bit games: copy the contents of the zip's `game folder`: the bridge's `d3d9.dll` and the `.trex` folder with
-     the runtime. Replace an existing `.trex` folder completely.
-   - 64-bit games: copy the contents of `game folder/.trex` next to the executable instead, without the bridge's
-     `d3d9.dll`.
-3. Start the game. On the first launch, a progress screen may appear while shaders compile.
-4. Press **Alt+X** to open the Remix menu.
+### Upstream Remix Plus Documentation
+- [Remix Plus v2 Changelog](docs/CHANGELOG.md) · [Generated Runtime Options (`RtxOptions.md`)](RtxOptions.md)
+- [Remix API Reference](docs/RemixApi.md) · [Remix Sky API](docs/RemixSkyAPI.md) · [Light Gobos](docs/LightGobos.md)
+- [RemixFX Post-Processing](docs/RemixFx.md) · [Path Tracing Performance Mode](documentation/PtPerformance.md)
 
-The runtime loads many DLLs that ship beside `d3d9.dll`, so a partial copy fails to load. Remix mods go in
-`rtx-remix/mods/`; see [`documentation/RemixModsForPlayers.md`](documentation/RemixModsForPlayers.md).
+</details>
 
-The x64 development builds from GitHub Actions have a `d3d11-forwarders` folder (the v2.0.0 release does not) with
-`d3d11.dll` and `dxgi.dll` for Remix API plugins that render a D3D11 game. Copy them next to `d3d9.dll` only when a
-plugin's instructions say so: any D3D11 game that finds them in its folder runs its D3D11 calls through Remix, without
-path tracing.
+## Compiling
 
-## Graphics presets
-
-The preset is in the Alt+X menu. **Auto** (the default) picks one for your GPU:
-
-| GPU | Auto picks |
-| :-- | :-- |
-| NVIDIA RTX 30, 40 and 50 series | Medium |
-| NVIDIA RTX 20 series, other GPUs | Low |
-
-RTX 30 series GPUs with 8 GB of video memory or less get Low.
-
-Medium, Low and Very Low run Path Tracing: Performance ([PtPerformance.md](documentation/PtPerformance.md)): path tracing
-with one cached indirect bounce, sparse shading with Ray Reconstruction, and a first hit that is rasterized or traced,
-whichever is cheaper. Ultra and High path-trace every
-pixel. Very Low runs Low's settings.
-
-| | Ultra | High | Medium | Low |
-| :-- | :-- | :-- | :-- | :-- |
-| **performance mode** | Off | Off | On | On |
-| **Light bounces** | 1 to 4 | 1 to 4 | 0 to 2 | 0 to 1 |
-| **Indirect lighting** (SHaRC; ReSTIR GI on GPUs without 64-bit buffer atomics) | Ultra cache update | High cache update, about half the cost of Ultra | Medium | Medium |
-| **Separate direct and indirect denoising** | On | On | Off | Off |
-| **Sparse rendering** (with Ray Reconstruction on) | Off: full image quality | A share of pixels traced, set by the preset and render resolution; off when it would be close to full rate | Fewer pixels | Fewest pixels |
-| **Volumetrics** | Ultra | Ultra | Medium | Low |
-| **Relief displacement quality** | High | High | Medium | Low |
-| **Particles and blended surfaces in reflections and bounces** | On | On | Off | Off |
-| **Post-processing effects** | On | On | Off | Off |
-| **DLSS Frame Generation model** | Standard | Standard | Lightweight | Lightweight |
-
-High uses the same path tracing settings as Ultra, with a lighter cache update and sparse rendering. **Custom**
-keeps every setting as you set it.
-
-## For modders and API developers
-
-- [Remix API plugin guide](documentation/RemixApi-Plugin-Guide.md): writing a game plugin or wrapper step by step,
-  from loading the runtime to a first frame, with a complete [example](examples/remixapi/first_frame.c).
-- [Remix API reference](docs/RemixApi.md), with the [SDK setup](documentation/RemixSDK.md) and the
-  [generated API surface](RemixApiSurface.md).
-- [Migrating to the Remix Plus API](docs/RemixApi-Migration.md) from the previous Remix Plus release: what changed,
-  what to rebuild, and the traps.
-- [Host path performance guide](docs/api-host-path-migration.md): moving a game to retained instances and the D3D11
-  host path.
-- [Remix API performance guide](docs/RemixApi-Performance.md): getting the best CPU and GPU performance from an
-  integration, and how to measure it.
-- [Precision in large worlds](docs/LargeWorldPrecision.md): why far coordinates shake, and how a host renders around a
-  moving origin and tells Remix about it.
-- [D3D9 performance guide](docs/D3D9-Performance.md): what to set and how to author content for D3D9 games and mods that
-  do not use the Remix API, and how to read the performance logs.
-- [Remix API changelog](documentation/RemixApiChangelog.md) and the [Remix Plus changelog](docs/CHANGELOG.md).
-- [Remix Sky API](docs/RemixSkyAPI.md): weather presets, game weather and the NUMOS settings.
-- [RemixFX post-processing effects](docs/RemixFx.md) and the [post-processing stack](docs/PostProcessingStack.md).
-- [Light gobos](docs/LightGobos.md): projecting textures from spot lights, with step-by-step setup for mods.
-- For mod authors: [mod order](documentation/RemixModOrder.md), [mod packaging](documentation/RemixModPackaging.md),
-  [Remix Config](documentation/RemixConfig.md) and [Remix Logic](documentation/RemixLogic.md).
-- How features work: [SHaRC](documentation/SharcRadianceCache.md),
-  [SCCR displacement](documentation/SccrDisplacement.md), [opacity micromaps](documentation/OpacityMicromap.md),
-  [anti-culling](documentation/AntiCullingSystem.md), [terrain](documentation/TerrainSystem.md),
-  [light gobos](documentation/LightGobos.md) and the [frame rate limit](documentation/FrameRateLimit.md).
-- [RtxOptions.md](RtxOptions.md): every runtime option, generated from the code.
-- [Linux](documentation/Linux.md): building on Linux and running Remix under Wine or Proton.
-
-## Build from source
-
-**Requirements**
-
-- Windows 10 or 11.
-- Visual Studio 2026 (VS 18) or its Build Tools, with the x64 C++ tools. `scripts/build.ps1` prefers VS 18 and falls
-  back to VS 2022 or 2019. The bridge builds with VS 2019, or VS 2022 with the "MSVC v142 - VS 2019 C++ x64/x86 build
-  tools" component.
-- [Windows SDK 10.0.19041.0](https://developer.microsoft.com/en-us/windows/downloads/sdk-archive/) or newer.
-- [Meson 1.8.2+](https://mesonbuild.com/) and Ninja (`pip install --user meson ninja`).
-- [Vulkan SDK 1.4.313.2+](https://vulkan.lunarg.com/sdk/home#windows).
-- CMake 3.30+, to build NRD from its submodule. The one in Visual Studio works. The first configure downloads NRD's pinned dependencies.
-- [Python 3.9+](https://www.python.org/downloads/) (not the Microsoft Store version).
-- Internet access for the first configure, which downloads the prebuilt dependencies listed in
-  `packman-external.xml` into `external/`.
-
-**Get the code** with its submodules:
-
+### 1. Custom Runtime (`351papapa/dxvk-remix`)
+- **Requirements:** Windows 10/11, Visual Studio 2026 (VS 18) or 2022 (with x64 C++ tools; MSVC v142 for the 32-bit bridge), Windows SDK `10.0.19041.0+`, Meson `1.8.2+`, Ninja, Vulkan SDK `1.4.313.2+`, CMake `3.30+`, and Python `3.9+`.
 ```powershell
-git clone --recursive https://github.com/RemixProjGroup/dxvk-remix.git
+git clone --recursive https://github.com/351papapa/dxvk-remix.git
 cd dxvk-remix
-git submodule update --init --recursive   # if you cloned without --recursive
+git submodule update --init --recursive   # if cloned without --recursive
+
+.\scripts\build.ps1          # 64-bit runtime -> _output/ (supports -Flavor, -Clean, -Jobs)
+.\bridge\scripts\build.ps1   # 32-bit bridge  -> bridge/_output/
 ```
 
-**Build the runtime** (64-bit `d3d9.dll`):
+### 2. Game Plugins ([`351papapa/RemixCoreVC`](https://github.com/351papapa/RemixCoreVC) & [`351papapa/MVLFixes`](https://github.com/351papapa/MVLFixes))
+- **Requirements:** Visual Studio MSVC toolchain supporting `v145`, Windows SDK, and [Plugin SDK](https://github.com/DK22Pac/plugin-sdk) with a built x86 `plugin_vc.lib`.
 
+**RemixCoreVC (`RemixCoreVC.asi`):**
 ```powershell
-.\scripts\build.ps1                                   # release build into _Comp64Release, installed to _output
-.\scripts\build.ps1 -Flavor debugoptimized            # or debug
-.\scripts\build.ps1 -Clean                            # fresh build directory
-.\scripts\build.ps1 -MesonArgs '-Denable_d3d11=true','-Denable_dxgi=true'
+git clone https://github.com/351papapa/RemixCoreVC.git
+cd RemixCoreVC
+$env:PLUGIN_SDK_DIR = '<full path to plugin-sdk>'
+.\build.ps1
 ```
+- You can also pass `-PluginSdkDir '<path>'` or `-MSBuild '<path to MSBuild.exe>'`. Output: `build\bin\RemixCoreVC.asi`.
 
-| Option | Effect |
-| :-- | :-- |
-| `-Denable_d3d11=true -Denable_dxgi=true` | Builds DXVK's D3D11 and DXGI modules, which Remix API hosts that render with D3D11 need. Both are off by default. |
-| `-Drelease_build=true` (default) | Leaves local paths out of the binary, installs no PDB, EXP or LIB, and runs an extra SPIR-V optimization pass. Set it to false for a development build. |
-| `-Dbuild_tag=<name>` | Prints `Build: <name>` once at startup in `remix-dxvk.log` (default `dev`). |
-| `-Jobs` | Ninja job count. By default the script picks one job per 4 GB of RAM, at most the logical CPU count and 16, because more parallel jobs can run the compiler out of memory. |
-
-**Build the bridge** (32-bit client and 64-bit server) into `bridge/_output/`:
-
+**MVLFixes (`MVLFixes.asi`):**
 ```powershell
-.\bridge\scripts\build.ps1
+git clone https://github.com/351papapa/MVLFixes.git
+cd MVLFixes
+.\build-mvlfixes.ps1 -PluginSdkDir '<full path to plugin-sdk>' -MSBuild '<path to MSBuild.exe>'
 ```
+- Or set `PLUGIN_SDK_DIR` and build `MVLFixes.vcxproj` in Visual Studio using `Release GTA-VC | Win32`.
 
-**Linux cross-build with clang-cl.** Linux can build the x64 Windows runtime with clang-cl, lld-link and the xwin
-CRT and Windows SDK files. The output is still `d3d9.dll`, for games run under Wine or Proton, not a native Linux
-library. The bridge is not built on Linux. Wine runs the Windows-only shader tools during the build.
+## Reporting Issues
 
-```bash
-xwin --accept-license splat --output "${XDG_CACHE_HOME:-$HOME/.cache}/xwin/dxvk-remix"   # once; read the license first
-scripts/build-linux.sh                     # release, in _Comp64ClangRelease
-scripts/build-linux.sh -f debugoptimized   # in _Comp64ClangDebugOptimized
-scripts/build-linux.sh -c -j 16            # clean build with 16 jobs
-```
+Open an issue in this repository's [issue tracker](https://github.com/351papapa/dxvk-remix/issues) (use the **Open Log Folder** button in the `Alt+X` menu to locate logs quickly) and include:
 
-[`documentation/Linux.md`](documentation/Linux.md) has the packages per distribution, the xwin and Wine setup, the
-script options, running the unit tests under Wine, running games with the build, and how a clang-cl build differs from
-an MSVC build. Deploy the whole `_output/` folder, as on Windows.
+- Your GPU model, VRAM size, driver version, and selected GPU/CPU presets.
+- What happened, reproduction steps, and a screenshot if it is a visual issue.
+- Logs from `<game>\rtx-remix\logs\`: `remix-dxvk.log`, `bridge32.log`, and `bridge64.log` (after a relaunch, the previous session's logs are saved as `*.prev.log`).
+- After a crash, the newest `.dmp` file from `<game>\rtx-remix\logs\.sentry-native\reports\` (crash reports are stored locally and never uploaded).
+- Your `user.conf` and `VCRTXRemix\RemixCore.ini` if modified.
 
-To deploy builds to games automatically, copy `gametargets.example.conf` to `gametargets.conf` and edit the paths.
-[`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) has the full walkthrough. Contributors should also read
-[AGENTS.md](AGENTS.md) (the repository rules), [branch names](docs/BRANCHING.md), the
-[style guide](documentation/CONTRIBUTING-style-guide.md) and the [shader guide](src/dxvk/shaders/rtx/README.md).
+## Credits
 
-## Reporting issues
+### Core Rendering & Feature Credits
+- [NVIDIA RTX Remix (`dxvk-remix`)](https://github.com/NVIDIAGameWorks/rtx-remix)
+- [Remix Plus (`RemixProjGroup/dxvk-remix`)](https://github.com/RemixProjGroup/dxvk-remix) — [Kim2091 (Sparkles)](https://github.com/Kim2091), [CR (sambow23)](https://github.com/sambow23)
+- [xoxor4d (`gta4-rtx`)](https://github.com/xoxor4d/gta4-rtx) — Origin of the wetness & rain-map system (adapted and improved for Vice City) and GTA RTX code references.
+- [Gamination](https://github.com/Gamination) — Origin of the cutscene fill-lighting idea and Vice City RTX Remix references.
+- [RenderHook (`petrgeorgievsky/gtarenderhook`)](https://github.com/petrgeorgievsky/gtarenderhook) — RenderWare / GTA rendering hook references.
+- [cobalticarus92](https://www.youtube.com/@cobalt92) & [Hemry](https://www.youtube.com/@Hemry81) — Selected RTX assets.
+- [Plugin SDK](https://github.com/DK22Pac/plugin-sdk) (MIT), [Dear ImGui](https://github.com/ocornut/imgui) (MIT), AMD FidelityFX SDK, Intel XeSS, OpenUSD
 
-Open an issue in this repository. The **Open Log Folder** button in the Alt+X menu takes you to the files. Include:
+### Required & Recommended Third-Party VC Plugins
 
-- the game, how Remix is installed (bridge or 64-bit, any mods), your GPU and driver version;
-- what you did, what you saw, and a screenshot if it is a rendering problem;
-- the logs from the game's `rtx-remix/logs/` folder: `remix-dxvk.log`, and for a 32-bit game also `bridge32.log`
-  and `bridge64.log`. After a relaunch, the previous session's logs are the `*.prev.log` files;
-- after a crash, the newest `.dmp` file from `rtx-remix/logs/.sentry-native/reports/`. The notice Remix shows on the
-  next start opens that folder. Crash reports are never uploaded;
-- your `rtx.conf` and `user.conf` if you changed settings.
+| Category | Plugin | License | Official Link |
+|---|---|---|---|
+| **Required** | Ultimate ASI Loader | MIT | https://github.com/ThirteenAG/Ultimate-ASI-Loader |
+| **Required** | ModLoader | MIT | https://github.com/thelink2012/modloader |
+| **Required** | SilentPatch (VC) | MIT | https://github.com/CookiePLMonster/SilentPatch |
+| **Required** | Open Limit Adjuster (`III.VC.SA.LimitAdjuster`) | MIT | https://github.com/GTAmodding/III.VC.SA.LimitAdjuster |
+| **Required** | MinHook (`MinHook.x86.dll`) | BSD 2-Clause | https://github.com/TsudaKageyu/minhook |
+| **Required** | Project2DFX (`VCLodLights` pinned build `25.09.2026-d80844f`) | GPL-3.0 | https://github.com/ThirteenAG/III.VC.SA.IV.Project2DFX/tree/d80844f |
+| **Required** | WindowedMode (`III.VC.SA.WindowedMode`) | GPL-3.0 | https://github.com/ThirteenAG/III.VC.SA.WindowedMode |
+| **Required** | RunDLL32 Fix (Swoorup) | - | GTAGarage / [MixMods Archive](https://www.mixmods.com.br/2016/02/rundll32exe-fix-corrigir-jogo-nao-abrindo.html) |
+| **Optional** | Widescreen Fixes Pack (VC) | GPL-3.0 | https://github.com/ThirteenAG/WidescreenFixesPack |
+| **Optional** | SaveLoader (`III.VC.SA.SaveLoader`) | GPL-3.0 | https://github.com/ThirteenAG/III.VC.SA.SaveLoader |
+| **Optional** | Vice City Neons v5 (VCS Neons) | GPL-3.0 | https://github.com/ThirteenAG/ViceCityNeons |
+| **Optional** | Classic Axis | - | https://github.com/gennariarmando/classic-axis |
+| **Optional** | SACarCam | - | https://github.com/erorcun/SACarCam |
+| **Optional** | Maxo's Vehicle Loader (MVL 0.99d) | - | https://www.moddb.com/mods/maxos-vehicle-loader/downloads/maxos-vehicle-loader-099d |
+| **Optional** | CLEO for GTA VC | - | https://github.com/cleolibrary/III.VC.CLEO |
 
-## Credits and licenses
+See [`CREDITS.md`](CREDITS.md), [`ThirdPartyLicenses.txt`](ThirdPartyLicenses.txt), [`bridge/ThirdPartyLicenses.txt`](bridge/ThirdPartyLicenses.txt), and [RemixCoreVC `THIRD_PARTY_NOTICES.md`](https://github.com/351papapa/RemixCoreVC/blob/main/THIRD_PARTY_NOTICES.md) for full license texts and attribution notices.
 
-Remix Plus is built on:
+<div align="center" markdown="1">
 
-- [DXVK](https://github.com/doitsujin/dxvk) by Philip Rebohle, Joshua Ashton and Robin Kertels (zlib, [`LICENSE`](LICENSE)).
-- [NVIDIA RTX Remix `dxvk-remix`](https://github.com/NVIDIAGameWorks/dxvk-remix) (MIT,
-  [`LICENSE-MIT`](LICENSE-MIT)).
-- [NUMOS (numos-sky)](https://github.com/Kim2091/numos-sky), the sky, atmosphere, cloud and weather renderer, a
-  separate project by Kim2091 under the Apache License 2.0, used as the `submodules/numos` submodule.
+And thank you to everyone who tested presets and shared feedback!
 
-With code and ideas from:
-
-| Contribution | By | License |
-| :-- | :-- | :-- |
-| Tone curve and color grade | TheGreatHmmmmm | MIT |
-| Prism, which inspired the tone curve | Jon (OopyDoopy / KickFister), for RenoDX; shoulder curve by Musa Haji | MIT |
-| Auto-exposure meter, from the halocedlaart Halo CE path-tracer addon | TheGreatHmmmmm | MIT |
-| HDR10 output | TheGreatHmmmmm | MIT |
-| Retained instance table | doodlum (`doodlum/dxvk-remix`) | MIT |
-| Host world origin | CattaRappa (sambow23, BetaRT) | MIT |
-| Underwater look | Mochabeanproto (`Mochabeanproto/dxvk-remix`) | MIT, used with permission |
-| HDR screenshot PQ ICC profile (libjxl-generated, as SKIV and the NVIDIA app embed) | | CC0 |
-
-[`CREDITS.md`](CREDITS.md) gives the details of each, and says which license covers which code. Bundled libraries,
-SDKs and fonts (among them Intel XeSS, AMD FidelityFX, Dear ImGui, OpenUSD, Inter and Roboto Mono) are listed with
-their licenses in [`ThirdPartyLicenses.txt`](ThirdPartyLicenses.txt) and
-[`bridge/ThirdPartyLicenses.txt`](bridge/ThirdPartyLicenses.txt). The NVIDIA SDKs (RTXDI, SHaRC, NRC, NRD, RTXCR and
-DLSS) are used unmodified under their own licenses.
-
-## Team
-
-- [Kim2091](https://github.com/Kim2091): project lead and lead maintainer
-- [CR](https://github.com/sambow23): maintainer
-- [TheGreatHMMMM](https://github.com/TheGreatHMMMM): contributor
-- [Gokuwashere](https://github.com/BrunchyChineapple): contributor
-- [TommyCreo](https://github.com/TommyCreo21): contributor
-
-Questions? Open an issue or ask on the [RTX Remix Discord](https://discord.gg/c7J6gUhXMk).
+</div>
